@@ -13,9 +13,9 @@ from typing import Final
 MODEL_NAME_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]*$"
 
 CLAUDE_CLI_BACKEND: Final = "claude-cli"
-LOCAL_OPENAI_BACKEND: Final = "local-openai"
-KNOWN_BACKENDS: Final = (CLAUDE_CLI_BACKEND, LOCAL_OPENAI_BACKEND)
-DEFAULT_LOCAL_OPENAI_URL: Final = "http://127.0.0.1:8080/v1"
+VERTEX_BACKEND: Final = "vertex"
+KNOWN_BACKENDS: Final = (CLAUDE_CLI_BACKEND, VERTEX_BACKEND)
+DEFAULT_VERTEX_URL: Final = "http://127.0.0.1:8080/v1"
 
 # 로컬 서버 전용: http 스킴과 루프백 호스트(127.0.0.1, localhost, [::1])만 허용한다.
 # 자격 증명(@), 쿼리(?), 프래그먼트(#), 공백은 거부한다.
@@ -24,7 +24,7 @@ _LOCAL_URL_RE: Final = re.compile(
 )
 
 
-def is_local_openai_url(url: str) -> bool:
+def is_vertex_url(url: str) -> bool:
     """로컬 OpenAI 호환 서버 주소인지 확인한다 (localhost / 127.0.0.1 / [::1], http만)."""
     match = _LOCAL_URL_RE.fullmatch(url)
     if match is None:

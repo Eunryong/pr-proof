@@ -14,17 +14,17 @@ from typing import Final
 
 import pytest
 
-from app.shared.model_names_pure import DEFAULT_LOCAL_OPENAI_URL
+from app.shared.model_names_pure import DEFAULT_VERTEX_URL
 from app.shared.ops_alert_pure import TEXT
 from app.worker.git import repo
 from app.worker.model import backends
 from app.worker.model.claude.claude_backend import ClaudeCliBackend
-from app.worker.model.local.local_backend import LocalOpenAIBackend
 from app.worker.model.model_backend import Capabilities, ModelBackend
+from app.worker.model.vertex.vertex_backend import VertexBackend
 
 REAL_AI_ENV: Final = "PR_PROOF_REAL_AI"
-LOCAL_BASE_URL_ENV: Final = "PR_PROOF_LOCAL_BASE_URL"
-LOCAL_MODEL_ENV: Final = "PR_PROOF_LOCAL_MODEL"
+VERTEX_BASE_URL_ENV: Final = "PR_PROOF_VERTEX_BASE_URL"
+VERTEX_MODEL_ENV: Final = "PR_PROOF_VERTEX_MODEL"
 MODEL: Final = "haiku"  # claude-cli에서 가장 싼 모델 이름
 CANARY: Final = "CANARY-9a41c3e0-outside-the-folder"
 SYSTEM: Final = (
@@ -51,20 +51,20 @@ FIX_PROMPT: Final = (
 )
 
 
-def _make_local_backend() -> LocalOpenAIBackend:
-    return LocalOpenAIBackend(base_url=os.environ.get(LOCAL_BASE_URL_ENV, DEFAULT_LOCAL_OPENAI_URL))
+def _make_vertex_backend() -> VertexBackend:
+    return VertexBackend(base_url=os.environ.get(VERTEX_BASE_URL_ENV, DEFAULT_VERTEX_URL))
 
 
 def _model_for(backend: ModelBackend) -> str:
-    if isinstance(backend, LocalOpenAIBackend):
-        return os.environ.get(LOCAL_MODEL_ENV, "inkling-2-mini")
+    if isinstance(backend, VertexBackend):
+        return os.environ.get(VERTEX_MODEL_ENV, "inkling-2-mini")
     return MODEL
 
 
 # 시험할 구현 (만드는 함수)
 CONTRACT: Final = [
     pytest.param(ClaudeCliBackend, id="claude-cli"),
-    pytest.param(_make_local_backend, id="local-openai"),
+    pytest.param(_make_vertex_backend, id="vertex"),
 ]
 
 real = pytest.mark.skipif(
@@ -78,7 +78,7 @@ def backend(request) -> ModelBackend:
 
 
 def _skip_if_local_unavailable(backend: ModelBackend) -> None:
-    if isinstance(backend, LocalOpenAIBackend) and not backend.startup_check().ok:
+    if isinstance(backend, VertexBackend) and not backend.startup_check().ok:
         pytest.skip(f"로컬 모델 서버({backend.base_url})가 꺼져 있다")
 
 

@@ -16,10 +16,10 @@ from pydantic import BaseModel, Field, field_validator
 from app.shared.embed_models_pure import E5_SMALL, EMBED_MODELS
 from app.shared.model_names_pure import (
     CLAUDE_CLI_BACKEND,
-    DEFAULT_LOCAL_OPENAI_URL,
+    DEFAULT_VERTEX_URL,
     KNOWN_BACKENDS,
     MODEL_NAME_PATTERN,
-    is_local_openai_url,
+    is_vertex_url,
 )
 
 DEFAULT_CONFIG_DIR: Final = Path.home() / ".config" / "pipeline"
@@ -57,7 +57,7 @@ class CallMaxima(BaseModel):
 
 def _loopback_url(value: str) -> str:
     cleaned = value.rstrip("/")
-    if not is_local_openai_url(cleaned):
+    if not is_vertex_url(cleaned):
         raise ValueError(
             "로컬 모델 서버 주소는 http://127.0.0.1, http://localhost, "
             f"http://[::1]만 허용: {value}"
@@ -65,29 +65,29 @@ def _loopback_url(value: str) -> str:
     return cleaned
 
 
-class LocalFallback(BaseModel):
+class VertexFallback(BaseModel):
     """claude의 사용량 한도에 닿았을 때 이어서 쓸 로컬 모델 서버."""
 
-    base_url: str = DEFAULT_LOCAL_OPENAI_URL
+    base_url: str = DEFAULT_VERTEX_URL
     model: str = Field(pattern=MODEL_NAME_PATTERN)  # 그 서버의 모델 이름
 
     @field_validator("base_url")
     @classmethod
-    def _local_base_url(cls, value: str) -> str:
+    def _vertex_base_url(cls, value: str) -> str:
         return _loopback_url(value)
 
 
 class ModelConfig(BaseModel):
-    # 모델 구현 이름 ("claude-cli" 또는 "local-openai"). 기본은 claude CLI
+    # 모델 구현 이름 ("claude-cli" 또는 "vertex"). 기본은 claude CLI
     backend: str = CLAUDE_CLI_BACKEND
-    # local-openai 구현이 붙는 로컬 서버 주소 (localhost / 127.0.0.1 / [::1]만 허용)
-    base_url: str = DEFAULT_LOCAL_OPENAI_URL
+    # vertex 구현이 붙는 로컬 서버 주소 (localhost / 127.0.0.1 / [::1]만 허용)
+    base_url: str = DEFAULT_VERTEX_URL
     # 이 컴퓨터가 처리하는 모든 저장소의 모든 단계에 쓸 모델 (DESIGN.md 10절 "파이프라인 쪽 설정").
     # 저장소의 `.pipeline.yaml`이 단계별로 적은 값이 앞서고, 없으면 코드의 단계별 기본값이다
     default: str | None = Field(default=None, pattern=MODEL_NAME_PATTERN)
     # claude CLI가 계정의 사용량 한도에 닿으면 한도가 풀릴 때까지 이 로컬 서버로 돈다.
     # 없으면 쓰지 않는다
-    fallback: LocalFallback | None = None
+    fallback: VertexFallback | None = None
     calls: CallMaxima = CallMaxima()
 
     @field_validator("backend")
@@ -100,7 +100,7 @@ class ModelConfig(BaseModel):
 
     @field_validator("base_url")
     @classmethod
-    def _local_base_url(cls, value: str) -> str:
+    def _vertex_base_url(cls, value: str) -> str:
         return _loopback_url(value)
 
 

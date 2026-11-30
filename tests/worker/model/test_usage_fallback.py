@@ -9,10 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from app.shared.config import LocalFallback, ModelConfig
+from app.shared.config import ModelConfig, VertexFallback
 from app.worker.model import usage_fallback
 from app.worker.model.claude.claude_backend import ClaudeCliBackend
-from app.worker.model.local.local_backend import LocalOpenAIBackend
 from app.worker.model.model_backend import AIErrorKind, StructuredResult
 from app.worker.model.usage_fallback import (
     LimitWatch,
@@ -22,8 +21,9 @@ from app.worker.model.usage_fallback import (
     limited_until,
 )
 from app.worker.model.usage_limit_pure import REPROBE_SECONDS
+from app.worker.model.vertex.vertex_backend import VertexBackend
 
-MODEL = ModelConfig(fallback=LocalFallback(model="inkling-2-mini"))
+MODEL = ModelConfig(fallback=VertexFallback(model="inkling-2-mini"))
 NOW = 1_000_000.0
 
 
@@ -62,7 +62,7 @@ def test_the_backend_follows_the_mark(tmp_path: Path) -> None:
     assert isinstance(backend, LimitWatch) and not fallen  # 한도에 닿은 적이 없다
     usage_fallback.mark_limited(tmp_path, time.time() + 60)
     backend, fallen = active(MODEL, tmp_path, primary)
-    assert isinstance(backend, LocalOpenAIBackend) and fallen
+    assert isinstance(backend, VertexBackend) and fallen
     usage_fallback.mark_limited(tmp_path, time.time() - 1)
     backend, fallen = active(MODEL, tmp_path, primary)
     assert isinstance(backend, LimitWatch) and not fallen  # 풀리는 시각이 지났다

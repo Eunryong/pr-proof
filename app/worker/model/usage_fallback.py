@@ -17,7 +17,6 @@ from typing import Final, TypeVar
 from app.shared.config import ModelConfig
 from app.shared.model_names_pure import CLAUDE_CLI_BACKEND
 from app.worker.model import usage_limit_pure
-from app.worker.model.local.local_backend import LocalOpenAIBackend
 from app.worker.model.model_backend import (
     AIEnvironmentError,
     AIErrorKind,
@@ -29,6 +28,7 @@ from app.worker.model.model_backend import (
     StructuredResult,
 )
 from app.worker.model.usage_limit_pure import Limited
+from app.worker.model.vertex.vertex_backend import VertexBackend
 
 log = logging.getLogger(__name__)
 
@@ -66,9 +66,7 @@ def active(model: ModelConfig, data_dir: Path, primary: ModelBackend) -> tuple[M
         return primary, False
     until = limited_until(data_dir)
     if until is not None and time.time() < until:
-        local = LocalOpenAIBackend(
-            base_url=model.fallback.base_url, model_override=model.fallback.model
-        )
+        local = VertexBackend(base_url=model.fallback.base_url, model_override=model.fallback.model)
         return local, True
     return LimitWatch(primary, data_dir), False
 

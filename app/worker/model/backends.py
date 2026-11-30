@@ -10,14 +10,14 @@ from typing import Final
 from app.shared.config import ModelConfig
 from app.worker.model.claude.claude_backend import NAME as CLAUDE_CLI
 from app.worker.model.claude.claude_backend import ClaudeCliBackend
-from app.worker.model.local.local_backend import NAME as LOCAL_OPENAI
-from app.worker.model.local.local_backend import LocalOpenAIBackend
 from app.worker.model.model_backend import ModelBackend
+from app.worker.model.vertex.vertex_backend import NAME as VERTEX
+from app.worker.model.vertex.vertex_backend import VertexBackend
 
 # 이름 → 기본 설정으로 구현을 만드는 함수
 BACKENDS: Final[Mapping[str, Callable[[], ModelBackend]]] = {
     CLAUDE_CLI: ClaudeCliBackend,
-    LOCAL_OPENAI: LocalOpenAIBackend,
+    VERTEX: VertexBackend,
 }
 DEFAULT_BACKEND: Final = CLAUDE_CLI
 
@@ -39,8 +39,8 @@ def from_config(model: ModelConfig) -> ModelBackend:
     """파이프라인 설정의 `model` 묶음으로 구현을 만든다."""
     if model.backend == CLAUDE_CLI:
         return ClaudeCliBackend()
-    if model.backend == LOCAL_OPENAI:
-        return LocalOpenAIBackend(base_url=model.base_url)
+    if model.backend == VERTEX:
+        return VertexBackend(base_url=model.base_url)
     known = ", ".join(sorted(BACKENDS))
     raise UnknownBackend(f"모르는 모델 구현 {model.backend!r}: 쓸 수 있는 것은 {known}")
 

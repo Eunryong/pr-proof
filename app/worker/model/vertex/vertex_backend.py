@@ -20,16 +20,13 @@ from pathlib import Path
 from typing import Final
 
 from app.shared.model_names_pure import (
-    DEFAULT_LOCAL_OPENAI_URL,
-    LOCAL_OPENAI_BACKEND,
-    is_local_openai_url,
+    DEFAULT_VERTEX_URL,
+    VERTEX_BACKEND,
+    is_vertex_url,
 )
 from app.worker.git import repo
 from app.worker.model import mcp_pure
 from app.worker.model.claude import workdir
-from app.worker.model.local import openai_client, openai_pure
-from app.worker.model.local.openai_client import LocalApiError
-from app.worker.model.local.sandbox_tools import SandboxTools
 from app.worker.model.mcp_pure import ToolLimits, ToolUsage
 from app.worker.model.model_backend import (
     AIErrorKind,
@@ -40,8 +37,11 @@ from app.worker.model.model_backend import (
     StartupCheck,
     StructuredResult,
 )
+from app.worker.model.vertex import chat_pure, vertex_client
+from app.worker.model.vertex.sandbox_tools import SandboxTools
+from app.worker.model.vertex.vertex_client import LocalApiError
 
-NAME: Final = LOCAL_OPENAI_BACKEND
+NAME: Final = VERTEX_BACKEND
 CAPABILITIES: Final = Capabilities(
     reads_code=True,
     reports_reads=True,
@@ -92,7 +92,7 @@ def _remaining(deadline: float) -> float:
     return max(1.0, deadline - time.monotonic())
 
 
-class LocalOpenAIBackend:
+class VertexBackend:
     """로컬 OpenAI 호환 서버 구현."""
 
     name: Final = NAME
@@ -101,14 +101,14 @@ class LocalOpenAIBackend:
     def __init__(
         self,
         *,
-        base_url: str = DEFAULT_LOCAL_OPENAI_URL,
+        base_url: str = DEFAULT_VERTEX_URL,
         model_override: str | None = None,
-        post_chat: ChatPoster = openai_client.post_chat,
-        list_models: ModelLister = openai_client.list_models,
+        post_chat: ChatPoster = vertex_client.post_chat,
+        list_models: ModelLister = vertex_client.list_models,
         tool_limits: ToolLimits | None = None,
     ) -> None:
         cleaned = base_url.rstrip("/")
-        if not is_local_openai_url(cleaned):
+        if not is_vertex_url(cleaned):
             raise ValueError(f"로컬 모델 서버 주소가 아님: {base_url}")
         self.base_url = cleaned
         self._model_override = model_override
@@ -144,7 +144,7 @@ class LocalOpenAIBackend:
         deadline: float,
     ) -> StructuredResult:
         """읽기가 끝난 대화에 최종 답을 묻는 턴을 더해, 도구 없이 스키마를 강제해 받는다."""
-        asked = openai_pure.final_answer_messages(messages)
+        asked = chat_pure.final_answer_messages(messages)
         return self._ask_messages(asked, schema, model, _remaining(deadline))
 
     def _ask_messages(
@@ -157,7 +157,7 @@ class LocalOpenAIBackend:
         """messages에 `response_format` JSON Schema로 답을 받는다. 서버가 `json_schema`를 거부(HTTP
         400/422)하면 시스템 메시지에 스키마 안내를 붙이고 `json_object`로 한 번 다시 묻는다."""
         model_name = self._effective_model(model)
-        payload = openai_pure.build_chat_request(
+        payload = chat_pure.build_chat_request(
             model=model_name, messages=messages, json_schema=schema
         )
         try:
@@ -168,11 +168,11 @@ class LocalOpenAIBackend:
                 fallback_messages = [
                     {
                         "role": "system",
-                        "content": openai_pure.schema_fallback_system(system, schema),
+                        "content": chat_pure.schema_fallback_system(system, schema),
                     },
                     *messages[1:],
                 ]
-                fallback_payload = openai_pure.build_chat_request(
+                fallback_payload = chat_pure.build_chat_request(
                     model=model_name, messages=fallback_messages, json_object=True
                 )
                 try:
@@ -181,10 +181,10 @@ class LocalOpenAIBackend:
                     return _structured_error(e2.kind, e2.detail)
             else:
                 return _structured_error(e.kind, e.detail)
-        parsed = openai_pure.parse_chat_response(raw)
+        parsed = chat_pure.parse_chat_response(raw)
         if parsed is None:
             return _structured_error(AIErrorKind.BAD_JSON, "로컬 서버 응답 형식을 읽지 못함")
-        data = openai_pure.extract_json_object(parsed.content)
+        data = chat_pure.extract_json_object(parsed.content)
         if data is None:
             return StructuredResult(
                 ok=False, error=AIErrorKind.BAD_JSON, data=None, model_id=parsed.model_id,
@@ -236,11 +236,11 @@ class LocalOpenAIBackend:
         limit = _effective_timeout(timeout)
         deadline = time.monotonic() + limit
         sandbox = SandboxTools(
-            work, allow_write=False, available_tools=sorted(openai_pure.READ_TOOL_NAMES)
+            work, allow_write=False, available_tools=sorted(chat_pure.READ_TOOL_NAMES)
         )
-        tools = openai_pure.reading_tools()
+        tools = chat_pure.reading_tools()
         messages: list[dict[str, object]] = [
-            {"role": "system", "content": openai_pure.reading_system_prompt(system_prompt)},
+            {"role": "system", "content": chat_pure.reading_system_prompt(system_prompt)},
             {"role": "user", "content": prompt},
         ]
         unexpected: dict[str, int] = {}
@@ -256,7 +256,7 @@ class LocalOpenAIBackend:
                     in_tokens=in_tokens, out_tokens=out_tokens, sandbox=sandbox,
                     unexpected=unexpected, turns=turns, detail="읽기 호출 시간 초과",
                 )  # fmt: skip
-            payload = openai_pure.build_chat_request(
+            payload = chat_pure.build_chat_request(
                 model=self._effective_model(model), messages=messages, tools=tools
             )
             try:
@@ -267,7 +267,7 @@ class LocalOpenAIBackend:
                     in_tokens=in_tokens, out_tokens=out_tokens, sandbox=sandbox,
                     unexpected=unexpected, turns=turns, detail=e.detail,
                 )  # fmt: skip
-            parsed = openai_pure.parse_chat_response(raw)
+            parsed = chat_pure.parse_chat_response(raw)
             if parsed is None:
                 return _reading_result(
                     ok=False, error=AIErrorKind.BAD_JSON, data=None, model_id=model_id,
@@ -278,7 +278,7 @@ class LocalOpenAIBackend:
             model_id = parsed.model_id or model_id
             in_tokens = _sum_tokens(in_tokens, parsed.input_tokens)
             out_tokens = _sum_tokens(out_tokens, parsed.output_tokens)
-            messages.append(openai_pure.assistant_message(parsed))
+            messages.append(chat_pure.assistant_message(parsed))
 
             if not parsed.tool_calls:
                 final = self._final_answer(messages, schema, model, deadline)
@@ -291,11 +291,11 @@ class LocalOpenAIBackend:
                 )  # fmt: skip
 
             for tc in parsed.tool_calls:
-                args = openai_pure.parse_tool_arguments(tc.arguments_raw)
-                if tc.name not in openai_pure.READ_TOOL_NAMES:
+                args = chat_pure.parse_tool_arguments(tc.arguments_raw)
+                if tc.name not in chat_pure.READ_TOOL_NAMES:
                     unexpected[tc.name] = unexpected.get(tc.name, 0) + 1
                     output = sandbox.execute(tc.name, args or {})
-                    messages.append(openai_pure.tool_message(tc.id, output))
+                    messages.append(chat_pure.tool_message(tc.id, output))
                     continue
                 if sandbox.tool_uses >= max_tool_uses:
                     return _reading_result(
@@ -306,11 +306,11 @@ class LocalOpenAIBackend:
                     )  # fmt: skip
                 if args is None:
                     messages.append(
-                        openai_pure.tool_message(tc.id, "오류: 도구 인자가 JSON 객체가 아님")
+                        chat_pure.tool_message(tc.id, "오류: 도구 인자가 JSON 객체가 아님")
                     )
                     continue
                 output = sandbox.execute(tc.name, args)
-                messages.append(openai_pure.tool_message(tc.id, output))
+                messages.append(chat_pure.tool_message(tc.id, output))
 
         return _reading_result(
             ok=False, error=AIErrorKind.TOOL_CAP, data=None, model_id=model_id,
@@ -333,14 +333,14 @@ class LocalOpenAIBackend:
         limit = _effective_timeout(timeout)
         deadline = time.monotonic() + limit
         pipeline_names = tuple(tools.keys()) if tools else ()
-        tool_schemas = openai_pure.fix_tools(pipeline_names)
+        tool_schemas = chat_pure.fix_tools(pipeline_names)
         counter = _PipelineCounter(limits=self._tool_limits)
 
         with workdir.model_folder(worktree, repo.list_files(worktree)) as folder:
             sandbox = SandboxTools(
                 folder.work,
                 allow_write=True,
-                available_tools=(*sorted(openai_pure.FILE_TOOL_NAMES), *pipeline_names),
+                available_tools=(*sorted(chat_pure.FILE_TOOL_NAMES), *pipeline_names),
             )
             messages: list[dict[str, object]] = [
                 {"role": "system", "content": system_prompt},
@@ -360,7 +360,7 @@ class LocalOpenAIBackend:
                 if time.monotonic() >= deadline:
                     error, detail = AIErrorKind.TIMEOUT, f"수정 호출 시간 초과 ({limit:g}초)"
                     break
-                payload = openai_pure.build_chat_request(
+                payload = chat_pure.build_chat_request(
                     model=self._effective_model(model), messages=messages, tools=tool_schemas
                 )
                 try:
@@ -370,7 +370,7 @@ class LocalOpenAIBackend:
                     if e.environment:
                         environment = e.detail
                     break
-                parsed = openai_pure.parse_chat_response(raw)
+                parsed = chat_pure.parse_chat_response(raw)
                 if parsed is None:
                     error, detail = AIErrorKind.BAD_JSON, "로컬 서버 응답 형식을 읽지 못함"
                     break
@@ -380,35 +380,33 @@ class LocalOpenAIBackend:
                 out_tokens = _sum_tokens(out_tokens, parsed.output_tokens)
                 if parsed.content:
                     last_text = parsed.content
-                messages.append(openai_pure.assistant_message(parsed))
+                messages.append(chat_pure.assistant_message(parsed))
                 if not parsed.tool_calls:
                     break
 
                 for tc in parsed.tool_calls:
-                    args = openai_pure.parse_tool_arguments(tc.arguments_raw)
-                    if tc.name in openai_pure.FILE_TOOL_NAMES:
+                    args = chat_pure.parse_tool_arguments(tc.arguments_raw)
+                    if tc.name in chat_pure.FILE_TOOL_NAMES:
                         if args is None:
                             messages.append(
-                                openai_pure.tool_message(
-                                    tc.id, "오류: 도구 인자가 JSON 객체가 아님"
-                                )
+                                chat_pure.tool_message(tc.id, "오류: 도구 인자가 JSON 객체가 아님")
                             )
                             continue
                         output = sandbox.execute(tc.name, args)
-                        messages.append(openai_pure.tool_message(tc.id, output))
+                        messages.append(chat_pure.tool_message(tc.id, output))
                     elif tools and tc.name in tools:
                         output = self._run_pipeline_tool(
                             folder, worktree, tc.name, args, tools[tc.name], counter
                         )
                         messages.append(
-                            openai_pure.tool_message(
+                            chat_pure.tool_message(
                                 tc.id, output, max_chars=mcp_pure.MAX_RESULT_CHARS
                             )
                         )
                     else:
                         unexpected[tc.name] = unexpected.get(tc.name, 0) + 1
                         output = sandbox.execute(tc.name, args or {})
-                        messages.append(openai_pure.tool_message(tc.id, output))
+                        messages.append(chat_pure.tool_message(tc.id, output))
             else:
                 error = AIErrorKind.TIMEOUT
                 detail = f"수정 턴 상한({MAX_FIX_TURNS})을 넘음"
@@ -476,7 +474,7 @@ class LocalOpenAIBackend:
     def startup_check(self) -> StartupCheck:
         models = self._list_models(self.base_url)
         hint = f"{self.base_url}에 연결할 수 있게 Ollama 또는 llama-server를 실행하세요"
-        return StartupCheck(SERVER_CHECK, models is not None, hint, "local_model")
+        return StartupCheck(SERVER_CHECK, models is not None, hint, "vertex_model")
 
 
 def _structured_error(kind: AIErrorKind, detail: str) -> StructuredResult:

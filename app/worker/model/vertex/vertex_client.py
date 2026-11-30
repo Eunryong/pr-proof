@@ -9,7 +9,7 @@ import urllib.request
 from collections.abc import Mapping
 from typing import Final
 
-from app.shared.model_names_pure import is_local_openai_url
+from app.shared.model_names_pure import is_vertex_url
 from app.worker.model.model_backend import AIErrorKind
 
 # 호출 하나의 시간 상한. 로컬 모델은 컴퓨터에 따라 느려 생각과 답에 10분을 넘게 쓸 수 있다
@@ -40,7 +40,7 @@ class LocalApiError(RuntimeError):
 
 def _ensure_local(base_url: str) -> str:
     cleaned = base_url.rstrip("/")
-    if not is_local_openai_url(cleaned):
+    if not is_vertex_url(cleaned):
         raise ValueError(f"로컬 주소가 아님: {base_url}")
     return cleaned
 

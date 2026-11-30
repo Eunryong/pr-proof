@@ -1,7 +1,7 @@
 """로컬 모델 구현의 부품: 주소 확인, 구현 고르기, 시간 상한, 서버가 없을 때의 실패.
 
 모델이 답하는 흐름(ask, reading, fix)은 `tests/worker/model/test_model_backend_contract.py`가 실제
-로컬 서버로 확인한다. 요청을 만들고 응답을 읽는 계산은 `test_openai_pure.py`에 있다.
+로컬 서버로 확인한다. 요청을 만들고 응답을 읽는 계산은 `test_chat_pure.py`에 있다.
 """
 
 import socket
@@ -13,9 +13,9 @@ import pytest
 from app.shared.config import ModelConfig
 from app.worker.git import repo
 from app.worker.model import backends
-from app.worker.model.local import local_backend
-from app.worker.model.local.local_backend import LocalOpenAIBackend
 from app.worker.model.model_backend import AIErrorKind
+from app.worker.model.vertex import vertex_backend
+from app.worker.model.vertex.vertex_backend import VertexBackend
 
 
 def _closed_port_url() -> str:
@@ -33,27 +33,27 @@ def _git(cwd: Path, *args: str) -> None:
     )  # fmt: skip
 
 
-def test_non_local_base_url_is_rejected() -> None:
+def test_non_vertex_base_url_is_rejected() -> None:
     with pytest.raises(ValueError, match="로컬 모델 서버 주소가 아님"):
-        LocalOpenAIBackend(base_url="https://api.openai.com/v1")
+        VertexBackend(base_url="https://api.openai.com/v1")
 
 
-def test_backends_from_config_selects_local_openai() -> None:
+def test_backends_from_config_selects_vertex() -> None:
     backend = backends.from_config(
-        ModelConfig(backend="local-openai", base_url="http://127.0.0.1:11434/v1")
+        ModelConfig(backend="vertex", base_url="http://127.0.0.1:11434/v1")
     )
-    assert isinstance(backend, LocalOpenAIBackend)
+    assert isinstance(backend, VertexBackend)
     assert backend.base_url == "http://127.0.0.1:11434/v1"
 
 
 def test_timeout_defaults_to_and_is_capped_at_20_minutes() -> None:
-    assert local_backend._effective_timeout(None) == 1200.0
-    assert local_backend._effective_timeout(1800) == 1200.0
-    assert local_backend._effective_timeout(30) == 30
+    assert vertex_backend._effective_timeout(None) == 1200.0
+    assert vertex_backend._effective_timeout(1800) == 1200.0
+    assert vertex_backend._effective_timeout(30) == 30
 
 
 def test_a_server_that_is_not_running_is_an_environment_failure(tmp_path: Path) -> None:
-    backend = LocalOpenAIBackend(base_url=_closed_port_url())
+    backend = VertexBackend(base_url=_closed_port_url())
     assert backend.startup_check().ok is False
     asked = backend.ask(
         "q", system_prompt="s", schema={"type": "object"}, model="m", max_budget_usd=0.1

@@ -8,7 +8,7 @@ from app.worker.core.violation_pure import Violation
 from app.worker.fix import model_fix, model_fix_pure
 from app.worker.fix.model_fix_pure import Target
 from app.worker.model.claude.claude_backend import ClaudeCliBackend
-from app.worker.model.local.local_backend import LocalOpenAIBackend
+from app.worker.model.vertex.vertex_backend import VertexBackend
 
 
 def test_sibling_helpers_extracts_public_signatures_and_skips_private_and_tests(
@@ -63,6 +63,6 @@ def test_added_branch_count_detects_extra_if_and_try_blocks() -> None:
     assert model_fix_pure.added_branch_count(before, over_engineered) == 1
 
 
-def test_local_backend_uses_early_bailout_for_checker_authoring() -> None:
-    assert LocalOpenAIBackend.capabilities.max_checker_attempts == 1
+def test_vertex_backend_uses_early_bailout_for_checker_authoring() -> None:
+    assert VertexBackend.capabilities.max_checker_attempts == 1
     assert ClaudeCliBackend.capabilities.max_checker_attempts == 3

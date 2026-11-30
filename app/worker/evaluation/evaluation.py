@@ -28,7 +28,7 @@ from app.worker.store import state
 PASSED_ENV: Final = (
     "HOME", "USER", "PATH", "TMPDIR", "LANG", "LC_ALL", "CLAUDE_CONFIG_DIR",
     "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CONTEXT", "GH_CONFIG_DIR",
-    "PR_PROOF_BACKEND", "PR_PROOF_LOCAL_BASE_URL", "PR_PROOF_LOCAL_MODEL",
+    "PR_PROOF_BACKEND", "PR_PROOF_VERTEX_BASE_URL", "PR_PROOF_VERTEX_MODEL",
 )  # fmt: skip
 TOOLS_OFF_OUT_ENV: Final = "PR_PROOF_TOOLS_EVAL_OUT"
 # 하네스가 모델을 부르도록 허락하는 값. 없으면 모델이 필요한 케이스를 건너뛴다

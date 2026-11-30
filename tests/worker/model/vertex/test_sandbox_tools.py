@@ -1,8 +1,8 @@
-"""`app/worker/model/local/sandbox_tools.py`의 경로 격리 및 파일 도구 단위 테스트."""
+"""`app/worker/model/vertex/sandbox_tools.py`의 경로 격리 및 파일 도구 단위 테스트."""
 
 from pathlib import Path
 
-from app.worker.model.local.sandbox_tools import SandboxTools
+from app.worker.model.vertex.sandbox_tools import SandboxTools
 
 
 def test_read_grep_glob_stay_inside_root(tmp_path: Path) -> None:
