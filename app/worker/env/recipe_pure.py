@@ -22,6 +22,8 @@ _REPORT_KINDS: Final = ("junit", "exit")
 ENV_ROOT: Final = "/opt/env"  # 층의 파일이 놓이는 곳. 프로그램이 만들고 호스트 UID에게 준다
 SRC_DIR: Final = f"{ENV_ROOT}/src"  # deps.inputs를 복사해 넣는 곳. deps.commands의 작업 폴더
 OVERLAY_DIR: Final = f"{ENV_ROOT}/overlay"  # overlays를 쓰는 곳
+# 의존성 층을 굽는 동안만 붙는 저장소의 캐시 폴더. 층에 들어가지 않고 다음 굽기에 남는다
+CACHE_DIR: Final = "/opt/cache"
 OUT_DIR: Final = ".pipeline-out"  # 실행 단계가 결과 파일을 쓰는 저장소 안의 폴더
 # 프로그램이 쓰는 /opt/env 아래 이름. fetches의 dest로 쓰지 못한다
 _RESERVED_DEST: Final = ("src", "overlay")

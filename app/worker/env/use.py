@@ -43,6 +43,7 @@ class PlannedRun:
     head_sha: str
     trusted: bool
     limits: Limits
+    cache: Path | None = None  # 의존성 층을 굽는 동안 붙일 저장소의 캐시 폴더
 
 
 def ref_of(plan: EnvPlan) -> EnvRef:
@@ -69,7 +70,13 @@ def stored(store: Store, plan_id: int) -> tuple[EnvRecipe, BaseRun] | None:
 
 
 def prepare(
-    store: Store, ref: EnvRef, *, base_sha: str, head_sha: str, trusted: bool
+    store: Store,
+    ref: EnvRef,
+    *,
+    base_sha: str,
+    head_sha: str,
+    trusted: bool,
+    cache: Path | None = None,
 ) -> PlannedRun | EnvSkipped:
     """상태의 참조를 돌릴 수 있는 값으로. 상한은 처방을 확인할 때와 같은 기본값이다."""
     match ref:
@@ -79,7 +86,8 @@ def prepare(
             found = stored(store, plan_id)
             if found is None:
                 return EnvSkipped(unreadable_reason(plan_id))
-            return PlannedRun(plan_id, found[0], base_sha, head_sha, trusted, default_limits())
+            limits = default_limits()
+            return PlannedRun(plan_id, found[0], base_sha, head_sha, trusted, limits, cache)
 
 
 def view(store: Store, use: EnvUse | None) -> EnvView | None:
@@ -110,7 +118,7 @@ def run_planned(
     use = EnvUse(planned.plan_id, inputs=choice.source, changed_inputs=choice.changed)
     sha = planned.head_sha if choice.source == "head" else planned.base_sha
     with repo.side_worktree(worktree, sha) as source:
-        layers = ensure_layers(recipe, source, planned.limits, names=names)
+        layers = ensure_layers(recipe, source, planned.limits, names=names, cache=planned.cache)
     if isinstance(layers, BakeFailed):
         return bake_failed_run(layers, use)
     use = replace(use, layers=tuple((layer.name, layer.reused) for layer in layers.layers))

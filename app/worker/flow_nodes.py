@@ -14,7 +14,7 @@ from langgraph.types import interrupt
 from app.shared.job_pure import PRJob
 from app.worker import records
 from app.worker.config.access_pure import is_trusted
-from app.worker.env import default_limits, use
+from app.worker.env import cache_dir, default_limits, use
 from app.worker.env.plan import plan_environment
 from app.worker.env.use_pure import EnvRef
 from app.worker.fix import (
@@ -275,6 +275,7 @@ def plan_env(ctx: FlowContext, state: FlowState) -> FlowState:
         plan = plan_environment(
             ctx.worktree, job.base_sha, store=rt.store, budget=rt.budget, model=rt.models.env,
             read_code=rt.backend.reading, limits=default_limits(), names=ctx.sandbox_names,
+            cache=cache_dir(ctx.data_dir, job.repo),
         )  # fmt: skip
     return {"env": use.ref_of(plan)}
 

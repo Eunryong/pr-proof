@@ -235,7 +235,9 @@ class LocalOpenAIBackend:
         del max_budget_usd
         limit = _effective_timeout(timeout)
         deadline = time.monotonic() + limit
-        sandbox = SandboxTools(work, allow_write=False)
+        sandbox = SandboxTools(
+            work, allow_write=False, available_tools=sorted(openai_pure.READ_TOOL_NAMES)
+        )
         tools = openai_pure.reading_tools()
         messages: list[dict[str, object]] = [
             {"role": "system", "content": openai_pure.reading_system_prompt(system_prompt)},
@@ -335,7 +337,11 @@ class LocalOpenAIBackend:
         counter = _PipelineCounter(limits=self._tool_limits)
 
         with workdir.model_folder(worktree, repo.list_files(worktree)) as folder:
-            sandbox = SandboxTools(folder.work, allow_write=True)
+            sandbox = SandboxTools(
+                folder.work,
+                allow_write=True,
+                available_tools=(*sorted(openai_pure.FILE_TOOL_NAMES), *pipeline_names),
+            )
             messages: list[dict[str, object]] = [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt},

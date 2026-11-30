@@ -17,6 +17,7 @@ from app.worker.core.cache_key_pure import prompt_version, text_hash
 from app.worker.core.prompt_text_pure import load
 from app.worker.env.install_pure import BakeFailed
 from app.worker.env.recipe_pure import (
+    CACHE_DIR,
     ENV_ROOT,
     MAX_WHY_CHARS,
     OUT_DIR,
@@ -136,6 +137,7 @@ SYSTEM_PROMPT: Final = load(
     src_dir=SRC_DIR,
     overlay_dir=OVERLAY_DIR,
     out_dir=OUT_DIR,
+    cache_dir=CACHE_DIR,
 )
 
 _STR: Final[Mapping[str, object]] = {"type": "string"}
