@@ -1,9 +1,9 @@
-"""app/worker/env/install.py 단위 테스트 (Docker 없이): 의존성 입력 파일 읽기."""
+"""app/worker/env/install.py 단위 테스트 (Docker 없이): 의존성 입력 파일 읽기, 캐시 폴더의 자리."""
 
 import os
 from pathlib import Path
 
-from app.worker.env.install import MAX_INPUT_BYTES, BakeFailed, read_inputs
+from app.worker.env.install import MAX_INPUT_BYTES, BakeFailed, cache_dir, read_inputs
 
 
 def test_reads_regular_files_inside_the_repository(tmp_path: Path) -> None:
@@ -48,3 +48,10 @@ def test_folder_and_oversized_file_are_rejected(tmp_path: Path) -> None:
     _rejected(tmp_path, "dir")
     (tmp_path / "big").write_bytes(b"x" * (MAX_INPUT_BYTES + 1))
     _rejected(tmp_path, "big")
+
+
+def test_cache_folder_is_one_per_repository_under_the_data_dir(tmp_path: Path) -> None:
+    demo = cache_dir(tmp_path, "Eunryong/DemoCue")
+    assert demo == cache_dir(tmp_path, "Eunryong/DemoCue")
+    assert demo != cache_dir(tmp_path, "Eunryong/MathLLM")
+    assert demo.parent.parent == tmp_path and "/" not in demo.name

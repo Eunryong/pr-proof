@@ -124,11 +124,12 @@ def plan_environment(
     limits: Limits,
     names: docker_cli.Names = docker_cli.DEFAULT_NAMES,
     bake_and_run: "BakeAndRun | None" = None,
+    cache: Path | None = None,
 ) -> EnvPlan:
     """base_sha의 처방을 돌려준다. worktree는 그 저장소의 worktree(base의 side worktree를 여기서
     만든다), model은 `model.env`다. 저장한 처방이 그대로 쓸 만하면 모델을 부르지 않는다. 기댄 경로가
     바뀌었으면 가장 최근 처방을 새 base에서 먼저 돌려 본다. bake_and_run은 처방을 굽고 돌리는
-    함수다(기본은 docker로).
+    함수다(기본은 docker로). cache는 의존성 층을 굽는 동안 붙일 저장소의 캐시 폴더다.
 
     docker나 네트워크가 실패하면 SandboxError, git이 실패하면 GitError를 올린다.
     """
@@ -137,7 +138,7 @@ def plan_environment(
     if saved is not None:
         budget.record_hit(scope, stage="env", tier="light", model=model)
         return saved
-    run_recipe = bake_and_run or _docker_bake_and_run(limits, names)
+    run_recipe = bake_and_run or _docker_bake_and_run(limits, names, cache)
     latest = _latest(store, budget.repo)
     if latest is None:
         denied = budget.decide(scope, "light")
@@ -173,10 +174,10 @@ def plan_environment(
 BakeAndRun = Callable[[EnvRecipe, Path], BakeFailed | TestRun]
 
 
-def _docker_bake_and_run(limits: Limits, names: docker_cli.Names) -> BakeAndRun:
+def _docker_bake_and_run(limits: Limits, names: docker_cli.Names, cache: Path | None) -> BakeAndRun:
     def bake_and_run(recipe: EnvRecipe, side: Path) -> BakeFailed | TestRun:
         repo.reset_worktree(side)
-        layers = ensure_layers(recipe, side, limits, names=names)
+        layers = ensure_layers(recipe, side, limits, names=names, cache=cache)
         if isinstance(layers, BakeFailed):
             return layers
         built = ", ".join(f"{layer.name} {'다시 씀' if layer.reused else '구움'}"

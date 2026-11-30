@@ -1,9 +1,11 @@
 """처방의 두 층(시스템, 의존성)을 Docker 이미지로 굽고 캐시한다 (DESIGN 7.10, 8.1).
 
 `docker build`가 아니라 `docker run` + `docker commit`이다. 설치 컨테이너에 자원 제한, 권한 제한,
-시간 상한을 걸고 호스트 경로를 붙이지 않기 위해서다. 층 이미지는 `pr-proof-env:<키>`이고 키는
-내용에서 나온다(`recipe_pure.system_key`, `deps_key`). 태그가 있으면 다시 굽지 않는다. 같은 키를
-둘이 같이 구우면 둘 다 같은 내용을 커밋하고 마지막 태그가 남는다. 실패한 층은 커밋하지 않는다.
+시간 상한을 걸고 붙이는 호스트 경로를 정하기 위해서다. 붙이는 것은 의존성 층의 저장소별 캐시 폴더
+하나뿐이고(`CACHE_DIR`), 그 폴더는 커밋한 층에 들어가지 않는다. 층 이미지는
+`pr-proof-env:<키>`이고 키는 내용에서 나온다(`recipe_pure.system_key`, `deps_key`). 태그가 있으면
+다시 굽지 않는다. 같은 키를 둘이 같이 구우면 둘 다 같은 내용을 커밋하고 마지막 태그가 남는다.
+실패한 층은 커밋하지 않는다.
 굽는 컨테이너는 내부 네트워크에만 붙고, 공용 주소에만 연결하는 프록시로 밖에 닿는다
 (`sandbox/egress.py`, 위협 T41).
 """
@@ -14,7 +16,7 @@ import shutil
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -24,6 +26,7 @@ from typing import Final
 from app.worker.env import install_pure
 from app.worker.env.install_pure import BakeFailed, LayerName
 from app.worker.env.recipe_pure import (
+    CACHE_DIR,
     ENV_ROOT,
     OVERLAY_DIR,
     SRC_DIR,
@@ -40,6 +43,7 @@ from app.worker.sandbox.safe_read import read_regular_file
 
 ENV_IMAGE: Final = "pr-proof-env"
 ENV_LABEL: Final = "pr-proof.env=1"
+CACHE_ROOT: Final = "env-cache"  # data_dir 아래 저장소별 캐시 폴더의 자리
 # 시스템 층(root)에 남기는 권한. 도커 기본 권한에서 하나씩 빼 보며 apt-get install이 도는 가장 작은
 # 묶음을 찾았다. SETUID·SETGID는 apt가 받기를 _apt 사용자로 내릴 때, DAC_OVERRIDE는 _apt가 가진
 # 폴더를 root가 열 때, CHOWN은 dpkg와 /opt/env를 호스트 UID에게 줄 때 쓴다. FOWNER가 없으면 apt가
@@ -112,14 +116,21 @@ class Layers:
         return self.layers[-1].image
 
 
+def cache_dir(data_dir: Path, repo: str) -> Path:
+    """저장소 하나의 캐시 폴더. 그 저장소의 PR이 모두 같이 쓰고 다른 저장소와는 나누지 않는다."""
+    return data_dir / CACHE_ROOT / repo.replace("/", "__")
+
+
 def ensure_layers(
     recipe: EnvRecipe,
     source: Path,
     limits: Limits,
     *,
     names: docker_cli.Names = docker_cli.DEFAULT_NAMES,
+    cache: Path | None = None,
 ) -> Layers | BakeFailed:
-    """없는 층만 굽는다. source는 deps.inputs를 읽을 저장소 폴더다.
+    """없는 층만 굽는다. source는 deps.inputs를 읽을 저장소 폴더, cache는 의존성 층을 굽는 동안
+    `CACHE_DIR`에 붙일 저장소의 캐시 폴더다(없으면 붙이지 않는다).
 
     docker나 네트워크가 실패하면 SandboxError를 올린다.
     """
@@ -142,7 +153,7 @@ def ensure_layers(
     deps = _ensure(
         "deps",
         deps_key(recipe, system.key, user, inputs),
-        lambda tag: _bake_deps(recipe, system.image, inputs, tag, user, limits, names),
+        lambda tag: _bake_deps(recipe, system.image, inputs, tag, user, limits, names, cache),
     )
     return deps if isinstance(deps, BakeFailed) else Layers(digest, (system, deps))
 
@@ -248,13 +259,23 @@ def _bake_deps(
     user: str,
     limits: Limits,
     names: docker_cli.Names,
+    cache: Path | None,
 ) -> BakeFailed | tuple[Event, ...]:
-    """호스트 UID로 입력 파일과 덮어쓰기 파일을 복사해 넣고 처방의 명령을 돌린다."""
+    """호스트 UID로 입력 파일과 덮어쓰기 파일을 복사해 넣고 처방의 명령을 돌린다.
+
+    cache가 있으면 `CACHE_DIR`에 붙이고 명령마다 XDG_CACHE_HOME으로 알린다. 붙인 폴더는 커밋에
+    들어가지 않는다.
+    """
     assert recipe.deps is not None
     args = (*docker_cli.limits(limits.memory_gb, limits.cpus), "--user", user, "-w", SRC_DIR)
+    env: dict[str, str] = {}
+    if cache is not None:
+        cache.mkdir(parents=True, exist_ok=True)
+        args = (*args, "-v", f"{cache.resolve()}:{CACHE_DIR}")
+        env["XDG_CACHE_HOME"] = CACHE_DIR
     files = {f"src/{path}": data for path, data in inputs.items()}
     files |= {f"overlay/{o.path}": o.content.encode() for o in recipe.overlays}
-    with _bake_box(names, parent, "deps", args, limits) as box:
+    with _bake_box(names, parent, "deps", args, limits, env) as box:
         box.copy_in(files)
         return box.run_all(
             tag,
@@ -266,11 +287,19 @@ def _bake_deps(
 class _BakeBox:
     """굽는 컨테이너 하나. 명령은 층 하나의 시간 상한 안에서 차례로 넣는다."""
 
-    def __init__(self, name: str, layer: LayerName, limits: Limits, net: Egress) -> None:
+    def __init__(
+        self,
+        name: str,
+        layer: LayerName,
+        limits: Limits,
+        net: Egress,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
         self.name = name
         self.layer: LayerName = layer
         self.limits = limits
         self.net = net
+        self.env = dict(env or {})
         self.deadline = time.monotonic() + limits.install_timeout_s
 
     def run_all(
@@ -332,7 +361,7 @@ class _BakeBox:
         if left <= 0:
             return self._timed_out(where, "")
         seen = len(self.net.events())
-        result = run_in_sandbox(self.name, argv, env=self.net.env(), timeout=left)
+        result = run_in_sandbox(self.name, argv, env={**self.net.env(), **self.env}, timeout=left)
         tail = install_pure.output_tail(result.stdout, result.stderr, MAX_OUTPUT_CHARS)
         if result.timed_out:
             return self._timed_out(where, tail + self._egress_note(where, seen, tail))
@@ -365,9 +394,15 @@ class _BakeBox:
 
 @contextmanager
 def _bake_box(
-    names: docker_cli.Names, image: str, layer: LayerName, args: tuple[str, ...], limits: Limits
+    names: docker_cli.Names,
+    image: str,
+    layer: LayerName,
+    args: tuple[str, ...],
+    limits: Limits,
+    env: Mapping[str, str] | None = None,
 ) -> Iterator[_BakeBox]:
-    """굽는 컨테이너를 띄운다(내부 네트워크와 프록시, 호스트 경로 없음). 블록을 나가면 지운다.
+    """굽는 컨테이너를 띄운다(내부 네트워크와 프록시, 붙이는 호스트 경로는 args의 캐시 폴더뿐).
+    블록을 나가면 지운다. env는 명령마다 넘기는 변수다.
 
     시작 이미지의 ENTRYPOINT를 비워 커밋한 층에도 남지 않게 한다. 작업 컨테이너가 `sleep infinity`로
     뜬다. 프록시 변수는 커밋한 층에 남지 않게 명령마다 넘긴다.
@@ -380,6 +415,6 @@ def _bake_box(
             "--entrypoint", "", image, "sleep", "infinity",
         )  # fmt: skip
         try:
-            yield _BakeBox(name, layer, limits, net)
+            yield _BakeBox(name, layer, limits, net, env)
         finally:
             docker_cli.remove_container(name)

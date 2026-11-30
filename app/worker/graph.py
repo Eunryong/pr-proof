@@ -24,7 +24,7 @@ from langgraph.types import Command
 from app.shared.job_pure import PRJob
 from app.worker import flow_nodes, records
 from app.worker.config.access_pure import is_trusted
-from app.worker.env import use
+from app.worker.env import cache_dir, use
 from app.worker.env.use import PlannedRun
 from app.worker.env.use_pure import NOT_PREPARED, EnvRef, EnvSkipped
 from app.worker.fix import fix_decision_pure, proposal
@@ -183,6 +183,7 @@ def pr_tests(
         kw["env"] = use.prepare(
             ctx.store, env, base_sha=job.base_sha, head_sha=job.head_sha,
             trusted=is_trusted(ctx.author, ctx.base.access),
+            cache=cache_dir(ctx.data_dir, job.repo),
         )  # fmt: skip
     return (ctx.run_tests or run_pr_tests)(
         worktree or ctx.worktree,

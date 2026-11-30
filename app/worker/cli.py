@@ -148,7 +148,7 @@ def env_plan(settings: config.PipelineConfig, clone: Path, *, base: str, repo_na
         call_limits,
         with_default_model,
     )
-    from app.worker.env import default_limits, recipe_pure
+    from app.worker.env import cache_dir, default_limits, recipe_pure
     from app.worker.env.plan import EnvReady, plan_environment
     from app.worker.git import repo
     from app.worker.model import backends
@@ -168,6 +168,7 @@ def env_plan(settings: config.PipelineConfig, clone: Path, *, base: str, repo_na
         result = plan_environment(
             clone, base_sha, store=store, budget=budget, model=model,
             read_code=backends.from_config(settings.model).reading, limits=default_limits(),
+            cache=cache_dir(settings.data_dir, repo_name),
         )  # fmt: skip
     except (SandboxError, repo.GitError) as e:
         print(f"환경 오류: {e}", file=sys.stderr)

@@ -139,6 +139,34 @@ def test_changed_input_file_bakes_a_new_deps_layer(repo: Path) -> None:
     assert second.layers[1].image != first.layers[1].image and not second.layers[1].reused
 
 
+def test_cache_folder_outlives_a_rebaked_deps_layer_and_stays_out_of_it(
+    repo: Path, tmp_path_factory
+) -> None:
+    cache = tmp_path_factory.mktemp("cache")
+    deps = {
+        "inputs": ["dep.txt"],
+        "commands": [
+            'cat dep.txt >> "$XDG_CACHE_HOME/seen" && cp "$XDG_CACHE_HOME/seen" /opt/env/'
+        ],
+    }
+    recipe = _recipe(
+        test_command="test ! -e /opt/cache/seen && test -s /opt/env/seen", report="exit", deps=deps
+    )
+    (repo / "dep.txt").write_text(f"first {os.getpid()} {repo.name}\n")
+    first = ensure_layers(recipe, repo, LIMITS, names=TEST_NAMES, cache=cache)
+    assert isinstance(first, Layers), first
+    (repo / "dep.txt").write_text(f"second {os.getpid()} {repo.name}\n")
+    second = ensure_layers(recipe, repo, LIMITS, names=TEST_NAMES, cache=cache)
+    assert isinstance(second, Layers) and not second.layers[1].reused, second
+    assert (cache / "seen").read_text().splitlines()[-2:] == [
+        f"first {os.getpid()} {repo.name}",
+        f"second {os.getpid()} {repo.name}",
+    ]
+    with open_environment(second, recipe, repo, LIMITS, names=TEST_NAMES) as env:
+        run = env.run()
+    assert run.status == "passed", run.output
+
+
 def test_failing_system_command_is_a_recipe_error_and_leaves_no_layer(repo: Path) -> None:
     data = {
         "system": {"image": "debian:bookworm-slim", "commands": [f"echo nope-{repo.name}; exit 3"]}
