@@ -45,9 +45,15 @@ def test_read_grep_glob_stay_inside_root(tmp_path: Path) -> None:
     assert tools.execute("glob", {"pattern": "**/*.py"}) == "src/app.py"
     assert "거부됨" in tools.execute("glob", {"pattern": "../**/*.txt"})
 
-    # 읽기 전용 모드에서는 쓰기 도구와 모르는 도구 거부
+    # 읽기 전용 모드에서는 쓰기 도구와 모르는 도구 거부 (쓸 수 있는 도구 안내 포함)
     assert "거부됨" in tools.execute("write_file", {"path": "src/new.py", "content": "1"})
     assert "거부됨" in tools.execute("bash", {"command": "id"})
+
+    guided = SandboxTools(
+        root, allow_write=True, available_tools=("read_file", "edit_file", "run_tests")
+    )
+    denied = guided.execute("bash", {"command": "pytest"})
+    assert "셸 실행 도구는 없다" in denied and "run_tests" in denied
 
 
 def test_write_and_edit_confine_changes_to_root(tmp_path: Path) -> None:

@@ -10,7 +10,7 @@ import fnmatch
 import os
 import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Final
 
@@ -133,9 +133,16 @@ def _match_glob(rel_posix: str, pattern: str) -> bool:
 class SandboxTools:
     """모델 전용 작업 폴더(`root`) 안에서만 동작하는 파일 도구 실행기."""
 
-    def __init__(self, root: Path, *, allow_write: bool) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        allow_write: bool,
+        available_tools: Sequence[str] = (),
+    ) -> None:
         self._root = root.resolve()
         self._allow_write = allow_write
+        self._available_tools = tuple(available_tools)
         self.reads: set[str] = set()
         self.tool_uses: int = 0
         self.denials: list[PermissionDenial] = []
@@ -159,7 +166,11 @@ class SandboxTools:
             if not self._allow_write:
                 return self._deny(name, args, "이 호출에서는 쓰기 도구를 쓸 수 없다")
             return self._edit_file(args)
-        return self._deny(name, args, f"허용 목록에 없는 도구: {name}")
+        reason = f"허용 목록에 없는 도구: {name}"
+        if self._available_tools:
+            allowed = ", ".join(self._available_tools)
+            reason = f"{reason}. 셸 실행 도구는 없다. 쓸 수 있는 도구: {allowed}"
+        return self._deny(name, args, reason)
 
     def _read_file(self, args: Mapping[str, object]) -> str:
         raw_path = args.get("path")
