@@ -1,7 +1,8 @@
-"""로컬 OpenAI 호환 `/v1/chat/completions` 요청·응답과 도구 스키마 계산 (외부 호출 없음).
+"""모델과 주고받는 대화의 Chat 형식 요청·응답과 도구 스키마 계산 (외부 호출 없음).
 
-Ollama, llama.cpp(`llama-server`), LM Studio, vLLM 등 OpenAI 호환 로컬 서버에 넘기는 요청 본문과
-응답 파싱, 도구 정의, `<think>` 제거 및 JSON 추출을 담당한다.
+도구 루프는 대화를 이 형식(system·user·assistant·tool 메시지, 함수 도구, `response_format`)으로
+쌓는다. Vertex AI로 보낼 때의 변환은 `gemini_pure`가 한다. 응답 파싱, 도구 정의, `<think>` 제거와
+JSON 추출을 담당한다.
 """
 
 import json
@@ -11,6 +12,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from app.worker.model import mcp_pure
+from app.worker.model.vertex.gemini_pure import GEMINI_PARTS
 
 READ_FILE: Final = "read_file"
 GREP: Final = "grep"
@@ -135,7 +137,7 @@ WRITE_TOOL_SCHEMAS: Final[tuple[dict[str, object], ...]] = (
 
 
 def pipeline_tool_schemas(names: Sequence[str]) -> list[dict[str, object]]:
-    """`mcp_pure.TOOLS` 중 요청된 파이프라인 도구를 OpenAI 함수 도구 꼴로 바꾼다."""
+    """`mcp_pure.TOOLS` 중 요청된 파이프라인 도구를 Chat 형식의 함수 도구 꼴로 바꾼다."""
     wanted = set(names)
     result: list[dict[str, object]] = []
     for spec in mcp_pure.TOOLS:
@@ -161,7 +163,7 @@ def build_chat_request(
     json_schema: Mapping[str, object] | None = None,
     json_object: bool = False,
 ) -> dict[str, object]:
-    """OpenAI `/v1/chat/completions` 요청 본문."""
+    """Chat 형식의 요청 본문. 보낼 때 `gemini_pure.to_request`가 바꾼다."""
     payload: dict[str, object] = {
         "model": model,
         "messages": [dict(m) for m in messages],
@@ -185,7 +187,7 @@ def build_chat_request(
 
 
 def schema_fallback_system(system_prompt: str, schema: Mapping[str, object]) -> str:
-    """`response_format.json_schema`를 받지 않는 서버용 시스템 프롬프트 보강."""
+    """`response_format.json_schema`의 스키마를 모델이 받지 않을 때 시스템 프롬프트 보강."""
     rendered = json.dumps(schema, ensure_ascii=False)
     return (
         f"{system_prompt}\n\n"
@@ -232,10 +234,12 @@ class ChatResponse:
     model_id: str
     input_tokens: int | None
     output_tokens: int | None
+    # 모델의 원래 조각 (`gemini_pure.GEMINI_PARTS`)
+    raw_parts: tuple[Mapping[str, object], ...] = ()
 
 
 def parse_chat_response(data: object) -> ChatResponse | None:
-    """`/v1/chat/completions` 응답 JSON을 읽는다. 형식이 깨졌으면 None."""
+    """Chat 형식의 응답 JSON을 읽는다. 형식이 깨졌으면 None."""
     if not isinstance(data, Mapping):
         return None
     choices = data.get("choices")
@@ -274,6 +278,8 @@ def parse_chat_response(data: object) -> ChatResponse | None:
     out_tok = _int_or_none(usage.get("completion_tokens")) if isinstance(usage, Mapping) else None
     model_id = data.get("model")
     finish = first.get("finish_reason")
+    kept = message.get(GEMINI_PARTS)
+    raw_parts = tuple(p for p in kept if isinstance(p, Mapping)) if isinstance(kept, list) else ()
     return ChatResponse(
         content=content,
         tool_calls=tuple(calls),
@@ -281,6 +287,7 @@ def parse_chat_response(data: object) -> ChatResponse | None:
         model_id=model_id if isinstance(model_id, str) else "",
         input_tokens=in_tok,
         output_tokens=out_tok,
+        raw_parts=raw_parts,
     )
 
 
@@ -339,6 +346,8 @@ def assistant_message(response: ChatResponse) -> dict[str, object]:
             }
             for tc in response.tool_calls
         ]
+    if response.raw_parts:
+        msg[GEMINI_PARTS] = [dict(p) for p in response.raw_parts]
     return msg
 
 

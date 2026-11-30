@@ -84,7 +84,7 @@ pr-proof list
 - macOS나 Linux
 - Node.js 20.18 이상 (`npm`으로 설치한다)
 - Python 3.11 이상, Docker(실행 상태), git, [gh](https://cli.github.com/)
-- [claude](https://docs.anthropic.com/en/docs/claude-code) CLI 설치와 **로그인**(터미널에서 `claude` 실행 후 `/login`). 로컬 OpenAI 호환 서버(`llama-server`, Ollama 등)만 쓸 때는 `config.yaml`에서 `model.backend: vertex`로 바꿔 Claude CLI 없이도 돌릴 수 있다(아래 [model](#model)).
+- [claude](https://docs.anthropic.com/en/docs/claude-code) CLI 설치와 **로그인**(터미널에서 `claude` 실행 후 `/login`). Vertex AI의 Gemini만 쓸 때는 `config.yaml`에서 `model.backend: vertex`로 바꿔 Claude CLI 없이도 돌릴 수 있다(아래 [model](#model)).
 
 빠진 항목이 있으면 `configure`가 한 번에 알려 주고 운영체제에 맞는 설치 방법을 안내한다. npm에는 베타 버전(`0.1.x-beta`)이 올라가 있으며, 최신 베타는 `npm install -g pr-proof@next`로 받는다.
 
@@ -412,14 +412,15 @@ gh 로그인 대신 토큰을 쓸 수 있다. 토큰은 설정 폴더의 `github
 - 이름은 형식만 확인한다(존재 여부를 미리 확인하려면 모델 호출 비용이 든다). 없는 모델이면 첫 검사의 모델 호출이 실패하고 결과 코멘트에 해당 단계 실패가 표시된다.
 - 저장한 판단의 캐시 키에 모델 이름이 들어가므로, 모델을 바꾸면 다음 검사에서 다시 호출한다.
 - 서버는 `config.yaml`을 시작할 때만 읽으므로 바꾼 뒤에는 서버를 재시작한다.
-- 로컬 모델로 돌리려면 `config.yaml`의 `model`에 `backend: vertex`와 `base_url`(기본 `http://127.0.0.1:8080/v1`)을 적고, `default`에 해당 서버의 모델 이름을 적는다. OpenAI 호환 `/v1/chat/completions`을 제공하는 로컬 서버(`llama-server`, Ollama, LM Studio)에 붙으며, 주소는 로컬(`127.0.0.1`, `localhost`, `[::1]`)만 허용한다. 호출당 시간 상한은 20분이다. 추론 토큰이 긴 모델은 서버 실행 시 reasoning effort와 최대 생성 토큰(`-n`)을 제한해 띄우는 편이 안전하다.
-- Claude 계정의 사용량 한도에 닿았을 때 로컬 모델로 이어서 돌게 하려면 `model.fallback`에 로컬 서버를 적는다. `claude` CLI가 한도 도달을 알리면 해당 작업은 잠시 뒤 다시 실행되고, 한도가 풀리는 시각까지 들어오는 작업은 처음부터 로컬 모델로 처리된다. 한도가 풀리면 다시 Claude로 돌아온다. 결과 코멘트에 실제로 답한 모델 이름이 남는다.
+- `model.vertex`에 Vertex AI의 프로젝트를 적으면, Claude 계정의 사용량 한도에 닿았을 때 Vertex AI의 Gemini(`:generateContent`)로 이어서 돈다. `claude` CLI가 한도 도달을 알리면 해당 작업은 잠시 뒤 다시 실행되고, 한도가 풀리는 시각까지 들어오는 작업은 처음부터 Gemini로 처리된다. 한도가 풀리면 다시 Claude로 돌아온다. 결과 코멘트에 실제로 답한 모델 이름이 남는다. `backend: vertex`로 두면 처음부터 Gemini로 돈다.
+- 자격 증명은 Google 사용자 계정이다. `gcloud auth application-default login`으로 만든 `~/.config/gcloud/application_default_credentials.json`을 설정 폴더의 `vertex_credentials.json`으로 복사하고 `chmod 600` 한다. 액세스 토큰은 그 refresh token으로 받는다. 코드와 프롬프트가 Google로 간다(비공개 저장소도).
 
   ```yaml
   model:
-    fallback:
-      base_url: http://127.0.0.1:8080/v1   # 이 컴퓨터의 주소만
-      model: unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M
+    vertex:
+      project: my-gcp-project      # Vertex AI API를 켠 프로젝트
+      location: global             # 기본 global
+      model: gemini-3.8-flash      # 기본 gemini-3.8-flash
   ```
 
 ### rag

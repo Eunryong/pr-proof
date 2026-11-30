@@ -1,42 +1,6 @@
-"""`app/worker/model/vertex/chat_pure.py`와 로컬 URL·모델 이름 규칙 단위 테스트."""
+"""`app/worker/model/vertex/chat_pure.py` 단위 테스트."""
 
-import pytest
-
-from app.shared.model_names_pure import is_vertex_url
 from app.worker.model.vertex import chat_pure
-
-
-@pytest.mark.parametrize(
-    "url",
-    [
-        "http://127.0.0.1:8080/v1",
-        "http://localhost:11434/v1",
-        "http://[::1]:8080/v1",
-        "http://localhost",
-        "http://127.0.0.1:1234/v1/sub",
-    ],
-)
-def test_vertex_url_accepts_loopback_http(url: str) -> None:
-    assert is_vertex_url(url) is True
-
-
-@pytest.mark.parametrize(
-    "url",
-    [
-        "https://127.0.0.1:8080/v1",
-        "http://api.openai.com/v1",
-        "http://192.168.0.10:8080/v1",
-        "http://localhost.evil.com/v1",
-        "http://user:pass@localhost:8080/v1",
-        "http://localhost:0/v1",
-        "http://localhost:70000/v1",
-        "http://localhost:8080/v1?x=1",
-        "http://localhost:8080/v1#frag",
-        "",
-    ],
-)
-def test_vertex_url_rejects_non_local_or_bad_urls(url: str) -> None:
-    assert is_vertex_url(url) is False
 
 
 def test_extract_json_object_handles_think_and_fences() -> None:

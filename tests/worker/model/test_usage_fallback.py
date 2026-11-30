@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from app.shared.config import ModelConfig, VertexFallback
+from app.shared.config import ModelConfig, VertexSettings
 from app.worker.model import usage_fallback
 from app.worker.model.claude.claude_backend import ClaudeCliBackend
 from app.worker.model.model_backend import AIErrorKind, StructuredResult
@@ -23,7 +23,7 @@ from app.worker.model.usage_fallback import (
 from app.worker.model.usage_limit_pure import REPROBE_SECONDS
 from app.worker.model.vertex.vertex_backend import VertexBackend
 
-MODEL = ModelConfig(fallback=VertexFallback(model="inkling-2-mini"))
+MODEL = ModelConfig(vertex=VertexSettings(project="my-project-123"))
 NOW = 1_000_000.0
 
 
@@ -57,7 +57,7 @@ def test_other_results_pass_through_without_a_mark(tmp_path: Path) -> None:
 
 def test_the_backend_follows_the_mark(tmp_path: Path) -> None:
     primary = ClaudeCliBackend()
-    assert active(ModelConfig(), tmp_path, primary) == (primary, False)  # fallback이 없다
+    assert active(ModelConfig(), tmp_path, primary) == (primary, False)  # vertex가 없다
     backend, fallen = active(MODEL, tmp_path, primary)
     assert isinstance(backend, LimitWatch) and not fallen  # 한도에 닿은 적이 없다
     usage_fallback.mark_limited(tmp_path, time.time() + 60)

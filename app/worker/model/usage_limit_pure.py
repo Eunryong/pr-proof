@@ -10,7 +10,7 @@ from typing import Final
 
 REJECTED: Final = "rejected"
 # 풀리는 시각을 받지 못했을 때 claude를 다시 불러 보기까지의 시간. 한도의 창은 시간 단위라, 그보다
-# 훨씬 짧게 두어 풀린 뒤 오래 로컬 모델에 머물지 않게 한다
+# 훨씬 짧게 두어 풀린 뒤 오래 Vertex 모델에 머물지 않게 한다
 REPROBE_SECONDS: Final = 900.0
 
 
@@ -41,7 +41,7 @@ def limited(stdout: str) -> Limited | None:
 
 
 def until(limit: Limited, now: float) -> float:
-    """로컬 모델로 도는 끝 시각. 풀리는 시각이 지금보다 뒤면 그 시각, 모르면 다시 불러 볼 시각."""
+    """Vertex로 도는 끝 시각. 풀리는 시각이 지금보다 뒤면 그 시각, 모르면 다시 불러 볼 시각."""
     if limit.resets_at is not None and limit.resets_at > now:
         return limit.resets_at
     return now + REPROBE_SECONDS

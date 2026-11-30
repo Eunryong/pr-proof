@@ -297,7 +297,7 @@ def settings_notes(text: str | None) -> list[str]:
 
 
 class ForcedModel(str):
-    """저장소가 단계별로 적은 값보다 앞서는 모델 이름. claude의 사용량 한도 때문에 로컬 모델로
+    """저장소가 단계별로 적은 값보다 앞서는 모델 이름. claude의 사용량 한도 때문에 Vertex 모델로
     넘긴 작업에서 모든 단계를 그 모델로 돌리는 데 쓴다. 저장한 답의 키에 실제로 답한 모델의 이름이
     들어가게 하려는 것이다."""
 

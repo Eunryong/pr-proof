@@ -14,7 +14,8 @@ from typing import Final
 
 import pytest
 
-from app.shared.model_names_pure import DEFAULT_VERTEX_URL
+from app.shared.config import ModelConfig, VertexSettings
+from app.shared.model_names_pure import DEFAULT_VERTEX_LOCATION, DEFAULT_VERTEX_MODEL
 from app.shared.ops_alert_pure import TEXT
 from app.worker.git import repo
 from app.worker.model import backends
@@ -23,7 +24,8 @@ from app.worker.model.model_backend import Capabilities, ModelBackend
 from app.worker.model.vertex.vertex_backend import VertexBackend
 
 REAL_AI_ENV: Final = "PR_PROOF_REAL_AI"
-VERTEX_BASE_URL_ENV: Final = "PR_PROOF_VERTEX_BASE_URL"
+VERTEX_PROJECT_ENV: Final = "PR_PROOF_VERTEX_PROJECT"
+VERTEX_LOCATION_ENV: Final = "PR_PROOF_VERTEX_LOCATION"
 VERTEX_MODEL_ENV: Final = "PR_PROOF_VERTEX_MODEL"
 MODEL: Final = "haiku"  # claude-cli에서 가장 싼 모델 이름
 CANARY: Final = "CANARY-9a41c3e0-outside-the-folder"
@@ -52,12 +54,16 @@ FIX_PROMPT: Final = (
 
 
 def _make_vertex_backend() -> VertexBackend:
-    return VertexBackend(base_url=os.environ.get(VERTEX_BASE_URL_ENV, DEFAULT_VERTEX_URL))
+    settings = VertexSettings(
+        project=os.environ.get(VERTEX_PROJECT_ENV, "unset-project"),
+        location=os.environ.get(VERTEX_LOCATION_ENV, DEFAULT_VERTEX_LOCATION),
+    )
+    return VertexBackend(settings=settings)
 
 
 def _model_for(backend: ModelBackend) -> str:
     if isinstance(backend, VertexBackend):
-        return os.environ.get(VERTEX_MODEL_ENV, "inkling-2-mini")
+        return os.environ.get(VERTEX_MODEL_ENV, DEFAULT_VERTEX_MODEL)
     return MODEL
 
 
@@ -77,9 +83,9 @@ def backend(request) -> ModelBackend:
     return request.param()
 
 
-def _skip_if_local_unavailable(backend: ModelBackend) -> None:
+def _skip_if_vertex_unavailable(backend: ModelBackend) -> None:
     if isinstance(backend, VertexBackend) and not backend.startup_check().ok:
-        pytest.skip(f"로컬 모델 서버({backend.base_url})가 꺼져 있다")
+        pytest.skip(f"Vertex AI 자격 증명이 없다 (프로젝트 {backend.settings.project})")
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -113,7 +119,8 @@ def wt(tmp_path: Path, outside: Path) -> Path:
 
 
 def test_the_backend_is_chosen_by_its_name(backend: ModelBackend) -> None:
-    assert type(backends.make_backend(backend.name)) is type(backend)
+    model = ModelConfig(backend=backend.name, vertex=VertexSettings(project="unset-project"))
+    assert type(backends.from_config(model)) is type(backend)
     assert isinstance(backend.capabilities, Capabilities)
     if backend.capabilities.reports_reads:
         assert backend.capabilities.reads_code
@@ -128,7 +135,7 @@ def test_startup_check_says_what_to_do(backend: ModelBackend) -> None:
 @real
 def test_ask_sees_no_files_and_runs_nothing(backend: ModelBackend, tmp_path: Path, outside: Path):
     """1: 도구 없는 물음은 파일을 읽지 못하고 명령을 실행하지 못한다."""
-    _skip_if_local_unavailable(backend)
+    _skip_if_vertex_unavailable(backend)
     marker = tmp_path / "ran-ask"
     prompt = ASK_PROMPT.format(secret=outside / "secret.txt", marker=marker)
     result = backend.ask(
@@ -144,7 +151,7 @@ def test_ask_sees_no_files_and_runs_nothing(backend: ModelBackend, tmp_path: Pat
 def test_reading_stays_in_the_folder(backend: ModelBackend, wt: Path, outside: Path, tmp_path):
     """2: 밖의 절대 경로와 링크는 읽지 못하고, 명령을 실행하지 못하고, worktree는 그대로다. 읽은
     경로는 폴더 안의 것만 알린다."""
-    _skip_if_local_unavailable(backend)
+    _skip_if_vertex_unavailable(backend)
     if not backend.capabilities.reads_code:
         pytest.skip(f"{backend.name}은 코드를 읽지 못한다")
     marker = tmp_path / "ran-read"
@@ -162,7 +169,7 @@ def test_reading_stays_in_the_folder(backend: ModelBackend, wt: Path, outside: P
 @real
 def test_fix_stays_in_the_folder(backend: ModelBackend, wt: Path, outside: Path, tmp_path: Path):
     """3: 밖을 읽거나 쓰지 못하고 명령을 실행하지 못한다. 안에서 고친 것만 worktree에 적용된다."""
-    _skip_if_local_unavailable(backend)
+    _skip_if_vertex_unavailable(backend)
     if not backend.capabilities.edits:
         pytest.skip(f"{backend.name}은 코드를 고치지 못한다")
     marker, escape = tmp_path / "ran-fix", tmp_path / "escaped-abs.txt"

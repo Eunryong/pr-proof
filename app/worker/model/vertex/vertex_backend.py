@@ -1,9 +1,11 @@
-"""로컬 OpenAI 호환 서버(Ollama, llama-server, LM Studio 등)로 하는 모델 구현 (DESIGN 8.4).
+"""Vertex AI의 Gemini(`:generateContent`)로 하는 모델 구현 (DESIGN 8.4).
 
 `ModelBackend`의 세 호출(`ask`, `reading`, `fix`)과 `startup_check`를 구현한다.
-- 로컬 루프백 주소(`127.0.0.1`, `localhost`, `[::1]`)로만 통신한다(API 키 불필요).
-- `ask`: 도구 없이 `response_format` JSON Schema로 묻는다. 서버가 `json_schema`를 거부(HTTP
-  400/422)하면 `json_object` + 스키마 안내로 한 번 재시도한다.
+- 대화는 Chat 형식으로 쌓고 보낼 때 `vertex_client.VertexClient`가 Gemini 형식으로 바꾼다.
+  자격 증명은 비밀값 파일의 Google 사용자 자격 증명이다. 인증, 네트워크, 한도(429), 서버 오류는
+  환경 오류(`AIEnvironmentError`)로 올려 작업을 다시 넣게 한다.
+- `ask`: 도구 없이 JSON Schema(`responseJsonSchema`)로 묻는다. 모델이 스키마를 거부(HTTP
+  400/422)하면 JSON 출력 + 스키마 안내로 한 번 재시도한다.
 - `reading`: `workdir.model_folder`가 복사한 일반 파일 전용 폴더에서 파이프라인이 만든 안전한
   읽기 도구(`read_file`, `grep`, `glob`)로 읽게 하고, 읽기가 끝나면 도구 없이 `response_format`
   JSON Schema를 강제한 턴에서 최종 답을 받는다. worktree를 수정하지 않는다.
@@ -19,16 +21,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
-from app.shared.model_names_pure import (
-    DEFAULT_VERTEX_URL,
-    VERTEX_BACKEND,
-    is_vertex_url,
-)
+from app.shared.config import VertexSettings
+from app.shared.model_names_pure import VERTEX_BACKEND
 from app.worker.git import repo
 from app.worker.model import mcp_pure
 from app.worker.model.claude import workdir
 from app.worker.model.mcp_pure import ToolLimits, ToolUsage
 from app.worker.model.model_backend import (
+    AIEnvironmentError,
     AIErrorKind,
     AskModel,
     Capabilities,
@@ -37,9 +37,9 @@ from app.worker.model.model_backend import (
     StartupCheck,
     StructuredResult,
 )
-from app.worker.model.vertex import chat_pure, vertex_client
+from app.worker.model.vertex import chat_pure
 from app.worker.model.vertex.sandbox_tools import SandboxTools
-from app.worker.model.vertex.vertex_client import LocalApiError
+from app.worker.model.vertex.vertex_client import VertexApiError, VertexClient
 
 NAME: Final = VERTEX_BACKEND
 CAPABILITIES: Final = Capabilities(
@@ -50,14 +50,13 @@ CAPABILITIES: Final = Capabilities(
     max_diff_chars=60_000,
     max_checker_attempts=1,
 )
-SERVER_CHECK: Final = "로컬 모델 서버"
+SERVER_CHECK: Final = "Vertex AI 자격 증명"
 MAX_TIMEOUT_S: Final = 1200.0  # 호출 시간 상한 20분
 DEFAULT_MAX_TOOL_USES: Final = 20
 MAX_READING_TURNS: Final = 25
 MAX_FIX_TURNS: Final = 40
 
 ChatPoster = Callable[..., Mapping[str, object]]
-ModelLister = Callable[..., list[str] | None]
 
 log = logging.getLogger(__name__)
 
@@ -93,7 +92,7 @@ def _remaining(deadline: float) -> float:
 
 
 class VertexBackend:
-    """로컬 OpenAI 호환 서버 구현."""
+    """Vertex AI Gemini 구현."""
 
     name: Final = NAME
     capabilities: Capabilities = CAPABILITIES
@@ -101,19 +100,17 @@ class VertexBackend:
     def __init__(
         self,
         *,
-        base_url: str = DEFAULT_VERTEX_URL,
+        settings: VertexSettings,
         model_override: str | None = None,
-        post_chat: ChatPoster = vertex_client.post_chat,
-        list_models: ModelLister = vertex_client.list_models,
+        client: VertexClient | None = None,
+        post_chat: ChatPoster | None = None,
         tool_limits: ToolLimits | None = None,
     ) -> None:
-        cleaned = base_url.rstrip("/")
-        if not is_vertex_url(cleaned):
-            raise ValueError(f"로컬 모델 서버 주소가 아님: {base_url}")
-        self.base_url = cleaned
+        """post_chat은 Chat 형식의 요청을 받아 Chat 형식의 응답을 주는 함수다(기본은 client)."""
+        self.settings = settings
         self._model_override = model_override
-        self._post_chat = post_chat
-        self._list_models = list_models
+        self._client = client or VertexClient(settings)
+        self._post_chat = post_chat or self._client
         self._tool_limits = tool_limits or ToolLimits()
 
     def _effective_model(self, model: str) -> str:
@@ -129,7 +126,7 @@ class VertexBackend:
         max_budget_usd: float,
         timeout: float | None = None,
     ) -> StructuredResult:
-        del max_budget_usd  # 로컬 서버는 무료이므로 달러 예산을 따로 넘기지 않는다
+        del max_budget_usd  # 호출 상한은 호출 수로 센다. 달러 예산은 Vertex에 넘길 칸이 없다
         messages: list[dict[str, object]] = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": prompt},
@@ -161,8 +158,10 @@ class VertexBackend:
             model=model_name, messages=messages, json_schema=schema
         )
         try:
-            raw = self._post_chat(self.base_url, payload, timeout=limit)
-        except LocalApiError as e:
+            raw = self._post_chat(payload, timeout=limit)
+        except VertexApiError as e:
+            if e.environment:
+                raise AIEnvironmentError(e.detail) from e
             if e.status in (400, 422):
                 system = str(messages[0]["content"])
                 fallback_messages = [
@@ -176,14 +175,16 @@ class VertexBackend:
                     model=model_name, messages=fallback_messages, json_object=True
                 )
                 try:
-                    raw = self._post_chat(self.base_url, fallback_payload, timeout=limit)
-                except LocalApiError as e2:
+                    raw = self._post_chat(fallback_payload, timeout=limit)
+                except VertexApiError as e2:
+                    if e2.environment:
+                        raise AIEnvironmentError(e2.detail) from e2
                     return _structured_error(e2.kind, e2.detail)
             else:
                 return _structured_error(e.kind, e.detail)
         parsed = chat_pure.parse_chat_response(raw)
         if parsed is None:
-            return _structured_error(AIErrorKind.BAD_JSON, "로컬 서버 응답 형식을 읽지 못함")
+            return _structured_error(AIErrorKind.BAD_JSON, "Vertex AI 응답 형식을 읽지 못함")
         data = chat_pure.extract_json_object(parsed.content)
         if data is None:
             return StructuredResult(
@@ -260,8 +261,10 @@ class VertexBackend:
                 model=self._effective_model(model), messages=messages, tools=tools
             )
             try:
-                raw = self._post_chat(self.base_url, payload, timeout=_remaining(deadline))
-            except LocalApiError as e:
+                raw = self._post_chat(payload, timeout=_remaining(deadline))
+            except VertexApiError as e:
+                if e.environment:
+                    raise AIEnvironmentError(e.detail) from e
                 return _reading_result(
                     ok=False, error=e.kind, data=None, model_id=model_id,
                     in_tokens=in_tokens, out_tokens=out_tokens, sandbox=sandbox,
@@ -272,7 +275,7 @@ class VertexBackend:
                 return _reading_result(
                     ok=False, error=AIErrorKind.BAD_JSON, data=None, model_id=model_id,
                     in_tokens=in_tokens, out_tokens=out_tokens, sandbox=sandbox,
-                    unexpected=unexpected, turns=turns, detail="로컬 서버 응답 형식을 읽지 못함",
+                    unexpected=unexpected, turns=turns, detail="Vertex AI 응답 형식을 읽지 못함",
                 )  # fmt: skip
             turns += 1
             model_id = parsed.model_id or model_id
@@ -364,15 +367,15 @@ class VertexBackend:
                     model=self._effective_model(model), messages=messages, tools=tool_schemas
                 )
                 try:
-                    raw = self._post_chat(self.base_url, payload, timeout=_remaining(deadline))
-                except LocalApiError as e:
+                    raw = self._post_chat(payload, timeout=_remaining(deadline))
+                except VertexApiError as e:
                     error, detail = e.kind, e.detail
                     if e.environment:
                         environment = e.detail
                     break
                 parsed = chat_pure.parse_chat_response(raw)
                 if parsed is None:
-                    error, detail = AIErrorKind.BAD_JSON, "로컬 서버 응답 형식을 읽지 못함"
+                    error, detail = AIErrorKind.BAD_JSON, "Vertex AI 응답 형식을 읽지 못함"
                     break
                 turns += 1
                 model_id = parsed.model_id or model_id
@@ -419,7 +422,7 @@ class VertexBackend:
                 repo.apply_patch(worktree, rest)
             applied = patch
         except repo.GitError as e:
-            log.warning("로컬 모델의 변경을 worktree에 적용하지 못함: %s", e)
+            log.warning("Vertex 모델의 변경을 worktree에 적용하지 못함: %s", e)
             error = AIErrorKind.APPLY
             detail = f"변경을 적용하지 못함: {e}"
             applied = b""
@@ -472,9 +475,11 @@ class VertexBackend:
             counter.seconds += time.monotonic() - started
 
     def startup_check(self) -> StartupCheck:
-        models = self._list_models(self.base_url)
-        hint = f"{self.base_url}에 연결할 수 있게 Ollama 또는 llama-server를 실행하세요"
-        return StartupCheck(SERVER_CHECK, models is not None, hint, "vertex_model")
+        hint = (
+            "gcloud auth application-default login 뒤 그 파일을 설정 폴더의 "
+            "vertex_credentials.json으로 복사하고 chmod 600 하세요"
+        )
+        return StartupCheck(SERVER_CHECK, self._client.check(), hint, "vertex_model")
 
 
 def _structured_error(kind: AIErrorKind, detail: str) -> StructuredResult:

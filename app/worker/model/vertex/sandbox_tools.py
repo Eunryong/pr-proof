@@ -1,4 +1,4 @@
-"""로컬 모델 구현이 쓰는 안전한 파일 도구 (docs/DESIGN.md 8.4).
+"""Vertex 구현이 쓰는 안전한 파일 도구 (docs/DESIGN.md 8.4).
 
 `workdir.model_folder`가 worktree의 일반 파일만 복사한 폴더(`root`) 안에서만 동작한다.
 - 폴더 밖의 절대 경로, `..` 탈출, 심볼릭 링크, `.git` 접근을 모두 거부하고 `denials`에 남긴다.

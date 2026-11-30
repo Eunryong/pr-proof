@@ -1,7 +1,7 @@
-"""claude의 사용량 한도에 닿으면 한도가 풀릴 때까지 로컬 모델로 도는 장치.
+"""claude의 사용량 한도에 닿으면 한도가 풀릴 때까지 Vertex AI의 Gemini로 도는 장치.
 
 한도에 닿은 호출은 풀리는 시각을 데이터 폴더의 파일에 적고 환경 오류(`UsageLimitReached`)로
-끝난다. RQ가 작업을 다시 넣으면 `active`가 그 파일을 보고 로컬 모델 구현을 고른다. 작업 하나는
+끝난다. RQ가 작업을 다시 넣으면 `active`가 그 파일을 보고 Vertex 구현을 고른다. 작업 하나는
 처음부터 끝까지 한 모델로 돈다(저장한 답의 키에 모델 이름이 들어가므로 섞지 않는다).
 """
 
@@ -34,15 +34,15 @@ log = logging.getLogger(__name__)
 
 _R = TypeVar("_R", StructuredResult, EditResult)
 
-LIMIT_FILE: Final = "claude_usage_limit"  # 데이터 폴더의 파일. 내용은 로컬 모델로 도는 끝 시각
+LIMIT_FILE: Final = "claude_usage_limit"  # 데이터 폴더의 파일. 내용은 Vertex로 도는 끝 시각
 
 
 class UsageLimitReached(AIEnvironmentError):
-    """claude가 사용량 한도에 닿았다. 작업을 다시 넣으면 로컬 모델로 돈다."""
+    """claude가 사용량 한도에 닿았다. 작업을 다시 넣으면 Vertex로 돈다."""
 
 
 def limited_until(data_dir: Path) -> float | None:
-    """로컬 모델로 도는 끝 시각(초 단위 epoch). 파일이 없거나 읽지 못하면 None."""
+    """Vertex로 도는 끝 시각(초 단위 epoch). 파일이 없거나 읽지 못하면 None."""
     try:
         return float((data_dir / LIMIT_FILE).read_text().strip())
     except (OSError, ValueError):
@@ -57,28 +57,28 @@ def mark_limited(data_dir: Path, until: float) -> None:
 
 
 def active(model: ModelConfig, data_dir: Path, primary: ModelBackend) -> tuple[ModelBackend, bool]:
-    """이 작업이 쓸 모델 구현과, 로컬 모델로 넘긴 것인지.
+    """이 작업이 쓸 모델 구현과, Vertex로 넘긴 것인지.
 
-    `model.fallback`이 없거나 고른 구현이 claude CLI가 아니면 primary 그대로다. 있으면 한도에
-    닿아 있는 동안은 로컬 모델 구현, 아니면 한도에 닿는지 지켜보는 primary다.
+    `model.vertex`가 없거나 고른 구현이 claude CLI가 아니면 primary 그대로다. 있으면 한도에
+    닿아 있는 동안은 Vertex 구현, 아니면 한도에 닿는지 지켜보는 primary다.
     """
-    if model.fallback is None or model.backend != CLAUDE_CLI_BACKEND:
+    if model.vertex is None or model.backend != CLAUDE_CLI_BACKEND:
         return primary, False
     until = limited_until(data_dir)
     if until is not None and time.time() < until:
-        local = VertexBackend(base_url=model.fallback.base_url, model_override=model.fallback.model)
-        return local, True
+        vertex = VertexBackend(settings=model.vertex, model_override=model.vertex.model)
+        return vertex, True
     return LimitWatch(primary, data_dir), False
 
 
 def check(result: _R, data_dir: Path, now: float) -> _R:
-    """호출의 결과가 사용량 한도라면 로컬 모델로 도는 끝 시각을 적고 환경 오류로 올린다. 아니면
+    """호출의 결과가 사용량 한도라면 Vertex로 도는 끝 시각을 적고 환경 오류로 올린다. 아니면
     결과를 그대로 돌려준다."""
     if result.error != AIErrorKind.USAGE_LIMIT:
         return result
     until = usage_limit_pure.until(Limited(result.limit_resets_at), now)
     mark_limited(data_dir, until)
-    log.warning("claude 사용량 한도에 닿음. %s까지 로컬 모델로 돈다", time.ctime(until))
+    log.warning("claude 사용량 한도에 닿음. %s까지 Vertex로 돈다", time.ctime(until))
     raise UsageLimitReached(f"claude 사용량 한도에 닿음: {result.detail}")
 
 
