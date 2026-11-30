@@ -1,7 +1,7 @@
 """큰 diff 적응형 처리, 요약 경로 보완, 미호출 신규 심볼 팩트 추출 테스트 (pr-proof#156)."""
 
 from app.worker.model.claude.claude_backend import ClaudeCliBackend
-from app.worker.model.local.local_backend import LocalOpenAIBackend
+from app.worker.model.vertex.vertex_backend import VertexBackend
 from app.worker.rules.diff_batches_pure import Batch, Split, changes_blocks, ensure_all_paths, split
 from app.worker.rules.pr_description_pure import (
     Described,
@@ -14,7 +14,7 @@ from app.worker.rules.pr_description_pure import (
 
 def test_backend_capabilities_expose_model_appropriate_diff_limits() -> None:
     claude_cap = ClaudeCliBackend.capabilities.max_diff_chars
-    local_cap = LocalOpenAIBackend.capabilities.max_diff_chars
+    local_cap = VertexBackend.capabilities.max_diff_chars
     assert claude_cap >= 300_000
     assert local_cap < claude_cap
 

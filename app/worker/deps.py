@@ -28,10 +28,10 @@ class Deps:
         backend, fallen = usage_fallback.active(
             settings.model, settings.data_dir, backends.from_config(settings.model)
         )
-        if fallen and settings.model.fallback is not None:
-            # 모든 단계를 로컬 모델의 이름으로 돌려, 저장한 답의 키에 실제로 답한 모델이
+        if fallen and settings.model.vertex is not None:
+            # 모든 단계를 Vertex 모델의 이름으로 돌려, 저장한 답의 키에 실제로 답한 모델이
             # 들어가게 한다
-            forced = ForcedModel(settings.model.fallback.model)
+            forced = ForcedModel(settings.model.vertex.model)
             settings = settings.model_copy(
                 update={"model": settings.model.model_copy(update={"default": forced})}
             )

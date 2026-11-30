@@ -1,4 +1,4 @@
-"""로컬 모델 구현이 쓰는 안전한 파일 도구 (docs/DESIGN.md 8.4).
+"""Vertex 구현이 쓰는 안전한 파일 도구 (docs/DESIGN.md 8.4).
 
 `workdir.model_folder`가 worktree의 일반 파일만 복사한 폴더(`root`) 안에서만 동작한다.
 - 폴더 밖의 절대 경로, `..` 탈출, 심볼릭 링크, `.git` 접근을 모두 거부하고 `denials`에 남긴다.
@@ -14,8 +14,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Final
 
-from app.worker.model.local import openai_pure
 from app.worker.model.model_backend import PermissionDenial
+from app.worker.model.vertex import chat_pure
 
 MAX_READ_BYTES: Final = 2 * 1024 * 1024
 DEFAULT_READ_LIMIT: Final = 200
@@ -152,17 +152,17 @@ class SandboxTools:
         return f"거부됨: {reason}"
 
     def execute(self, name: str, args: Mapping[str, object]) -> str:
-        if name == openai_pure.READ_FILE:
+        if name == chat_pure.READ_FILE:
             return self._read_file(args)
-        if name == openai_pure.GREP:
+        if name == chat_pure.GREP:
             return self._grep(args)
-        if name == openai_pure.GLOB:
+        if name == chat_pure.GLOB:
             return self._glob(args)
-        if name == openai_pure.WRITE_FILE:
+        if name == chat_pure.WRITE_FILE:
             if not self._allow_write:
                 return self._deny(name, args, "이 호출에서는 쓰기 도구를 쓸 수 없다")
             return self._write_file(args)
-        if name == openai_pure.EDIT_FILE:
+        if name == chat_pure.EDIT_FILE:
             if not self._allow_write:
                 return self._deny(name, args, "이 호출에서는 쓰기 도구를 쓸 수 없다")
             return self._edit_file(args)
@@ -175,10 +175,10 @@ class SandboxTools:
     def _read_file(self, args: Mapping[str, object]) -> str:
         raw_path = args.get("path")
         if not isinstance(raw_path, str) or not raw_path:
-            return self._deny(openai_pure.READ_FILE, args, "path가 없거나 문자열이 아님")
+            return self._deny(chat_pure.READ_FILE, args, "path가 없거나 문자열이 아님")
         target = _inside(self._root, raw_path)
         if target is None or _has_symlink_component(self._root, target):
-            return self._deny(openai_pure.READ_FILE, args, "작업 폴더 밖의 경로 또는 심볼릭 링크")
+            return self._deny(chat_pure.READ_FILE, args, "작업 폴더 밖의 경로 또는 심볼릭 링크")
         self.tool_uses += 1
         text = _read_regular_text(target)
         if text is None:
@@ -207,13 +207,13 @@ class SandboxTools:
         elif isinstance(raw_path, str):
             base = _inside(self._root, raw_path)
             if base is None or _has_symlink_component(self._root, base):
-                return self._deny(openai_pure.GREP, args, "작업 폴더 밖의 경로 또는 심볼릭 링크")
+                return self._deny(chat_pure.GREP, args, "작업 폴더 밖의 경로 또는 심볼릭 링크")
         else:
-            return self._deny(openai_pure.GREP, args, "path가 문자열이 아님")
+            return self._deny(chat_pure.GREP, args, "path가 문자열이 아님")
         raw_glob = args.get("glob")
         if raw_glob is not None:
             if not isinstance(raw_glob, str) or _pattern_escapes(self._root, raw_glob):
-                return self._deny(openai_pure.GREP, args, "작업 폴더 밖을 보는 glob 패턴")
+                return self._deny(chat_pure.GREP, args, "작업 폴더 밖을 보는 glob 패턴")
         try:
             compiled = re.compile(pattern)
         except re.error as e:
@@ -240,16 +240,16 @@ class SandboxTools:
     def _glob(self, args: Mapping[str, object]) -> str:
         pattern = args.get("pattern")
         if not isinstance(pattern, str) or _pattern_escapes(self._root, pattern):
-            return self._deny(openai_pure.GLOB, args, "작업 폴더 밖을 보는 패턴")
+            return self._deny(chat_pure.GLOB, args, "작업 폴더 밖을 보는 패턴")
         raw_path = args.get("path")
         if raw_path is None or raw_path == "":
             base = self._root
         elif isinstance(raw_path, str):
             base = _inside(self._root, raw_path)
             if base is None or _has_symlink_component(self._root, base):
-                return self._deny(openai_pure.GLOB, args, "작업 폴더 밖의 경로 또는 심볼릭 링크")
+                return self._deny(chat_pure.GLOB, args, "작업 폴더 밖의 경로 또는 심볼릭 링크")
         else:
-            return self._deny(openai_pure.GLOB, args, "path가 문자열이 아님")
+            return self._deny(chat_pure.GLOB, args, "path가 문자열이 아님")
         self.tool_uses += 1
         if not base.exists():
             return "일치 없음"
@@ -272,16 +272,16 @@ class SandboxTools:
         raw_path = args.get("path")
         content = args.get("content")
         if not isinstance(raw_path, str) or not raw_path:
-            return self._deny(openai_pure.WRITE_FILE, args, "path가 없거나 문자열이 아님")
+            return self._deny(chat_pure.WRITE_FILE, args, "path가 없거나 문자열이 아님")
         if not isinstance(content, str):
             return "오류: content가 문자열이 아님"
         target = _inside(self._root, raw_path)
         if target is None or target == self._root or _has_symlink_component(self._root, target):
-            return self._deny(openai_pure.WRITE_FILE, args, "작업 폴더 밖의 경로 또는 심볼릭 링크")
+            return self._deny(chat_pure.WRITE_FILE, args, "작업 폴더 밖의 경로 또는 심볼릭 링크")
         self.tool_uses += 1
         target.parent.mkdir(parents=True, exist_ok=True)
         if _has_symlink_component(self._root, target):
-            return self._deny(openai_pure.WRITE_FILE, args, "심볼릭 링크에는 쓸 수 없음")
+            return self._deny(chat_pure.WRITE_FILE, args, "심볼릭 링크에는 쓸 수 없음")
         target.write_text(content, encoding="utf-8")
         return f"작성함: {_rel_label(self._root, target)} ({len(content)}자)"
 
@@ -291,14 +291,14 @@ class SandboxTools:
         new_string = args.get("new_string")
         replace_all = args.get("replace_all", False)
         if not isinstance(raw_path, str) or not raw_path:
-            return self._deny(openai_pure.EDIT_FILE, args, "path가 없거나 문자열이 아님")
+            return self._deny(chat_pure.EDIT_FILE, args, "path가 없거나 문자열이 아님")
         if not isinstance(old_string, str) or not isinstance(new_string, str):
             return "오류: old_string과 new_string은 문자열이어야 함"
         if not old_string:
             return "오류: old_string이 비어 있음"
         target = _inside(self._root, raw_path)
         if target is None or target == self._root or _has_symlink_component(self._root, target):
-            return self._deny(openai_pure.EDIT_FILE, args, "작업 폴더 밖의 경로 또는 심볼릭 링크")
+            return self._deny(chat_pure.EDIT_FILE, args, "작업 폴더 밖의 경로 또는 심볼릭 링크")
         self.tool_uses += 1
         text = _read_regular_text(target)
         if text is None:

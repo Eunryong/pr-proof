@@ -11,20 +11,25 @@ from pathlib import Path
 from typing import Final
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.shared.embed_models_pure import E5_SMALL, EMBED_MODELS
 from app.shared.model_names_pure import (
     CLAUDE_CLI_BACKEND,
-    DEFAULT_LOCAL_OPENAI_URL,
+    DEFAULT_VERTEX_LOCATION,
+    DEFAULT_VERTEX_MODEL,
     KNOWN_BACKENDS,
     MODEL_NAME_PATTERN,
-    is_local_openai_url,
+    VERTEX_BACKEND,
+    VERTEX_LOCATION_PATTERN,
+    VERTEX_PROJECT_PATTERN,
 )
 
 DEFAULT_CONFIG_DIR: Final = Path.home() / ".config" / "pipeline"
 CONFIG_DIR_ENV: Final = "PIPELINE_CONFIG_DIR"
 WEBHOOK_SECRET: Final = "webhook_secret"
+# Vertex AI를 부를 Google 사용자 자격 증명 (gcloud ADC의 authorized_user JSON을 복사한 것)
+VERTEX_CREDENTIALS: Final = "vertex_credentials.json"
 
 
 class ConfigError(RuntimeError):
@@ -55,39 +60,23 @@ class CallMaxima(BaseModel):
     max_repo_daily: int = 2000
 
 
-def _loopback_url(value: str) -> str:
-    cleaned = value.rstrip("/")
-    if not is_local_openai_url(cleaned):
-        raise ValueError(
-            "로컬 모델 서버 주소는 http://127.0.0.1, http://localhost, "
-            f"http://[::1]만 허용: {value}"
-        )
-    return cleaned
+class VertexSettings(BaseModel):
+    """Vertex AI의 Gemini를 부를 곳. 자격 증명은 비밀값 파일 `VERTEX_CREDENTIALS`에 있다."""
 
-
-class LocalFallback(BaseModel):
-    """claude의 사용량 한도에 닿았을 때 이어서 쓸 로컬 모델 서버."""
-
-    base_url: str = DEFAULT_LOCAL_OPENAI_URL
-    model: str = Field(pattern=MODEL_NAME_PATTERN)  # 그 서버의 모델 이름
-
-    @field_validator("base_url")
-    @classmethod
-    def _local_base_url(cls, value: str) -> str:
-        return _loopback_url(value)
+    project: str = Field(pattern=VERTEX_PROJECT_PATTERN)
+    location: str = Field(default=DEFAULT_VERTEX_LOCATION, pattern=VERTEX_LOCATION_PATTERN)
+    model: str = Field(default=DEFAULT_VERTEX_MODEL, pattern=MODEL_NAME_PATTERN)
 
 
 class ModelConfig(BaseModel):
-    # 모델 구현 이름 ("claude-cli" 또는 "local-openai"). 기본은 claude CLI
+    # 모델 구현 이름 ("claude-cli" 또는 "vertex"). 기본은 claude CLI
     backend: str = CLAUDE_CLI_BACKEND
-    # local-openai 구현이 붙는 로컬 서버 주소 (localhost / 127.0.0.1 / [::1]만 허용)
-    base_url: str = DEFAULT_LOCAL_OPENAI_URL
     # 이 컴퓨터가 처리하는 모든 저장소의 모든 단계에 쓸 모델 (DESIGN.md 10절 "파이프라인 쪽 설정").
     # 저장소의 `.pipeline.yaml`이 단계별로 적은 값이 앞서고, 없으면 코드의 단계별 기본값이다
     default: str | None = Field(default=None, pattern=MODEL_NAME_PATTERN)
-    # claude CLI가 계정의 사용량 한도에 닿으면 한도가 풀릴 때까지 이 로컬 서버로 돈다.
-    # 없으면 쓰지 않는다
-    fallback: LocalFallback | None = None
+    # Vertex AI 설정. backend가 vertex면 처음부터 이것으로 돌고, claude-cli면 claude가 계정의
+    # 사용량 한도에 닿았을 때 한도가 풀릴 때까지 이것으로 돈다. 없으면 넘기지 않는다
+    vertex: VertexSettings | None = None
     calls: CallMaxima = CallMaxima()
 
     @field_validator("backend")
@@ -98,10 +87,11 @@ class ModelConfig(BaseModel):
             raise ValueError(f"받을 수 있는 모델 구현이 아님: {value} (가능: {known})")
         return value
 
-    @field_validator("base_url")
-    @classmethod
-    def _local_base_url(cls, value: str) -> str:
-        return _loopback_url(value)
+    @model_validator(mode="after")
+    def _vertex_needs_settings(self) -> "ModelConfig":
+        if self.backend == VERTEX_BACKEND and self.vertex is None:
+            raise ValueError("backend가 vertex면 model.vertex(project 등)가 있어야 한다")
+        return self
 
 
 class RagConfig(BaseModel):

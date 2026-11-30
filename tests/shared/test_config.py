@@ -86,19 +86,24 @@ def test_default_model_is_optional_and_checked(tmp_path: Path) -> None:
     (tmp_path / "config.yaml").write_text("repos: [o/r]\nmodel:\n  default: opus\n")
     assert config.load_config(tmp_path).model.default == "opus"
     (tmp_path / "config.yaml").write_text(
-        "repos: [o/r]\nmodel:\n  backend: local-openai\n  base_url: http://127.0.0.1:11434/v1/\n"
-        "  default: hf.co/unsloth/Inkling-2-Mini-GGUF:Q4_K_M\n"
+        "repos: [o/r]\nmodel:\n  backend: vertex\n  vertex:\n    project: my-project-123\n"
+        "  default: gemini-3.8-flash\n"
     )
     loaded = config.load_config(tmp_path)
-    assert loaded.model.backend == "local-openai"
-    assert loaded.model.base_url == "http://127.0.0.1:11434/v1"
-    assert loaded.model.default == "hf.co/unsloth/Inkling-2-Mini-GGUF:Q4_K_M"
+    assert loaded.model.backend == "vertex"
+    assert loaded.model.vertex == config.VertexSettings(
+        project="my-project-123", location="global", model="gemini-3.8-flash"
+    )
+    assert loaded.model.default == "gemini-3.8-flash"
     with pytest.raises(ValueError):
         config.PipelineConfig(repos=[], model={"default": "-x"})
     with pytest.raises(ValueError):
         config.PipelineConfig(repos=[], model={"backend": "unknown"})
-    with pytest.raises(ValueError):
-        config.PipelineConfig(repos=[], model={"base_url": "https://api.openai.com/v1"})
+    with pytest.raises(ValueError, match="model.vertex"):
+        config.PipelineConfig(repos=[], model={"backend": "vertex"})
+    for bad in ({"project": "Bad_Project"}, {"project": "ok-project", "location": "../x"}):
+        with pytest.raises(ValueError):
+            config.PipelineConfig(repos=[], model={"vertex": bad})
 
 
 def test_rag_embed_model_must_be_a_pinned_model() -> None:
