@@ -161,7 +161,8 @@ class VertexClient:
         self, payload: Mapping[str, object], *, timeout: float = DEFAULT_TIMEOUT_S
     ) -> Mapping[str, object]:
         model = str(payload.get("model") or self.settings.model)
-        body = json.dumps(gemini_pure.to_request(payload), ensure_ascii=False).encode("utf-8")
+        request = gemini_pure.to_request(payload, self.settings.thinking)
+        body = json.dumps(request, ensure_ascii=False).encode("utf-8")
         token = self._tokens.token()
         headers = {
             "Content-Type": "application/json",

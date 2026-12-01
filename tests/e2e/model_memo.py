@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Final, Literal
 
 from app.worker.fix import fix_decision_pure
-from app.worker.model.claude.claude_cli import AIErrorKind, ClaudeResult, StructuredResult
+from app.worker.model.model_backend import AIErrorKind, EditResult, StructuredResult
 from app.worker.rules import (
     checker_authoring_pure,
     judge_pure,
@@ -111,10 +111,10 @@ class Memo:
 
         return run
 
-    def fix(self, run_claude: Callable[..., ClaudeResult], test: Callable[[], str]):
-        def run(*args, **kw) -> ClaudeResult:
+    def fix(self, run_fix: Callable[..., EditResult], test: Callable[[], str]):
+        def run(*args, **kw) -> EditResult:
             started = time.monotonic()
-            result = run_claude(*args, **kw)
+            result = run_fix(*args, **kw)
             self._write("fix", model=kw.get("model", ""), test=test(), ok=result.ok,
                         model_id=result.model_id, input_tokens=result.input_tokens,
                         output_tokens=result.output_tokens, num_turns=result.num_turns,

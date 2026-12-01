@@ -17,9 +17,10 @@ GEMINI_PARTS: Final = "gemini_parts"  # assistant 메시지에 원래 조각을 
 _TOOL_RESULT_KEY: Final = "content"
 
 
-def to_request(payload: Mapping[str, object]) -> dict[str, object]:
+def to_request(payload: Mapping[str, object], thinking: str = "") -> dict[str, object]:
     """`chat_pure.build_chat_request`의 본문을 `:generateContent` 본문으로 바꾼다. 모델 이름은
-    주소에 들어가므로 본문에 넣지 않는다."""
+    주소에 들어가므로 본문에 넣지 않는다. `thinking`이 있으면 추론 수준(`thinkingLevel`)으로
+    넣는다."""
     messages = payload.get("messages")
     system, contents = _contents(messages if isinstance(messages, list) else [])
     body: dict[str, object] = {"contents": contents}
@@ -29,6 +30,8 @@ def to_request(payload: Mapping[str, object]) -> dict[str, object]:
     if isinstance(tools, list) and tools:
         body["tools"] = [{"functionDeclarations": [_declaration(t) for t in tools]}]
     config = _generation_config(payload.get("response_format"))
+    if thinking:
+        config["thinkingConfig"] = {"thinkingLevel": thinking}
     if config:
         body["generationConfig"] = config
     return body

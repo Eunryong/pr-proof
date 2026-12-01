@@ -1,4 +1,5 @@
-"""실제 claude CLI와 Docker로 확인한다: 모델이 작은 C 저장소의 처방을 쓰고 base에서 통과시킨다.
+"""실제 모델(Vertex AI의 Gemini, `tests/real_vertex.py`)과 Docker로 확인한다: 모델이 작은 C
+저장소의 처방을 쓰고 base에서 통과시킨다.
 
 저장소는 zlib을 링크하는 C 프로그램이고, `make test`가 macOS의 경로(/opt/homebrew/bin/python3)로
 파이썬 검사를 부른다. 명령은 README에만 적혀 있다. 모델은 시스템 패키지(C 컴파일러, zlib 개발 파일,
@@ -20,11 +21,11 @@ from app.worker.config.repo_config_pure import CallSettings
 from app.worker.env.install import Limits
 from app.worker.env.plan import EnvReady, plan_environment
 from app.worker.git import repo
-from app.worker.model.claude.claude_backend import ClaudeCliBackend
 from app.worker.store.budget import CallBudget
 from app.worker.store.state import Store
 from tests.sandbox_names import TEST_NAMES
 
+from ... import real_vertex
 from ...redis_stand_ins import MemoryKeys
 
 REAL_AI_ENV: Final = "PR_PROOF_REAL_AI"
@@ -91,7 +92,7 @@ def test_model_plans_a_c_repository_that_assumes_macos_and_base_passes(tmp_path:
     def plan():  # noqa: ANN202
         budget = CallBudget(store, "o/hello-z", 0, base, CallSettings())
         return plan_environment(clone, base, store=store, budget=budget, model=MODEL,
-                                read_code=ClaudeCliBackend().reading, limits=LIMITS,
+                                read_code=real_vertex.backend().reading, limits=LIMITS,
                                 names=TEST_NAMES)  # fmt: skip
 
     first = plan()
