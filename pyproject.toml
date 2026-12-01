@@ -16,6 +16,8 @@ dependencies = [
     "langgraph-checkpoint-sqlite>=2.0",
     "defusedxml>=0.7",
     "diff-cover>=11.0",
+    # Vertex AI의 Gemini 호출 (app/worker/model/vertex/vertex_client.py)
+    "google-genai>=3.6",
 ]
 
 [project.optional-dependencies]

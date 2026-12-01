@@ -5,6 +5,8 @@
 다시 쓴다(`model_memo.py`)."""
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -12,6 +14,7 @@ import pytest
 from app.worker.evaluation.evaluation import MODEL_MEMO_ENV, REAL_MODEL_ENV
 from app.worker.model import backends
 from app.worker.model.claude import claude_cli
+from app.worker.model.model_backend import AskModel
 from app.worker.model.vertex import vertex_client
 from app.worker.model.vertex.vertex_backend import VertexBackend
 
@@ -36,6 +39,17 @@ def _refuse_claude(*args, **kwargs):
     pytest.fail("e2e는 claude CLI를 부르지 않는다 (Vertex AI만)")
 
 
+def _memo_reading(reading, memo: Memo, test):  # noqa: ANN001, ANN202
+    """읽기 도구로 묻는 판단도 도구 없는 물음처럼 같은 입력의 답을 다시 쓴다."""
+
+    @contextmanager
+    def wrapped(worktree: Path) -> Iterator[AskModel]:
+        with reading(worktree) as ask_in_folder:
+            yield memo.structured(ask_in_folder, test)
+
+    return wrapped
+
+
 @pytest.fixture(autouse=True)
 def model_calls(monkeypatch, request) -> None:
     monkeypatch.setattr(claude_cli, "run_structured", _refuse_claude)
@@ -51,6 +65,7 @@ def model_calls(monkeypatch, request) -> None:
         if memo is not None:
             made.ask = memo.structured(made.ask, test)  # type: ignore[method-assign]
             made.fix = memo.fix(made.fix, test)  # type: ignore[method-assign]
+            made.reading = _memo_reading(made.reading, memo, test)  # type: ignore[method-assign]
         return made
 
     monkeypatch.setattr(backends, "default_backend", make)

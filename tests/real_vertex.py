@@ -11,7 +11,7 @@ from typing import Final
 
 from app.shared import config
 from app.worker.model.vertex.vertex_backend import VertexBackend
-from app.worker.model.vertex.vertex_client import TokenSource, VertexClient
+from app.worker.model.vertex.vertex_client import VertexClient
 
 PROJECT_ENV: Final = "PR_PROOF_VERTEX_PROJECT"
 LOCATION_ENV: Final = "PR_PROOF_VERTEX_LOCATION"
@@ -36,11 +36,9 @@ def backend(*, override_model: bool = True) -> VertexBackend:
     """운영자의 자격 증명으로 부르는 Vertex 구현. override_model이면 단계가 고른 모델 이름(sonnet
     등) 대신 설정의 Gemini 모델로 부른다."""
     chosen = settings()
-    tokens = TokenSource(
-        lambda: config.read_secret(config.VERTEX_CREDENTIALS, config.DEFAULT_CONFIG_DIR)
+    client = VertexClient(
+        chosen, lambda: config.read_secret(config.VERTEX_CREDENTIALS, config.DEFAULT_CONFIG_DIR)
     )
     return VertexBackend(
-        settings=chosen,
-        model_override=chosen.model if override_model else None,
-        client=VertexClient(chosen, tokens),
+        settings=chosen, model_override=chosen.model if override_model else None, client=client
     )
