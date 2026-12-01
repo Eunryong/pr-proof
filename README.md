@@ -47,7 +47,7 @@ PR 하나에 네 가지를 한다.
 - **`opus` (품질 1위):** 문맥 판단(G에서 함정과 호출부를 모두 제외하고 `value // count` 1줄만 수정)과 수정 토큰 효율이 가장 높다.
 - **`sonnet` (기본 권장):** H(의존 방향 위반 제거 + 호출부에서 `pricing.subtotal` 직접 호출) 만점을 포함해 `opus`와 1점 차이이며 단가가 절반이라 기본 모델로 사용한다.
 - **`haiku` (비권장):** 단순 패턴(C)은 잘 처리하지만 의미 규칙(G) 오탐과 교차 파일 수정(H) 실패·재시도로 인해 오히려 토큰을 `sonnet`·`opus`의 2배 가까이 소모한다.
-- **로컬 모델 (`Inkling-2-Mini` 4bit, `llama-server`):** E2E 스위트 실측에서 속도와 실패율 모두 실사용 기준에 미달해 기본 운영에서는 사용하지 않는다.
+- **Vertex AI Gemini (`gemini-3.8-flash`):** Claude 계정의 사용량 한도에 닿았을 때 이어서 도는 모델이다. 위 평가 세트로는 아직 재지 않았다. 설정은 아래 [model](#model).
 
 ---
 
@@ -474,7 +474,7 @@ flowchart LR
         API["api<br/>서명 확인 · 큐 등록<br/>5분마다 동기화"]
         Q[("Redis 큐")]
         W["worker<br/>PR 하나씩 처리"]
-        M["claude CLI / 로컬 모델<br/>판단 · 수정 작성"]
+        M["claude CLI / Vertex AI Gemini<br/>판단 · 수정 작성"]
         S["Docker 샌드박스<br/>테스트 · 검사기<br/>(네트워크 없음)"]
         DB[("SQLite<br/>기록 · 저장한 판단")]
     end
