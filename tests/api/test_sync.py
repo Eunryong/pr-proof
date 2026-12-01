@@ -72,6 +72,12 @@ def test_unseen_head_is_queued_as_sync_job(env) -> None:
     assert env["redis"].get(state_keys_pure.latest_head("o/r", 1)) == HEAD.encode()
 
 
+def test_open_prs_are_queued_oldest_first_whatever_order_github_lists_them(env) -> None:
+    result = _sync(env, [_pr(25, head="c" * 40), _pr(7, head="d" * 40), _pr(15)])
+    assert [number for _, number, _ in result.enqueued] == [7, 15, 25]
+    assert [job.pr_number for job in _queued(env)] == [7, 15, 25]
+
+
 def test_author_values_are_carried_for_the_record(env) -> None:
     """동기화도 판단하지 않고 실어 넘기기만 한다 (8.6). `gh pr list`에는 PR 작성자의
     author_association이 없어 로그인 이름만 싣는다."""

@@ -81,7 +81,8 @@ def run_once(
             job = PRJob(repo=repo, pr_number=number, kind="resolve", source="sync")
             if queue.enqueue(redis, job) == "queued":
                 result.enqueued.append((repo, number, "awaiting_resolve"))
-        for pr in prs:
+        # GitHub은 최신 PR부터 돌려준다. 먼저 열린 PR부터 넣어 큐가 PR이 들어온 순서를 따르게 한다
+        for pr in sorted(prs, key=lambda p: p.number):
             if pr.head_ref.startswith(PIPELINE_BRANCH_PREFIX):
                 continue
             try:
