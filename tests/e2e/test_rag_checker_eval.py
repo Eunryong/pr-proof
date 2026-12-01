@@ -18,7 +18,6 @@
 
 import json
 import os
-from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Final
@@ -27,8 +26,7 @@ import pytest
 
 from app.shared.embed_models_pure import E5_SMALL, EMBED_MODELS
 from app.worker.config.repo_config_pure import ModelSettings, RagSettings, RulesSettings
-from app.worker.model.claude import claude_cli
-from app.worker.model.claude.claude_backend import ClaudeCliBackend
+from app.worker.model.model_backend import ModelBackend
 from app.worker.rules import checkers, doc_rules
 from app.worker.rules.checker_authoring_pure import checker_key
 from app.worker.rules.doc_rules_pure import Found, RuleChecked, RulesRead
@@ -38,10 +36,11 @@ from app.worker.store.records_pure import NewRecord
 from app.worker.store.state import Store
 from tests.sandbox_names import TEST_NAMES
 
+from .. import real_vertex
 from ..redis_stand_ins import MemoryKeys
 from .conftest import needs_model
 from .test_rag_cases import EMBED_DIR_ENV, needs_embedder
-from .test_tools_off_eval import EVAL_CALLS, Calls, Target, _truth, eval_target
+from .test_tools_off_eval import EVAL_CALLS, Calls, CountedBackend, Target, _truth, eval_target
 
 RUNS_ENV: Final = "PR_PROOF_RAG_CHECKER_RUNS"
 OUT_ENV: Final = "PR_PROOF_RAG_CHECKER_OUT"
@@ -51,10 +50,11 @@ def _encoder():
     return memory.OnnxEncoder(EMBED_MODELS[E5_SMALL], Path(os.environ[EMBED_DIR_ENV]))
 
 
-def _runtime(store: Store, target: Target, ask, sandbox, retriever=None) -> doc_rules.Runtime:
+def _runtime(store: Store, target: Target, backend: ModelBackend, sandbox,
+             retriever=None) -> doc_rules.Runtime:  # fmt: skip
     budget = CallBudget(store, f"local/{target.name}", 1, target.base_sha, EVAL_CALLS)
     return doc_rules.Runtime(store=store, budget=budget, models=ModelSettings(),
-                             backend=ClaudeCliBackend(run_structured=ask),
+                             backend=backend,
                              sandbox=sandbox, retriever=retriever)  # fmt: skip
 
 
@@ -72,11 +72,12 @@ def _attempts(store: Store, rule) -> int:
     return len(json.loads(entry.attempts_json)) if entry is not None else 0
 
 
-def run_once(target: Target, ask: Callable, data: Path, tool_cache: Path) -> dict:
-    calls = Calls(ask)
+def run_once(target: Target, backend: ModelBackend, data: Path, tool_cache: Path) -> dict:
+    calls = Calls()
+    counted = CountedBackend(backend, calls)
     sandbox = checkers.Sandbox(tool_cache, image=TEST_NAMES.image)
     off_store = Store(data / "off.db", MemoryKeys())
-    off = _runtime(off_store, target, calls, sandbox)
+    off = _runtime(off_store, target, counted, sandbox)
     read = doc_rules.read(target.base_root, target.base_sha, RulesSettings(), off)
     assert isinstance(read, RulesRead), read
     wanted = tuple(r for r in read.rules if any(c.needle in r.text for c in target.concepts))
@@ -103,7 +104,7 @@ def run_once(target: Target, ask: Callable, data: Path, tool_cache: Path) -> dic
         retriever = memory.Retriever(
             store, f"local/{target.name}", RagSettings(enabled=True), vectors, _encoder()
         )
-        rt = _runtime(store, target, calls, sandbox, retriever)
+        rt = _runtime(store, target, counted, sandbox, retriever)
         used = []
         one = replace(read, rules=(rule,))
         got = doc_rules.author(one, rt, on_retrieval=used.append)
@@ -155,7 +156,7 @@ def test_checker_authoring_with_and_without_search(
     for n in range(int(os.environ.get(RUNS_ENV, "1"))):
         data = tmp_path / f"data-{n}"
         data.mkdir()
-        runs.append({"rep": n + 1, **run_once(target, claude_cli.run_structured, data, tool_cache)})
+        runs.append({"rep": n + 1, **run_once(target, real_vertex.backend(), data, tool_cache)})
     for run in runs:
         for s in run["scores"]:
             print(run["rep"], s["concept"], s["arm"], s["recall"], s["precision"],

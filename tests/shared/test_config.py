@@ -92,7 +92,7 @@ def test_default_model_is_optional_and_checked(tmp_path: Path) -> None:
     loaded = config.load_config(tmp_path)
     assert loaded.model.backend == "vertex"
     assert loaded.model.vertex == config.VertexSettings(
-        project="my-project-123", location="global", model="gemini-3.8-flash"
+        project="my-project-123", location="global", model="gemini-3.8-flash", thinking="medium"
     )
     assert loaded.model.default == "gemini-3.8-flash"
     with pytest.raises(ValueError):
@@ -101,7 +101,11 @@ def test_default_model_is_optional_and_checked(tmp_path: Path) -> None:
         config.PipelineConfig(repos=[], model={"backend": "unknown"})
     with pytest.raises(ValueError, match="model.vertex"):
         config.PipelineConfig(repos=[], model={"backend": "vertex"})
-    for bad in ({"project": "Bad_Project"}, {"project": "ok-project", "location": "../x"}):
+    for bad in (
+        {"project": "Bad_Project"},
+        {"project": "ok-project", "location": "../x"},
+        {"project": "ok-project", "thinking": "extreme"},
+    ):
         with pytest.raises(ValueError):
             config.PipelineConfig(repos=[], model={"vertex": bad})
 

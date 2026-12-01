@@ -18,11 +18,13 @@ from app.shared.model_names_pure import (
     CLAUDE_CLI_BACKEND,
     DEFAULT_VERTEX_LOCATION,
     DEFAULT_VERTEX_MODEL,
+    DEFAULT_VERTEX_THINKING,
     KNOWN_BACKENDS,
     MODEL_NAME_PATTERN,
     VERTEX_BACKEND,
     VERTEX_LOCATION_PATTERN,
     VERTEX_PROJECT_PATTERN,
+    VERTEX_THINKING_PATTERN,
 )
 
 DEFAULT_CONFIG_DIR: Final = Path.home() / ".config" / "pipeline"
@@ -66,6 +68,7 @@ class VertexSettings(BaseModel):
     project: str = Field(pattern=VERTEX_PROJECT_PATTERN)
     location: str = Field(default=DEFAULT_VERTEX_LOCATION, pattern=VERTEX_LOCATION_PATTERN)
     model: str = Field(default=DEFAULT_VERTEX_MODEL, pattern=MODEL_NAME_PATTERN)
+    thinking: str = Field(default=DEFAULT_VERTEX_THINKING, pattern=VERTEX_THINKING_PATTERN)
 
 
 class ModelConfig(BaseModel):

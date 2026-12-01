@@ -112,3 +112,13 @@ def test_broken_or_empty_answers_are_none() -> None:
     blocked = gemini_pure.to_chat_response({"candidates": [{"finishReason": "SAFETY"}]}, "m")
     parsed = chat_pure.parse_chat_response(blocked)
     assert parsed is not None and parsed.content == "" and parsed.finish_reason == "safety"
+
+
+def test_thinking_level_goes_into_generation_config_only_when_given() -> None:
+    asked = chat_pure.build_chat_request(model="m", messages=[], json_schema=SCHEMA)
+    body = gemini_pure.to_request(asked, "medium")
+    assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "medium"}
+    assert body["generationConfig"]["responseJsonSchema"] == SCHEMA
+    plain = gemini_pure.to_request(chat_pure.build_chat_request(model="m", messages=[]), "low")
+    assert plain["generationConfig"] == {"thinkingConfig": {"thinkingLevel": "low"}}
+    assert "thinkingConfig" not in gemini_pure.to_request(asked).get("generationConfig", {})

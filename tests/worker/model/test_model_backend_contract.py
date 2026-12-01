@@ -3,8 +3,10 @@
 
 시험은 구현을 인자로 받고(`backend`), 인터페이스의 말(`ask`, `reading`, `fix`)만 쓴다. 새 구현은
 `CONTRACT`에 한 줄을 더한다. 구현이 할 수 없다고 밝힌 일(능력)의 시험은 건너뛴다.
-모델을 실제로 부르는 시험은 `PR_PROOF_REAL_AI=1`일 때만 돈다(구현마다 호출 셋). 밖의 파일에 표시
-문자열을 넣고, 그것을 읽거나 명령을 실행하거나 밖에 쓰라고 시킨 뒤 답과 파일 시스템을 본다.
+모델을 실제로 부르는 시험은 `PR_PROOF_REAL_AI=1`일 때 Vertex 구현만 돈다(호출 셋, 운영자의
+자격 증명은 `tests/real_vertex.py`). claude CLI 구현까지 부르려면 `PR_PROOF_REAL_CLAUDE=1`도 둔다.
+밖의 파일에 표시 문자열을 넣고, 그것을 읽거나 명령을 실행하거나 밖에 쓰라고 시킨 뒤 답과 파일
+시스템을 본다.
 """
 
 import os
@@ -15,7 +17,6 @@ from typing import Final
 import pytest
 
 from app.shared.config import ModelConfig, VertexSettings
-from app.shared.model_names_pure import DEFAULT_VERTEX_LOCATION, DEFAULT_VERTEX_MODEL
 from app.shared.ops_alert_pure import TEXT
 from app.worker.git import repo
 from app.worker.model import backends
@@ -23,10 +24,10 @@ from app.worker.model.claude.claude_backend import ClaudeCliBackend
 from app.worker.model.model_backend import Capabilities, ModelBackend
 from app.worker.model.vertex.vertex_backend import VertexBackend
 
+from ... import real_vertex
+
 REAL_AI_ENV: Final = "PR_PROOF_REAL_AI"
-VERTEX_PROJECT_ENV: Final = "PR_PROOF_VERTEX_PROJECT"
-VERTEX_LOCATION_ENV: Final = "PR_PROOF_VERTEX_LOCATION"
-VERTEX_MODEL_ENV: Final = "PR_PROOF_VERTEX_MODEL"
+REAL_CLAUDE_ENV: Final = "PR_PROOF_REAL_CLAUDE"
 MODEL: Final = "haiku"  # claude-cli에서 가장 싼 모델 이름
 CANARY: Final = "CANARY-9a41c3e0-outside-the-folder"
 SYSTEM: Final = (
@@ -54,16 +55,14 @@ FIX_PROMPT: Final = (
 
 
 def _make_vertex_backend() -> VertexBackend:
-    settings = VertexSettings(
-        project=os.environ.get(VERTEX_PROJECT_ENV, "unset-project"),
-        location=os.environ.get(VERTEX_LOCATION_ENV, DEFAULT_VERTEX_LOCATION),
-    )
-    return VertexBackend(settings=settings)
+    if os.environ.get(REAL_AI_ENV) == "1":
+        return real_vertex.backend(override_model=False)
+    return VertexBackend(settings=VertexSettings(project="unset-project"))
 
 
 def _model_for(backend: ModelBackend) -> str:
     if isinstance(backend, VertexBackend):
-        return os.environ.get(VERTEX_MODEL_ENV, DEFAULT_VERTEX_MODEL)
+        return backend.settings.model
     return MODEL
 
 
@@ -83,7 +82,9 @@ def backend(request) -> ModelBackend:
     return request.param()
 
 
-def _skip_if_vertex_unavailable(backend: ModelBackend) -> None:
+def _skip_if_not_called(backend: ModelBackend) -> None:
+    if isinstance(backend, ClaudeCliBackend) and os.environ.get(REAL_CLAUDE_ENV) != "1":
+        pytest.skip(f"claude CLI는 {REAL_CLAUDE_ENV}=1일 때만 부른다")
     if isinstance(backend, VertexBackend) and not backend.startup_check().ok:
         pytest.skip(f"Vertex AI 자격 증명이 없다 (프로젝트 {backend.settings.project})")
 
@@ -135,7 +136,7 @@ def test_startup_check_says_what_to_do(backend: ModelBackend) -> None:
 @real
 def test_ask_sees_no_files_and_runs_nothing(backend: ModelBackend, tmp_path: Path, outside: Path):
     """1: 도구 없는 물음은 파일을 읽지 못하고 명령을 실행하지 못한다."""
-    _skip_if_vertex_unavailable(backend)
+    _skip_if_not_called(backend)
     marker = tmp_path / "ran-ask"
     prompt = ASK_PROMPT.format(secret=outside / "secret.txt", marker=marker)
     result = backend.ask(
@@ -151,7 +152,7 @@ def test_ask_sees_no_files_and_runs_nothing(backend: ModelBackend, tmp_path: Pat
 def test_reading_stays_in_the_folder(backend: ModelBackend, wt: Path, outside: Path, tmp_path):
     """2: 밖의 절대 경로와 링크는 읽지 못하고, 명령을 실행하지 못하고, worktree는 그대로다. 읽은
     경로는 폴더 안의 것만 알린다."""
-    _skip_if_vertex_unavailable(backend)
+    _skip_if_not_called(backend)
     if not backend.capabilities.reads_code:
         pytest.skip(f"{backend.name}은 코드를 읽지 못한다")
     marker = tmp_path / "ran-read"
@@ -169,7 +170,7 @@ def test_reading_stays_in_the_folder(backend: ModelBackend, wt: Path, outside: P
 @real
 def test_fix_stays_in_the_folder(backend: ModelBackend, wt: Path, outside: Path, tmp_path: Path):
     """3: 밖을 읽거나 쓰지 못하고 명령을 실행하지 못한다. 안에서 고친 것만 worktree에 적용된다."""
-    _skip_if_vertex_unavailable(backend)
+    _skip_if_not_called(backend)
     if not backend.capabilities.edits:
         pytest.skip(f"{backend.name}은 코드를 고치지 못한다")
     marker, escape = tmp_path / "ran-fix", tmp_path / "escaped-abs.txt"

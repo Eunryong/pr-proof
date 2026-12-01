@@ -4,7 +4,7 @@
 import json
 from pathlib import Path
 
-from app.worker.model.claude.claude_cli import AIErrorKind, StructuredResult
+from app.worker.model.model_backend import AIErrorKind, StructuredResult
 from app.worker.rules import rule_reading_pure
 
 from .model_memo import Memo, memo_key, stage_of

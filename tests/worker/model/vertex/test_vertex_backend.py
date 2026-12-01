@@ -1,25 +1,25 @@
-"""Vertex 구현의 부품: 구현 고르기, 주소, 토큰, 시간 상한, 스키마 재시도, 환경 오류.
+"""Vertex 구현의 부품: 구현 고르기, 자격 증명, SDK 호출, 시간 상한, 스키마 재시도, 환경 오류.
 
 모델이 답하는 흐름(ask, reading, fix)은 `tests/worker/model/test_model_backend_contract.py`가 실제
 Vertex AI로 확인한다. 형식 변환은 `test_gemini_pure.py`에 있다.
 """
 
-import io
 import json
 import subprocess
-import urllib.error
 from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+from google.genai import errors as genai_errors
+from google.genai import types
 
 from app.shared.config import ConfigError, ModelConfig, VertexSettings
 from app.worker.git import repo
 from app.worker.model import backends
 from app.worker.model.model_backend import AIEnvironmentError, AIErrorKind
-from app.worker.model.vertex import vertex_backend, vertex_client
+from app.worker.model.vertex import chat_pure, vertex_backend, vertex_client
 from app.worker.model.vertex.vertex_backend import VertexBackend
-from app.worker.model.vertex.vertex_client import TokenSource, VertexApiError, VertexClient
+from app.worker.model.vertex.vertex_client import VertexApiError, VertexClient
 
 SETTINGS = VertexSettings(project="my-project-123")
 CREDS = json.dumps({
@@ -49,51 +49,10 @@ def test_backends_from_config_selects_vertex() -> None:
     assert isinstance(backend, VertexBackend) and backend.settings == SETTINGS
 
 
-def test_endpoint_uses_the_regional_host_except_for_global() -> None:
-    assert vertex_client.endpoint(SETTINGS, "gemini-3.8-flash") == (
-        "https://aiplatform.googleapis.com/v1/projects/my-project-123/locations/global"
-        "/publishers/google/models/gemini-3.8-flash:generateContent"
-    )
-    regional = VertexSettings(project="my-project-123", location="us-central1")
-    assert vertex_client.endpoint(regional, "m").startswith(
-        "https://us-central1-aiplatform.googleapis.com/v1/projects/my-project-123/locations/us-central1/"
-    )
-
-
 def test_timeout_defaults_to_and_is_capped_at_20_minutes() -> None:
     assert vertex_backend._effective_timeout(None) == 1200.0
     assert vertex_backend._effective_timeout(1800) == 1200.0
     assert vertex_backend._effective_timeout(30) == 30
-
-
-class _Token:
-    """oauth2 토큰 응답을 흉내 내고 받은 요청을 센다."""
-
-    def __init__(self, body: object, status: int = 200) -> None:
-        self.body, self.status, self.calls = body, status, 0
-
-    def __call__(self, req, timeout):  # noqa: ANN001, ANN204
-        self.calls += 1
-        assert req.full_url == vertex_client.TOKEN_URL
-        assert b"grant_type=refresh_token" in req.data and b"refresh_token=refresh" in req.data
-        raw = json.dumps(self.body).encode()
-        if self.status != 200:
-            raise urllib.error.HTTPError(req.full_url, self.status, "x", {}, io.BytesIO(raw))
-        return io.BytesIO(raw)
-
-
-def test_token_is_reused_until_shortly_before_it_expires(monkeypatch) -> None:
-    fake = _Token({"access_token": "tok", "expires_in": 3600})
-    monkeypatch.setattr(vertex_client.urllib.request, "urlopen", fake)
-    now = [0.0]
-    tokens = TokenSource(lambda: CREDS, clock=lambda: now[0])
-    assert tokens.token() == "tok" and tokens.quota_project == "quota-project"
-    now[0] = 3600 - 61
-    tokens.token()
-    assert fake.calls == 1
-    now[0] = 3600 - 59
-    tokens.token()
-    assert fake.calls == 2
 
 
 @pytest.mark.parametrize(
@@ -108,19 +67,65 @@ def test_credentials_that_are_not_a_user_refresh_token_are_an_environment_error(
     creds: str,
 ) -> None:
     with pytest.raises(VertexApiError) as e:
-        TokenSource(lambda: creds).token()
+        vertex_client.user_credentials(creds)
     assert e.value.kind == AIErrorKind.LAUNCH and e.value.environment
+    got = vertex_client.user_credentials(CREDS)
+    assert got.refresh_token == "refresh" and got.quota_project_id == "quota-project"
 
 
-def test_refused_refresh_token_is_an_environment_error(monkeypatch) -> None:
-    monkeypatch.setattr(vertex_client.urllib.request, "urlopen", _Token({"error": "x"}, 400))
+class _Generate:
+    """SDK의 generate_content 자리. 받은 인자를 남기고 정한 응답이나 오류를 낸다."""
+
+    def __init__(self, answer: object) -> None:
+        self.answer = answer
+        self.calls: list[dict[str, object]] = []
+
+    def __call__(self, *, model: str, contents: object, config: types.GenerateContentConfig):
+        self.calls.append({"model": model, "contents": contents, "config": config})
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return types.GenerateContentResponse.model_validate(self.answer)
+
+
+def _payload() -> dict[str, object]:
+    return chat_pure.build_chat_request(
+        model="gemini-3.8-flash",
+        messages=[{"role": "system", "content": "지시"}, {"role": "user", "content": "물음"}],
+        json_schema=SCHEMA,
+    )
+
+
+def test_client_sends_the_request_through_the_sdk_and_reads_the_answer() -> None:
+    generate = _Generate({
+        "candidates": [{"content": {"role": "model", "parts": [{"text": '{"ok": true}'}]}}],
+        "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 3},
+        "modelVersion": "gemini-3.8-flash",
+    })  # fmt: skip
+    client = VertexClient(SETTINGS, _no_credentials, generate=generate)
+    chat = client(_payload(), timeout=30)
+    assert chat["choices"][0]["message"]["content"] == '{"ok": true}'
+    sent = generate.calls[0]
+    assert sent["model"] == "gemini-3.8-flash"
+    assert sent["contents"] == [{"role": "user", "parts": [{"text": "물음"}]}]
+    config = sent["config"]
+    assert config.system_instruction.parts[0].text == "지시"
+    assert config.response_json_schema == SCHEMA
+    assert config.thinking_config.thinking_level.value.lower() == "medium"
+    assert config.automatic_function_calling.disable is True
+    assert config.http_options.timeout == 30_000
+
+
+@pytest.mark.parametrize(
+    ("code", "environment"), [(400, False), (401, True), (429, True), (503, True)]
+)
+def test_sdk_errors_keep_the_status_and_say_whether_it_is_the_environment(
+    code: int, environment: bool
+) -> None:
+    error = genai_errors.APIError(code, {"error": {"message": "x", "status": "S"}})
+    client = VertexClient(SETTINGS, _no_credentials, generate=_Generate(error))
     with pytest.raises(VertexApiError) as e:
-        TokenSource(lambda: CREDS).token()
-    assert e.value.status == 400 and e.value.environment is False
-    monkeypatch.setattr(vertex_client.urllib.request, "urlopen", _Token({"error": "x"}, 401))
-    with pytest.raises(VertexApiError) as e:
-        TokenSource(lambda: CREDS).token()
-    assert e.value.environment
+        client(_payload())
+    assert e.value.status == code and e.value.environment is environment
 
 
 def test_ask_retries_with_plain_json_when_the_schema_is_refused() -> None:
@@ -150,7 +155,7 @@ def test_auth_quota_and_server_errors_raise_an_environment_error(status: int) ->
 
 
 def test_missing_credentials_fail_the_startup_check_and_leave_the_worktree(tmp_path: Path) -> None:
-    client = VertexClient(SETTINGS, TokenSource(_no_credentials))
+    client = VertexClient(SETTINGS, _no_credentials)
     backend = VertexBackend(settings=SETTINGS, client=client)
     assert backend.startup_check().ok is False
     with pytest.raises(AIEnvironmentError):

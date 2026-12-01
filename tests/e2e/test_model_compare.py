@@ -218,6 +218,10 @@ def test_adopted_reads_the_teams_way() -> None:
 def test_model_arms(eval_repo: Path, shared_venvs, tool_cache: Path, tmp_path: Path,  # noqa: F811
                     monkeypatch) -> None:  # fmt: skip
     needs_model()
+    pytest.skip(
+        "claude 모델(haiku·sonnet)의 구성 비교다. e2e는 Vertex로 단계의 모델 이름을 덮어써 "
+        "세 구성이 같은 모델이 된다"
+    )
     runs = [
         run_once(name, arm, n, tmp_path, eval_repo, shared_venvs, tool_cache, monkeypatch)
         for n in range(int(os.environ.get(RUNS_ENV, "1"))) for name in _chosen() for arm in ARMS

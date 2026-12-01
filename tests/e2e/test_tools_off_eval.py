@@ -32,7 +32,8 @@ import os
 import shutil
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final, Literal
@@ -46,9 +47,7 @@ from app.worker.core.checker_pure import TOOL_KINDS
 from app.worker.core.diff_pure import ChangedLines, added_lines
 from app.worker.core.rule_pure import Rule, in_scope
 from app.worker.git import repo
-from app.worker.model.claude import claude_cli
-from app.worker.model.claude.claude_backend import ClaudeCliBackend
-from app.worker.model.claude.claude_cli import StructuredResult
+from app.worker.model.model_backend import AskModel, ModelBackend, StructuredResult
 from app.worker.rules import checkers, doc_rules, judge_pure, rule_reading_pure, tool_choice_pure
 from app.worker.rules import judge as model_judge
 from app.worker.rules.doc_rules_pure import Found, RuleChecked, RuleJudged, RuleOutcome, RulesRead
@@ -57,6 +56,7 @@ from app.worker.store.budget import CallBudget
 from app.worker.store.state import Store
 from tests.sandbox_names import TEST_NAMES
 
+from .. import real_vertex
 from ..redis_stand_ins import MemoryKeys
 from .conftest import needs_model
 from .test_lint_cases import _apply as apply_lint_edits
@@ -212,12 +212,13 @@ def _truth(target: Target, concept: Concept, sandbox: checkers.Sandbox) -> froze
 class Calls:
     """모델 호출을 단계·조건별로 센다. 넘기는 인자는 바꾸지 않는다."""
 
-    def __init__(self, ask: Callable[..., StructuredResult]) -> None:
-        self.ask = ask
+    def __init__(self) -> None:
         self.arm = "read"
         self.log: list[dict] = []
 
-    def __call__(self, prompt: str, **kwargs) -> StructuredResult:
+    def count(
+        self, ask: Callable[..., StructuredResult], prompt: str, **kwargs
+    ) -> StructuredResult:
         if len(self.log) >= MAX_CALLS:
             raise RuntimeError(f"모델 호출이 {MAX_CALLS}회를 넘으려 함")
         schema = kwargs.get("schema")
@@ -226,12 +227,31 @@ class Calls:
             else "tool_choice" if schema is tool_choice_pure.ANSWER_SCHEMA
             else "judge" if schema is judge_pure.ANSWER_SCHEMA else "checker"
         )  # fmt: skip
-        result = self.ask(prompt, **kwargs)
+        result = ask(prompt, **kwargs)
         self.log.append({"arm": self.arm, "stage": stage, "model": kwargs.get("model"),
                          "model_id": result.model_id, "ok": result.ok,
                          "in": result.input_tokens, "out": result.output_tokens,
                          "cost": result.cost_usd})  # fmt: skip
         return result
+
+
+class CountedBackend:
+    """모델 구현의 도구 없는 물음과 읽기 도구를 쓰는 물음을 `Calls`로 센다. 나머지는 그대로
+    넘긴다."""
+
+    def __init__(self, inner: ModelBackend, calls: Calls) -> None:
+        self._inner, self._calls = inner, calls
+
+    def __getattr__(self, name: str):  # noqa: ANN204
+        return getattr(self._inner, name)
+
+    def ask(self, prompt: str, **kwargs) -> StructuredResult:
+        return self._calls.count(self._inner.ask, prompt, **kwargs)
+
+    @contextmanager
+    def reading(self, worktree: Path) -> Iterator[AskModel]:
+        with self._inner.reading(worktree) as ask_in_folder:
+            yield lambda prompt, **kw: self._calls.count(ask_in_folder, prompt, **kw)
 
 
 def _method(outcome: RuleOutcome) -> tuple[Method, str]:
@@ -283,14 +303,13 @@ def _as_pipeline(read: RulesRead, target: Target, rt: doc_rules.Runtime) -> ArmR
     return ArmResult(methods, frozenset(found), read.rules)
 
 
-def run_once(
-    target: Target, ask: Callable[..., StructuredResult], data: Path, tool_cache: Path
-) -> dict:
+def run_once(target: Target, backend: ModelBackend, data: Path, tool_cache: Path) -> dict:
     """빈 DB로 규칙을 한 번 읽고 조건들을 돌린다. 개념·조건·확인 방법마다 점수와 근거를 돌려준다."""
     store = Store(data / "pipeline.db", MemoryKeys())
     budget = CallBudget(store, f"local/{target.name}", 1, target.base_sha, EVAL_CALLS)
     models = ModelSettings()
-    calls = Calls(ask)
+    calls = Calls()
+    counted = CountedBackend(backend, calls)
     ruff = base_config.load(target.base_root, target.base_sha, 2.0).ruff
     sandboxes: dict[Arm, checkers.Sandbox] = {
         "judge": checkers.Sandbox(tool_cache, image=TEST_NAMES.image),
@@ -298,7 +317,7 @@ def run_once(
         "on": checkers.Sandbox(tool_cache, ruff, image=TEST_NAMES.image),
     }
     runtimes = {arm: doc_rules.Runtime(store=store, budget=budget, models=models,
-                                       backend=ClaudeCliBackend(run_structured=calls),
+                                       backend=counted,
                                        sandbox=sandboxes[arm], ruff=ruff if arm == "on" else None)
                 for arm in ARMS}  # fmt: skip
     read = doc_rules.read(target.base_root, target.base_sha, RulesSettings(), runtimes["off"])
@@ -419,7 +438,7 @@ def test_tools_on_and_off_score_the_same_samples(
         for target in targets:
             data = tmp_path / f"data-{target.name}-{n}"
             data.mkdir()
-            runs.append({**run_once(target, claude_cli.run_structured, data, tool_cache),
+            runs.append({**run_once(target, real_vertex.backend(), data, tool_cache),
                          "rep": n + 1})  # fmt: skip
     if os.environ.get(OUT_ENV):
         out = Path(os.environ[OUT_ENV])

@@ -18,3 +18,6 @@ VERTEX_PROJECT_PATTERN: Final = r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
 VERTEX_LOCATION_PATTERN: Final = r"^[a-z][a-z0-9-]*[a-z0-9]$"
 DEFAULT_VERTEX_LOCATION: Final = "global"
 DEFAULT_VERTEX_MODEL: Final = "gemini-3.8-flash"
+# Gemini의 추론 수준(`thinkingLevel`). 주지 않으면 모델의 기본값(high)으로 길게 생각한다
+VERTEX_THINKING_PATTERN: Final = r"^(minimal|low|medium|high)$"
+DEFAULT_VERTEX_THINKING: Final = "medium"

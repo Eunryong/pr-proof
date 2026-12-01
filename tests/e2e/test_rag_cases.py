@@ -35,7 +35,7 @@ from app.worker import main
 from app.worker.cli import reindex
 from app.worker.core.rule_pure import rule_id
 from app.worker.fix import fix_decision_pure
-from app.worker.model.claude import claude_cli
+from app.worker.model.vertex.vertex_backend import VertexBackend
 from app.worker.store import memory
 from app.worker.store.rag_pure import collection_name
 from app.worker.store.records_pure import NewRecord
@@ -123,14 +123,14 @@ class Prompts:
         self.decide: list[str] = []
         self.fix: list[str] = []
 
-    def ask(self, prompt: str, *, schema, **kw):
+    def ask(self, backend, prompt: str, *, schema, **kw):
         if schema is fix_decision_pure.ANSWER_SCHEMA:
             self.decide.append(prompt)
-        return self._ask(prompt, schema=schema, **kw)
+        return self._ask(backend, prompt, schema=schema, **kw)
 
-    def write(self, work, prompt: str, **kw):
+    def write(self, backend, work, prompt: str, **kw):
         self.fix.append(prompt)
-        return self._write(work, prompt, **kw)
+        return self._write(backend, work, prompt, **kw)
 
 
 def _most_records(prompts: list[str]) -> int:
@@ -154,9 +154,10 @@ def test_rag_case(case_path: Path, eval_repo: Path, deps_for, tmp_path: Path,  #
     case = yaml.safe_load(case_path.read_text())
     case["base"] = expand(case.get("base"))
     expect = case["expect"]
-    prompts = Prompts(claude_cli.run_structured, claude_cli.run_claude)
-    monkeypatch.setattr(claude_cli, "run_structured", prompts.ask)
-    monkeypatch.setattr(claude_cli, "run_claude", prompts.write)
+    prompts = Prompts(VertexBackend.ask, VertexBackend.fix)
+    # 함수로 넣어야 인스턴스에서 꺼낼 때 백엔드가 첫 인자로 묶인다
+    monkeypatch.setattr(VertexBackend, "ask", lambda b, *a, **kw: prompts.ask(b, *a, **kw))
+    monkeypatch.setattr(VertexBackend, "fix", lambda b, *a, **kw: prompts.write(b, *a, **kw))
     if expect.get("blocked_imports"):
         for name in HEAVY:
             monkeypatch.setitem(sys.modules, name, None)

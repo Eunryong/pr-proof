@@ -1,6 +1,6 @@
 """app/worker/env/plan.py: 저장한 처방을 다시 쓰는 길과 호출 상한. 모델과 Docker를 쓰지 않는다.
 
-처방을 새로 정하는 길은 실제 모델이 필요하다(`test_plan_real_cli.py`). 여기서는 저장된 처방과 실제
+처방을 새로 정하는 길은 실제 모델이 필요하다(`test_plan_real_model.py`). 여기서는 저장된 처방과 실제
 git 저장소로, 모델에 닿기 전에 끝나는 경우만 본다. read_code는 불리면 테스트를 실패시킨다. 굽고
 돌리기는 정해 둔 결과를 돌려주는 함수로 넘긴다(docker로 굽는 길은 `test_env_docker.py`).
 """
