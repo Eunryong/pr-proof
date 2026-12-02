@@ -726,7 +726,12 @@ def _repos(directory: Path, io: Io, run: gh.Runner, opts: Options) -> list[str]:
     if len(readable) < len(repos):
         io.say("  읽을 수 없는 repo는 허용 목록에 더하지 않았습니다. 이름과 권한을 확인하세요.")
         raise Stop
-    repos = readable  # 정식 이름
+    new = [r for r in readable if pure.spelled_as(r, existing) is None]
+    kept = unclaimed(run, new, directory, io, opts.dry_run)
+    repos = [r for r in readable if r not in new or r in kept]  # 정식 이름
+    if not repos and not existing:
+        io.say("  더할 repo가 없습니다.")
+        raise Stop
     add_to_config(directory, repos, io, opts.dry_run)
     others = [r for r in existing if pure.spelled_as(r, repos) is None]
     if others:
@@ -859,6 +864,9 @@ def add(opts: Options, io: Io, deps: Deps, directory: Path | None = None) -> int
         if len(readable) < len(wanted):
             io.say("읽을 수 없는 repo가 있어 아무것도 더하지 않았습니다.")
             return 1
+        new = _new_only(directory, readable)
+        kept = unclaimed(run, new, directory, io, opts.dry_run)
+        readable = [r for r in readable if r not in new or r in kept]
         added = add_to_config(directory, readable, io, opts.dry_run)
         if opts.webhook_url and opts.webhook_url != saved and not opts.dry_run:
             files.write_private(directory / files.WEBHOOK_URL_FILE, opts.webhook_url, replace=True)
@@ -985,17 +993,59 @@ def list_repos(opts: Options, io: Io, deps: Deps, directory: Path | None = None)
         io.say(f"{repo}  {status}")
         try:
             me = me or gh.login(run)
-            seen = [
-                marker for number in gh.open_prs(run, repo, pure.OTHER_SERVER_PRS)
-                for marker in gh.result_markers(run, repo, number, me)
-            ]  # fmt: skip
+            others = _other_servers(run, repo, me, my_id)
         except gh.SetupGitHubError:
             io.say(f"{repo}  다른 pr-proof 서버를 확인하지 못함 (GitHub 조회 실패)")
             continue
-        others = pure.other_servers_text(seen, my_id)
         if others is not None:
             io.say(f"{repo}  {others}. 한 서버에서 {files.command(f'rm {repo}')}로 빼세요")
     return 0
+
+
+def _other_servers(run: gh.Runner, repo: str, me: str, my_id: str | None) -> str | None:
+    """이 계정이 그 repo의 열린 PR에 단 결과 코멘트에서 찾은 다른 pr-proof 서버. 없으면 None."""
+    seen = [
+        marker for number in gh.open_prs(run, repo, pure.OTHER_SERVER_PRS)
+        for marker in gh.result_markers(run, repo, number, me)
+    ]  # fmt: skip
+    return pure.other_servers_text(seen, my_id)
+
+
+def unclaimed(run: gh.Runner, repos: Sequence[str], directory: Path, io: Io,
+              dry_run: bool) -> list[str]:  # fmt: skip
+    """더할 repo 가운데 다른 pr-proof 서버가 처리하고 있는 것을 알리고(pr-proof#138), 터미널이면
+    그래도 더할지 묻는다. 묻지 못하면(터미널이 아님, dry-run) 알리기만 하고 둔다. 확인하지 못한
+    repo도 둔다. 더할 repo를 순서대로 돌려준다."""
+    my_id = _server_id(directory)
+    me: str | None = None
+    kept: list[str] = []
+    for repo in repos:
+        try:
+            me = me or gh.login(run)
+            others = _other_servers(run, repo, me, my_id)
+        except gh.SetupGitHubError:
+            io.say(f"  {repo}: 다른 pr-proof 서버를 확인하지 못했습니다 (GitHub 조회 실패)")
+            others = None
+        if others is None:
+            kept.append(repo)
+            continue
+        io.say(f"  {repo}: {others}")
+        if io.interactive and not dry_run:
+            answer = _ask_until(
+                io, f"  {repo}를 이 서버에도 더할까요? 두 서버가 같은 PR을 겹쳐 검사합니다 [y/N]: ",
+                lambda a: None if a.lower() in ("", "y", "yes", "n", "no") else "y나 n을 적습니다",
+            )  # fmt: skip
+            if answer.lower() not in ("y", "yes"):
+                io.say(f"  {repo}: 더하지 않습니다")
+                continue
+        kept.append(repo)
+    return kept
+
+
+def _new_only(directory: Path, repos: Sequence[str]) -> list[str]:
+    """허용 목록에 아직 없는 repo (대소문자는 가리지 않는다)."""
+    existing = pure.config_repos(_config_text(directory))
+    return [r for r in repos if pure.spelled_as(r, existing) is None]
 
 
 def _server_id(directory: Path) -> str | None:

@@ -632,6 +632,75 @@ def test_add_dry_run(env) -> None:
     assert (env["dir"] / "config.yaml").read_text() == before and len(env["gh"].writes) == writes
 
 
+def _claimed(env, repo: str) -> str:
+    """repo의 열린 PR에 다른 서버(bbbb2222, 판 0.2.0)의 결과 코멘트를 둔다. 보일 줄을 돌려준다."""
+    env["gh"].pulls = {repo: [12]}
+    env["gh"].result_comments = {
+        (repo, 12): [("me", "2026-11-24T10:05:00Z", result_marker("bbbb2222", "0.2.0", HEAD))],
+    }
+    return (f"  {repo}: 다른 pr-proof 서버가 처리하고 있음: 서버 bbbb2222 (판 0.2.0, 마지막 처리 "
+            "2026-11-24 10:05 UTC PR #12)")  # fmt: skip
+
+
+def _add_asked(env, repos, answers):
+    io, lines = _io(answers, interactive=True)
+    code = flow.add(flow.Options(repos=repos), io, env["deps"], env["dir"])
+    return code, "\n".join(lines)
+
+
+def _repos_in(env) -> list[str]:
+    return yaml.safe_load((env["dir"] / "config.yaml").read_text())["repos"]
+
+
+def test_add_warns_and_adds_without_terminal_when_another_server_has_the_repo(env) -> None:
+    """질문 없이 돌리면 다른 서버를 알리기만 하고 더한다 (#138)."""
+    _configure(env, repos=[REPO], auth="gh")
+    line = _claimed(env, OTHER)
+    code, out = _add(env, [OTHER])
+    assert code == 0 and line in out
+    assert _repos_in(env) == [REPO, OTHER]
+
+
+def test_add_asks_in_a_terminal_and_skips_on_no(env) -> None:
+    _configure(env, repos=[REPO], auth="gh")
+    line = _claimed(env, OTHER)
+    code, out = _add_asked(env, [OTHER], ["n"])
+    assert code == 0 and line in out and f"  {OTHER}: 더하지 않습니다" in out
+    assert _repos_in(env) == [REPO] and not env["gh"].hooks.get(OTHER)
+    assert flow.RESTART not in out
+    code, out = _add_asked(env, [OTHER], ["maybe", "y"])
+    assert code == 0 and "y나 n을 적습니다" in out
+    assert _repos_in(env) == [REPO, OTHER]
+
+
+def test_add_does_not_ask_about_repos_already_listed_or_unclaimed(env) -> None:
+    """이미 목록에 있는 repo는 다시 묻지 않는다. 이 서버의 표시만 있으면 묻지 않는다."""
+    _configure(env, repos=[REPO], auth="gh")
+    _claimed(env, REPO)
+    code, out = _add_asked(env, [REPO, OTHER], [])
+    assert code == 0 and "다른 pr-proof 서버" not in out
+    assert _repos_in(env) == [REPO, OTHER]
+
+
+def test_add_still_adds_when_github_lookup_fails(env) -> None:
+    _configure(env, repos=[REPO], auth="gh")
+    env["gh"].pulls_error = True
+    code, out = _add(env, [OTHER])
+    assert code == 0 and f"  {OTHER}: 다른 pr-proof 서버를 확인하지 못했습니다" in out
+    assert _repos_in(env) == [REPO, OTHER]
+
+
+def test_configure_asks_about_a_claimed_repo_and_stops_when_none_is_left(env) -> None:
+    line = _claimed(env, REPO)
+    code, out = _configure(env, repos=[REPO], auth="gh")
+    assert code == 0 and line in out  # 질문 없이는 알리고 더한다
+    (env["dir"] / "config.yaml").unlink()
+    io, lines = _io(["n"], interactive=True)  # 8단계(repo 등록)만 터미널로 돌린다
+    with pytest.raises(flow.Stop):
+        flow._repos(env["dir"], io, env["gh"].runner(None), flow.Options(repos=[REPO]))
+    assert "  더할 repo가 없습니다." in lines
+
+
 def test_add_rejects_bad_name(env) -> None:
     code, out = _add(env, ["nope"])
     assert code == 1 and "예: octocat/hello-world" in out
