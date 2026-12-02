@@ -19,13 +19,14 @@ from pathlib import Path
 from typing import Final
 
 from app.shared import config
+from app.shared import port_check_pure as port_check
 
 PACKAGE_ROOT: Final = Path(__file__).resolve().parents[2]
 CONFIG_FILE: Final = "config.yaml"
 WEBHOOK_URL_FILE: Final = "webhook_url"
 RUN_ENV_FILE: Final = "pr-proof.env"
-PORT_KEY: Final = "API_PORT"
-DEFAULT_PORT: Final = 8765
+PORT_KEY: Final = port_check.PORT_ENV
+DEFAULT_PORT: Final = port_check.DEFAULT_PORT
 SMEE_PREFIX: Final = "https://smee.io/"
 RUNTIME_HOME_ENV: Final = "PR_PROOF_HOME"
 # 입구(bin/pr-proof.js)가 자기가 불린 방식으로 넘기는 명령 앞부분

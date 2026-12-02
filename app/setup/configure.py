@@ -19,10 +19,8 @@ import importlib
 import json
 import secrets
 import shutil
-import socket
 import subprocess
 import sys
-import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -36,6 +34,7 @@ from app.setup import files
 from app.setup import github_setup as gh
 from app.setup import setup_pure as pure
 from app.shared import config, github_auth, server
+from app.shared import port_check_pure as port_check
 from app.shared.embed_models_pure import EMBED_MODELS, EmbedModel
 from app.worker import preflight
 from app.worker.sandbox.docker_cli import minimal_env
@@ -89,6 +88,7 @@ class Deps:
     compose_up: Callable[[], bool]
     port_busy: Callable[[int], bool]
     pr_proof_on: Callable[[int], bool]
+    answer_at: Callable[[int], bytes | None]
     smee_new: Callable[[], str]
     checks: Callable[[str], list[preflight.Check]]
     rag: RagDeps
@@ -136,20 +136,15 @@ def _redis_ok(url: str) -> bool:
         return False
 
 
-def _port_busy(port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(1)
-        return s.connect_ex(("127.0.0.1", port)) == 0
-
-
 def _pr_proof_on(port: int) -> bool:
     """그 포트에서 도는 것이 pr-proof api인지 (`/healthz`). 다시 돌린 configure가 자기 서버를 다른
     프로그램으로 보지 않게 한다."""
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=2) as r:
-            return json.loads(r.read()) == {"status": "ok"}
-    except (OSError, ValueError):
-        return False
+    return port_check.is_pr_proof(server.ask_health(port, "127.0.0.1"))
+
+
+def _answer_at(port: int) -> bytes | None:
+    """웹훅을 넘겨받는 주소(`localhost:<포트>`)의 `/healthz` 답."""
+    return server.ask_health(port, port_check.CHECK_HOST)
 
 
 def _compose_up() -> bool:
@@ -202,8 +197,9 @@ def real_deps(environ: Mapping[str, str]) -> Deps:
         claude_ok=_claude_ok,
         redis_ok=_redis_ok,
         compose_up=_compose_up,
-        port_busy=_port_busy,
+        port_busy=server.listening,
         pr_proof_on=_pr_proof_on,
+        answer_at=_answer_at,
         # 입구(bin/pr-proof.js)가 자기 node를 PR_PROOF_NODE로 넘긴다
         smee_new=lambda: gh.new_smee_url(environ.get("PR_PROOF_NODE") or shutil.which("node")),
         checks=_checks,
@@ -976,6 +972,8 @@ def list_repos(opts: Options, io: Io, deps: Deps, directory: Path | None = None)
         url = None
     run = deps.runner(None)
     my_id = _server_id(directory)
+    port = files.read_port(directory)
+    io.say(port_check.check_line(port_check.judge(deps.answer_at(port), my_id), port))
     me: str | None = None
     for repo in repos:
         try:

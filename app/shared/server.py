@@ -5,16 +5,23 @@
 링크한다.
 """
 
+import http.client
 import os
 import re
 import secrets
+import socket
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Final
 
 from app.shared import version
 from app.shared.other_server_pure import Server
+from app.shared.port_check_pure import HEALTH_PATH
 
 ID_FILE: Final = "server_id"
+# 같은 기계 안의 요청이다. 답하지 않는 프로세스에 오래 묶이지 않게 한다 (configure의 확인과 같다)
+HEALTH_TIMEOUT_SECONDS: Final = 2
 _ID: Final = re.compile(r"[0-9a-f]{8,32}")
 
 
@@ -55,3 +62,24 @@ def load_id(data_dir: Path) -> str:
 def current(data_dir: Path) -> Server:
     """이 서버의 id와 판."""
     return Server(id=load_id(data_dir), version=version.package())
+
+
+def ask_health(port: int, host: str, timeout: float = HEALTH_TIMEOUT_SECONDS) -> bytes | None:
+    """`http://<host>:<port>/healthz`의 본문. 무엇이든 답했으면(오류 상태, HTTP가 아닌 답 포함) 그
+    본문이나 빈 값이고, 연결하지 못했으면 None이다."""
+    try:
+        with urllib.request.urlopen(f"http://{host}:{port}{HEALTH_PATH}", timeout=timeout) as r:
+            return r.read()
+    except urllib.error.HTTPError as e:
+        return e.read() or b""
+    except http.client.HTTPException:
+        return b""
+    except (OSError, ValueError):
+        return None
+
+
+def listening(port: int, host: str = "127.0.0.1") -> bool:
+    """그 주소의 포트가 연결을 받는지."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(1)
+        return s.connect_ex((host, port)) == 0
