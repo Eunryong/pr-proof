@@ -17,6 +17,7 @@ from app.setup import files
 from app.setup import github_setup as gh
 from app.setup import setup_pure as pure
 from app.shared import config, github_auth, server
+from app.shared import port_check_pure as port_check
 from app.shared.comment_pure import COMMENT_MARKER, result_marker
 from app.shared.embed_models_pure import E5_SMALL, EmbedModel
 from app.worker import preflight
@@ -24,6 +25,8 @@ from app.worker import preflight
 REPO: Final = "octocat/hello-world"
 OTHER: Final = "octocat/spoon-knife"
 SMEE: Final = "https://smee.io/FAKEnewchannel"
+# list --check의 첫 줄: 가짜 의존이 기본으로 답 없음을 돌려준다
+NO_ANSWER: Final = port_check.check_line("none", files.DEFAULT_PORT)
 TOKEN: Final = "github_pat_FAKE2222222222222222222222"
 HEAD: Final = "a" * 40
 HINTS: Final = json.loads((Path(flow.__file__).with_name("install_hints.json")).read_text())
@@ -144,7 +147,7 @@ def env(tmp_path: Path, monkeypatch):
     monkeypatch.delenv(files.COMMAND_ENV, raising=False)  # 입구가 넘기는 값. 테스트마다 정한다
     github = FakeGitHub()
     rag = FakeRag()
-    state = {"claude": [True], "smee_calls": 0, "compose": 0}
+    state = {"claude": [True], "smee_calls": 0, "compose": 0, "answer": None}
 
     def smee_new() -> str:
         state["smee_calls"] += 1
@@ -160,7 +163,8 @@ def env(tmp_path: Path, monkeypatch):
     deps = flow.Deps(
         which=lambda name: True, docker_ok=lambda: True, runner=github.runner,
         claude_ok=claude_ok, redis_ok=lambda url: True, compose_up=compose,
-        port_busy=lambda port: False, pr_proof_on=lambda port: False, smee_new=smee_new,
+        port_busy=lambda port: False, pr_proof_on=lambda port: False,
+        answer_at=lambda port: state["answer"], smee_new=smee_new,
         checks=lambda url: [_check("GitHub 인증"), _check("Claude 로그인"), _check("Docker"),
                             _check("Redis")],
         rag=rag.deps(),
@@ -726,12 +730,33 @@ def test_list_check_shows_hook_state_and_survives_failures(env) -> None:
     env["gh"].hooks[OTHER][0]["events"] = ["pull_request"]
     code, lines = _list(env, check=True)
     assert code == 0
-    assert lines == [f"{REPO}  웹훅 있음, 이벤트 맞음",
+    assert lines == [NO_ANSWER, f"{REPO}  웹훅 있음, 이벤트 맞음",
                      f"{OTHER}  웹훅 있음, 이벤트 빠짐: Issue comments, Pull request reviews, "
                      "Pull request review comments"]  # fmt: skip
     env["gh"].hook_admin = False
     code, lines = _list(env, check=True)
-    assert code == 0 and all("권한 없음" in line for line in lines)
+    assert code == 0 and all("권한 없음" in line for line in lines[1:])
+
+
+def test_list_check_asks_who_answers_at_the_webhook_address(env, tmp_path: Path) -> None:
+    """웹훅을 넘겨받는 주소(localhost:포트)에 이 서버가 답하는지, 다른 프로세스가 답하는지."""
+    _configure(env, repos=[REPO], auth="gh")
+    data = tmp_path / "data"
+    with (env["dir"] / "config.yaml").open("a") as f:
+        f.write(f"data_dir: {data}\n")
+    mine = server.load_id(data)
+    env["gh"].hook(REPO, SMEE)
+    port = files.read_port(env["dir"])
+    for answer, first in (
+        (None, NO_ANSWER),
+        (json.dumps({"status": "ok", "server": mine}).encode(),
+         f"웹훅 받는 주소 localhost:{port}: 이 서버가 받음"),
+        (b"<html>Error response 404</html>",
+         port_check.taken_text(port).removeprefix("pr-proof: ")),
+    ):  # fmt: skip
+        env["state"]["answer"] = answer
+        code, lines = _list(env, check=True)
+        assert code == 0 and lines[0] == first
 
 
 def test_list_check_shows_other_servers_in_open_prs(env, tmp_path: Path) -> None:
@@ -755,6 +780,7 @@ def test_list_check_shows_other_servers_in_open_prs(env, tmp_path: Path) -> None
     code, lines = _list(env, check=True)
     assert code == 0
     assert lines == [
+        NO_ANSWER,
         f"{REPO}  웹훅 있음, 이벤트 맞음",
         f"{REPO}  다른 pr-proof 서버가 처리하고 있음: 서버 bbbb2222 (판 0.2.0, 마지막 처리 "
         f"2026-11-24 10:05 UTC PR #12). 한 서버에서 npx . rm {REPO}로 빼세요",

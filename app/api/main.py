@@ -7,8 +7,11 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+import os
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Final
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -17,10 +20,16 @@ from redis.exceptions import RedisError
 
 from app.api import sync, webhook
 from app.api.history import History
-from app.shared import config
+from app.shared import config, notify, server
+from app.shared import port_check_pure as port_check
 from app.shared.ops_alert_pure import Kind
 
 log = logging.getLogger(__name__)
+
+# 자기 소켓이 연결을 받기 시작했는지 다시 보는 간격. uvicorn은 시작 처리가 끝난 뒤에 소켓을 연다
+LISTEN_POLL_SECONDS: Final = 0.2
+# 알림 표시 파일의 이름 (`data_dir/alerts/`)
+PORT_ALERT_KEY: Final = "webhook_port"
 
 
 async def sync_loop(
@@ -50,17 +59,54 @@ async def sync_loop(
         await sleep(settings.sync.interval_minutes * 60)
 
 
+async def self_check(
+    port: int,
+    my_id: str,
+    data_dir: Path,
+    *,
+    listening: Callable[[int], bool] = server.listening,
+    ask: Callable[[int, str], bytes | None] = server.ask_health,
+    alert: Callable[[str, str, Path], object] = notify.send_text,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> port_check.Verdict:
+    """웹훅을 넘겨받는 주소(`localhost:<포트>`)에 답하는 것이 이 서버인지 한 번 본다 (pr-proof#137).
+    자기 소켓이 연결을 받기 시작할 때까지 기다린다. 소켓을 열지 못하면 uvicorn이 프로세스를
+    끝내므로 기다림에 상한을 두지 않는다. 다른 프로세스가 답하면 로그와 macOS 알림으로 알린다."""
+    while not await asyncio.to_thread(listening, port):
+        await sleep(LISTEN_POLL_SECONDS)
+    body = await asyncio.to_thread(ask, port, port_check.CHECK_HOST)
+    verdict = port_check.judge(body, my_id)
+    if verdict == "other":
+        text = port_check.taken_text(port)
+        log.error(text)
+        await asyncio.to_thread(alert, PORT_ALERT_KEY, text, data_dir)
+    elif verdict == "none":
+        log.warning("%s:%d에 답이 없어 웹훅을 받는지 확인하지 못함", port_check.CHECK_HOST, port)
+    return verdict
+
+
+def check_port(environ: Mapping[str, str]) -> int | None:
+    """시작 확인을 할 포트. Procfile로 띄우면 `API_PORT`가 있다. 없으면(테스트, uvicorn을 직접
+    띄움) 포트를 모르므로 확인하지 않는다."""
+    value = environ.get(port_check.PORT_ENV, "").strip()
+    return int(value) if value.isdigit() else None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = config.load_config()
     app.state.secret = config.read_secret(config.WEBHOOK_SECRET)
     app.state.allowed_repos = frozenset(settings.repos)
     app.state.redis = Redis.from_url(settings.redis_url)
-    task = None
+    app.state.server_id = server.load_id(settings.data_dir)
+    tasks: list[asyncio.Task[object]] = []
     if settings.sync.interval_minutes > 0:
-        task = asyncio.create_task(sync_loop(settings, app.state.redis))
+        tasks.append(asyncio.create_task(sync_loop(settings, app.state.redis)))
+    port = check_port(os.environ)
+    if port is not None:
+        tasks.append(asyncio.create_task(self_check(port, app.state.server_id, settings.data_dir)))
     yield
-    if task is not None:
+    for task in tasks:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
@@ -70,9 +116,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(lifespan=lifespan)
 
 
-@app.get("/healthz")
-def healthz() -> dict[str, str]:
-    return {"status": "ok"}
+@app.get(port_check.HEALTH_PATH)
+def healthz(request: Request) -> dict[str, str]:
+    return port_check.health_body(request.app.state.server_id)
 
 
 @app.post("/webhook/github")

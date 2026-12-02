@@ -1,7 +1,10 @@
 """서버 id(데이터 폴더의 파일)와 패키지의 판."""
 
+import http.server
 import json
 import re
+import socket
+import threading
 import tomllib
 from pathlib import Path
 
@@ -52,3 +55,50 @@ def test_pyproject_version_matches_package_json() -> None:
 def test_current_server(tmp_path: Path) -> None:
     me = server.current(tmp_path)
     assert (me.id, me.version) == (server.read_id(tmp_path), version.package())
+
+
+def _serve(handler: type[http.server.BaseHTTPRequestHandler]) -> tuple[http.server.HTTPServer, int]:
+    srv = http.server.HTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, srv.server_address[1]
+
+
+class _Health(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        body = b'{"status": "ok", "server": "abcd1234"}' if self.path == "/healthz" else b""
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+class _NotFound(_Health):
+    def do_GET(self) -> None:  # noqa: N802
+        self.send_error(404)
+
+
+def test_ask_health_returns_the_body_of_any_answer() -> None:
+    """pr-proof의 답은 본문을, 다른 프로그램의 오류 답도 본문(빈 값일 수 있음)을 돌려준다. 오류 답을
+    None으로 바꾸면 끼어든 프로세스를 「답 없음」으로 잘못 본다."""
+    srv, port = _serve(_Health)
+    try:
+        assert server.ask_health(port, "127.0.0.1") == b'{"status": "ok", "server": "abcd1234"}'
+        assert server.listening(port)
+    finally:
+        srv.shutdown()
+    srv, port = _serve(_NotFound)
+    try:
+        body = server.ask_health(port, "127.0.0.1")
+        assert body is not None and b"404" in body
+    finally:
+        srv.shutdown()
+
+
+def test_ask_health_is_none_when_nothing_listens() -> None:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]  # 듣지 않는 포트
+        assert server.ask_health(port, "127.0.0.1") is None
+        assert not server.listening(port)
