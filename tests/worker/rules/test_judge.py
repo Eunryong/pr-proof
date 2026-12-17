@@ -54,6 +54,8 @@ def test_every_changed_file_in_scope_is_judged_whatever_its_type(tmp_path: Path)
     assert result.pairs == {"R-all": 5, "R-web": 2}
     assert (result.gaps["R-all"].kind, result.gaps["R-all"].pairs) == ("cap", 5)
     assert result.usage.hunks == 5
+    # 규칙 둘이 남긴 쌍은 7이지만 보지 못한 곳은 5다
+    assert (result.usage.left_hunks, result.usage.capped_hunks) == (5, 5)
 
 
 def test_changed_file_that_cannot_be_read_is_left_not_passed(tmp_path: Path) -> None:
@@ -62,6 +64,8 @@ def test_changed_file_that_cannot_be_read_is_left_not_passed(tmp_path: Path) -> 
     result = _run(tmp_path, (_rule("R-all"),), _added("link.ts"))
     assert result.pairs == {"R-all": 1}
     assert result.gaps == {"R-all": Gap("unreadable", "link.ts", 1)}
+    usage = result.usage
+    assert (usage.hunks, usage.left_hunks, usage.capped_hunks) == (1, 1, 0)
 
 
 def test_unreadable_file_keeps_the_gap_that_can_be_resumed(tmp_path: Path) -> None:

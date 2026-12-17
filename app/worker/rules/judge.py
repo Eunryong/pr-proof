@@ -4,7 +4,7 @@
 모델은 worktree의 일반 파일을 복사한 모델 폴더를 읽을 수 있게 하고 부른다(`ModelBackend.reading`,
 claude 구현은 읽기 도구 Read, Grep, Glob만 준다, 8.4). hunk 밖을 봐야 판단할 수 있으면 모델이 그곳을
 찾아 읽는다. 폴더는 판단 한 번에 하나를 열고(묻는 호출이 있을 때만) 모델이 무엇을 써도 worktree에
-반영하지 않는다. 호출은 파일 단위로 묶고(그 파일의 hunk들과 거기 적용되는 규칙들) 답은 (규칙, hunk)
+반영하지 않는다. 호출은 여러 파일의 hunk를 `MAX_HUNKS_PER_CALL`개씩 묶고 답은 (규칙, hunk)
 쌍마다 `model_cache`에 모델이 읽은 경로들의 해시와 함께 저장한다. 저장된 쌍은 읽은 경로가 모두
 그대로일 때만 다시 쓴다. 답은 결정적으로 확인해 PR이 바꾼 줄을 그 줄의 내용 그대로 인용한 것만
 위반으로 남긴다.
@@ -15,9 +15,9 @@ claude 구현은 읽기 도구 Read, Grep, Glob만 준다, 8.4). hunk 밖을 봐
 똑같이 지난다). 다른 PR이 저장한 같은 키의 답은 지금처럼 읽은 곳이 그대로일 때만 쓰고, 지난
 판단으로 보이지는 않는다.
 
-호출은 PR 상한(9.2)에서 센다. 상한에 걸리거나 호출이 실패하면 남은 쌍을 그 규칙의 "판단하지
-못함"으로 두고 저장하지 않는다. `/fix`나 다음 검사가 남은 쌍만 다시 묻는다. 모델이 읽어 봐도
-판단할 수 없다고 답한 쌍은 그 까닭과 함께 저장한다(같은 입력에는 같은 답이다).
+호출은 PR 상한(9.2)에서 세고, 상한은 묻는 데 필요한 호출 수만큼 는다. 상한에 걸리거나
+호출이 실패하면 남은 쌍을 그 규칙의 "판단하지 못함"으로 두고 저장하지 않는다.
+`/fix`나 다음 검사가 남은 쌍만 다시 묻는다. 모델이 읽어 봐도 판단할 수 없다고 답한 쌍은 그 까닭과 함께 저장한다(같은 입력에는 같은 답이다).
 """
 
 import logging
@@ -40,7 +40,6 @@ from app.worker.rules.doc_rules_pure import JudgeGap
 from app.worker.rules.judge_pure import (
     ANSWER_SCHEMA,
     CALL_BUDGET_USD,
-    MAX_HUNKS_PER_CALL,
     MAX_TOOL_USES,
     PROMPT_VERSION,
     SYSTEM_PROMPT,
@@ -50,6 +49,7 @@ from app.worker.rules.judge_pure import (
     JudgeUsage,
     Origin,
     Prior,
+    batches,
     build_prompt,
     flags_from_json,
     flags_to_json,
@@ -105,6 +105,8 @@ class _Run:
     undecided: dict[str, Undecided] = field(default_factory=dict)
     pairs: dict[str, int] = field(default_factory=dict)
     stop: tuple[JudgeGap, str] | None = None  # 상한에 걸려 남은 쌍을 묻지 않는다
+    # 까닭 → 규칙 하나라도 판단하지 못한 바뀐 곳 (파일, 첫 줄)
+    left: dict[JudgeGap, set[tuple[str, int]]] = field(default_factory=dict)
     calls: int = 0
     cached: int = 0
     dropped: int = 0
@@ -122,10 +124,17 @@ class _Run:
         self.undecided[rule_id] = Undecided((old.pairs if old else 0) + 1, old.why if old else why)
 
     def leave(self, asked: Asked, kind: JudgeGap, detail: str) -> None:
-        for rule in asked.rules:
-            self.leave_one(rule.id, kind, detail)
+        self.leave_place([r.id for r in asked.rules], (asked.hunk.file, asked.hunk.start), kind,
+                         detail)  # fmt: skip
 
-    def leave_one(self, rule_id: str, kind: JudgeGap, detail: str) -> None:
+    def leave_place(
+        self, rule_ids: Sequence[str], place: tuple[str, int], kind: JudgeGap, detail: str
+    ) -> None:
+        self.left.setdefault(kind, set()).add(place)
+        for rule_id in rule_ids:
+            self._leave_one(rule_id, kind, detail)
+
+    def _leave_one(self, rule_id: str, kind: JudgeGap, detail: str) -> None:
         gap = self.gaps.get(rule_id)
         if gap is not None and kind == "unreadable":  # 이어서 할 수 있는 까닭을 덮지 않는다
             kind, detail = gap.kind, gap.detail
@@ -232,6 +241,7 @@ def _judge(
     run = _Run()
     hunks_seen = 0
     origin = Origin(pr_label(budget.repo, budget.pr_number), budget.head_sha)
+    to_ask: list[Asked] = []
     # 파일의 종류로 거르지 않는다. 조금 바뀐 파일부터 물어, 크게 바뀐 생성 파일(잠금 파일 등)이
     # 호출 상한을 먼저 쓰지 않게 한다
     by_size = sorted(added_lines(changes_diff).items(), key=lambda item: (len(item[1]), item[0]))
@@ -244,26 +254,27 @@ def _judge(
         lines = source_lines(worktree, file)
         if not lines:
             # 링크, 특수 파일, 크기 초과. 보지 못한 것을 위반 없음으로 세지 않는다
+            hunks_seen += 1
             for rule in file_rules:
                 run.pairs[rule.id] = run.pairs.get(rule.id, 0) + 1
-                run.leave_one(rule.id, "unreadable", file)
+            run.leave_place([r.id for r in file_rules], (file, 1), "unreadable", file)
             continue
         hunks = hunks_for(file, lines, changed)
         hunks_seen += len(hunks)
         for rule in file_rules:
             run.pairs[rule.id] = run.pairs.get(rule.id, 0) + len(hunks)
-        to_ask = _from_cache(file_rules, hunks, store=store, model=model, run=run, code=code,
-                             origin=origin)  # fmt: skip
-        for start in range(0, len(to_ask), MAX_HUNKS_PER_CALL):
-            chunk = to_ask[start : start + MAX_HUNKS_PER_CALL]
-            if run.stop is None and is_stale():
-                run.stop = ("cap", STALE)
-            if run.stop is not None:
-                for asked in chunk:
-                    run.leave(asked, *run.stop)
-                continue
-            _ask(chunk, store=store, budget=budget.with_targets(known + run.found()), model=model,
-                 code=code, run=run, origin=origin)  # fmt: skip
+        to_ask += _from_cache(file_rules, hunks, store=store, model=model, run=run, code=code,
+                              origin=origin)  # fmt: skip
+    chunks = batches(to_ask)
+    for done, chunk in enumerate(chunks):
+        if run.stop is None and is_stale():
+            run.stop = ("cap", STALE)
+        if run.stop is not None:
+            for asked in chunk:
+                run.leave(asked, *run.stop)
+            continue
+        allowed = budget.with_targets(known + run.found()).with_judging(len(chunks) - done)
+        _ask(chunk, store=store, budget=allowed, model=model, code=code, run=run, origin=origin)
     if run.cached:
         budget.record_hit(PrScope(), stage="judge", tier="light", model=model)
     if run.reasked:
@@ -273,6 +284,7 @@ def _judge(
         rules=len(rules), hunks=hunks_seen, calls=run.calls, cached=run.cached,
         dropped=run.dropped, input_tokens=run.input_tokens, output_tokens=run.output_tokens,
         models=tuple(sorted(set(run.models))), reasked=run.reasked, kept_prior=run.kept_prior,
+        left_hunks=len(set().union(*run.left.values())), capped_hunks=len(run.left.get("cap", ())),
     )  # fmt: skip
     return Judged(_violations(run.flags, rules, worktree), dict(run.gaps), usage,
                   dict(run.undecided), dict(run.pairs))  # fmt: skip
@@ -319,7 +331,7 @@ def _ask(
     chunk: Sequence[Asked], *, store: Store, budget: CallBudget, model: str, code: CodeReader,
     run: _Run, origin: Origin,
 ) -> None:  # fmt: skip
-    """한 파일의 hunk 묶음 하나를 묻는다. 저장하는 쌍의 읽은 곳은 이번에 읽은 경로이고, 지난
+    """hunk 묶음 하나를 묻는다. 저장하는 쌍의 읽은 곳은 이번에 읽은 경로이고, 지난
     판단을 준 쌍은 지난번에 읽은 경로도 더한다(지난 판단을 바탕으로 낸 답이라 그곳이 바뀌면
     다시 묻는다)."""
     call = budget.begin(PrScope(), stage="judge", tier="light", model=model)

@@ -30,7 +30,7 @@ model:
   heavy: sonnet                        # 수정 작성에서 실패가 이어지면 한 번 올리는 모델
   env: sonnet                          # 환경 처방 정하기 (4.5). base를 읽고 빌드·테스트 환경을 쓴다
   calls:                               # 모델 호출 수 상한 (9.2). 넉넉한 초깃값이고 측정 뒤 조정한다
-    pr_base: 20                        # PR 상한 = pr_base + 대상 위반 수 × per_violation, 최대 pr_max
+    pr_base: 20                        # PR 상한 = pr_base + 위반 판단에 드는 호출 수 + 대상 위반 수 × per_violation, 최대 pr_max
     per_violation: 4
     pr_max: 150
     ruleset_base: 10                   # 규칙 묶음 상한 = ruleset_base + 규칙 수 × per_rule, 최대 ruleset_max

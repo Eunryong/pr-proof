@@ -312,6 +312,7 @@ class Store:
             return Spent(
                 scope=int(session.exec(in_scope).one()),
                 repo_daily=int(session.exec(total.where(ModelCall.created_at >= since)).one()),
+                judging=int(session.exec(in_scope.where(ModelCall.stage == "judge")).one()),
             )
 
     def model_calls(self, repo: str, pr_number: int) -> list[ModelCall]:

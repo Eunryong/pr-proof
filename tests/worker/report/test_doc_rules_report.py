@@ -199,6 +199,22 @@ def test_places_the_model_did_not_judge_are_not_counted_as_read() -> None:
     assert "이번에 판단하지 못한 바뀐 곳 2군데, 모델이 판단하지 못한 바뀐 곳 1군데" in text
 
 
+def test_partly_judged_rules_show_what_was_seen_and_what_was_not() -> None:
+    """본 곳은 위반 없음으로, 못 본 곳만 확인 실패로 적는다. 못 본 곳은 규칙 수를 곱하지 않는다."""
+    part = RuleJudged(RULE, "", "none", pairs=152, left=129, left_kind="cap", left_detail="PR 상한")
+    twin = replace(part, rule=replace(RULE, id="R-2"))
+    usage = JudgeUsage(rules=2, hunks=152, calls=20, cached=0, dropped=0, left_hunks=129,
+                       capped_hunks=129)  # fmt: skip
+    text = _text(replace(_found(part, twin), judge=usage))
+    places = "규칙 2개는 바뀐 곳 152군데 중 23군데만 확인, 129군데는 확인 실패"
+    assert f"**규칙:** ⚠️ {places} · 확인한 곳은 위반 없음 (읽은 규칙 2개)" in text
+    assert "위반 판단 2개 규칙 (바뀐 곳 129군데, `PR 상한`)" in text and "258" not in text
+    none = replace(part, rule=replace(RULE, id="R-3"), pairs=5, left=5)
+    done = replace(part, rule=replace(RULE, id="R-4"), left=0, left_kind=None)
+    text = _text(replace(_found(part, twin, none, done), judge=usage))
+    assert f"⚠️ 확인 실패 1개 · {places} · 나머지는 위반 없음 · " in text
+
+
 def test_old_human_outcome_from_a_checkpoint_is_shown_as_not_confirmed() -> None:
     """2026-11-22 전의 체크포인트에 남은 "human" 결과는 확인한 것으로 세지 않고, "검사하지 않음"이
     아니라 다시 확인할 방법과 함께 보인다."""

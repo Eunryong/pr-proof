@@ -36,6 +36,14 @@ def test_pr_cap_grows_with_target_violations_up_to_max(targets: int, expected: i
     assert limits_for(DEFAULTS, RulesetScope("k", 0), targets=targets).scope == 10
 
 
+@pytest.mark.parametrize(("judging", "expected"), [(0, 20), (16, 36), (130, 150), (131, 150)])
+def test_pr_cap_grows_with_the_calls_judging_needs_up_to_max(judging: int, expected: int) -> None:
+    assert limits_for(DEFAULTS, PrScope(), judging=judging).scope == expected
+    assert limits_for(DEFAULTS, RulesetScope("k", 0), judging=judging).scope == 10
+    with pytest.raises(ValueError):
+        limits_for(DEFAULTS, PrScope(), judging=-1)
+
+
 def test_low_pr_max_caps_even_without_violations() -> None:
     assert limits_for(CallSettings(pr_max=3), PrScope()).scope == 3
     assert limits_for(CallSettings(pr_base=0, per_violation=0), PrScope(), targets=50).scope == 0

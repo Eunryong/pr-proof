@@ -496,12 +496,21 @@ def _confirmed(
     return counts
 
 
+def _partly_judged(found: Found) -> list[RuleJudged]:
+    """바뀐 곳의 일부만 판단한 규칙. 판단한 곳이 하나도 없는 규칙과, 모델이 판단할 수 없다고 답한
+    곳이 있는 규칙은 들지 않는다."""
+    if found.judge is None or not found.judge.left_hunks:
+        return []
+    return [o for o in found.outcomes
+            if isinstance(o, RuleJudged) and 0 < o.left < o.pairs and not o.undecided]  # fmt: skip
+
+
 def _title_line(
     found: Found, pr_checks: PrChecks | None, answers: Mapping[str, RunAnswer]
 ) -> str | None:
-    """결론: 위반 건수, 확인 실패한 규칙 수, 몇 개의 규칙을 무엇으로 확인했는지 (4.9). 확인 실패가
-    하나라도 있으면 ✅를 쓰지 않는다. 규칙이 모두 PR 단위 규칙이고 그 위반이 따로 된 줄에 나오면
-    None이다."""
+    """결론: 위반 건수, 확인 실패한 규칙 수, 바뀐 곳의 일부만 확인한 규칙 수와 본 곳·못 본 곳,
+    몇 개의 규칙을 무엇으로 확인했는지 (4.9). 확인 실패가 하나라도 있으면 ✅를 쓰지 않는다. 규칙이
+    모두 PR 단위 규칙이고 그 위반이 따로 된 줄에 나오면 None이다."""
     broken = [a for a in answers.values() if a.verdict == "broken"]
     pr_apart = pr_checks is not None and bool(pr_checks.violations)
     flagged = {v.rule_id for v in found.violations}
@@ -509,22 +518,33 @@ def _title_line(
     pr_rules = len(_unchecked(found.outcomes, frozenset({"pr"}))) if pr_apart else 0
     total, confirmed = len(found.outcomes) - pr_rules, sum(counts.values())
     no_target = sum(1 for o in found.outcomes if isinstance(o, RuleJudged) and o.no_target)
-    failed = total - confirmed - no_target
+    partly = len(_partly_judged(found))
+    failed = total - confirmed - no_target - partly
+    missing = [f"확인 실패 {failed}개"] if failed else []
+    if partly and found.judge is not None:
+        places, left = found.judge.hunks, found.judge.left_hunks
+        missing.append(f"규칙 {partly}개는 바뀐 곳 {places}군데 중 {places - left}군데만 확인, "
+                       f"{left}군데는 확인 실패")  # fmt: skip
     if found.violations or broken:
         rules = len({v.rule_id for v in found.violations} | {a.rule.id for a in broken})
         line = f"{VIOLATION} 위반 {len(found.violations) + len(broken)}건 (규칙 {rules}개)"
-        return f"{line} · 확인 실패 {failed}개" if failed else line
+        return " · ".join([line, *missing])
     if pr_apart and not total:
         return None
     aside = f" · 이 PR에 해당하는 변경이 없는 규칙 {no_target}개" if no_target else ""
     if not confirmed:
+        if partly:
+            return (f"{VIOLATION} {' · '.join(missing)} · 확인한 곳은 위반 없음 "
+                    f"(읽은 규칙 {total}개){aside}")  # fmt: skip
         if failed:
             return f"{VIOLATION} 확인 실패 {failed}개 (읽은 규칙 {total}개){aside}"
         return f"이 PR에 해당하는 변경이 있는 규칙 없음 (읽은 규칙 {total}개)"
     how = ", ".join(f"{label} {counts[k]}개" for k, label in _CONFIRMED_LABEL.items() if counts[k])
     which = f"규칙 {total}개를" if confirmed == total else f"규칙 {total}개 중 {confirmed}개를"
     clean = f"{'코드 ' if pr_apart else ''}위반 없음 · {which} 확인함 ({how}){aside}"
-    return f"{VIOLATION} 확인 실패 {failed}개 · 나머지는 {clean}" if failed else f"{CLEAN} {clean}"
+    if missing:
+        return f"{VIOLATION} {' · '.join(missing)} · 나머지는 {clean}"
+    return f"{CLEAN} {clean}"
 
 
 def usage_line(usage: CallUsage) -> str:
@@ -612,8 +632,11 @@ def _judge_gaps(found: Found) -> list[str]:
     capped = [o for o in judged if o.left_kind == "cap"]
     if capped:
         why = inline_code(capped[0].left_detail, MAX_DETAIL_CHARS)
+        places = found.judge.capped_hunks if found.judge is not None else 0
+        # capped_hunks가 없는 체크포인트는 한 규칙이 가장 많이 남긴 수를 쓴다
+        places = places or max(o.left for o in capped)
         lines += ["", f"모델 호출 상한에 걸려 처리하지 못함: 위반 판단 {len(capped)}개 규칙 "
-                  f"(바뀐 곳 {sum(o.left for o in capped)}군데, {why}). {RERUN_HINT}"]  # fmt: skip
+                  f"(바뀐 곳 {places}군데, {why}). {RERUN_HINT}"]  # fmt: skip
     failed = [o for o in judged if o.left_kind == "model_failed"]
     if failed:
         lines += ["", f"모델 판단을 하지 못한 규칙 {len(failed)}개 (모델 호출 실패. 다음 검사가 "
