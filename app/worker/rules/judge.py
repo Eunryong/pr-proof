@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Final
 
 from app.worker.core.diff_pure import added_lines
-from app.worker.core.rule_pure import Rule, checked_file
+from app.worker.core.rule_pure import Rule, applies_to
 from app.worker.core.violation_pure import Violation, violation_id
 from app.worker.git import repo
 from app.worker.model.claude import workdir
@@ -123,8 +123,13 @@ class _Run:
 
     def leave(self, asked: Asked, kind: JudgeGap, detail: str) -> None:
         for rule in asked.rules:
-            gap = self.gaps.get(rule.id)
-            self.gaps[rule.id] = Gap(kind, detail, (gap.pairs if gap else 0) + 1)
+            self.leave_one(rule.id, kind, detail)
+
+    def leave_one(self, rule_id: str, kind: JudgeGap, detail: str) -> None:
+        gap = self.gaps.get(rule_id)
+        if gap is not None and kind == "unreadable":  # 이어서 할 수 있는 까닭을 덮지 않는다
+            kind, detail = gap.kind, gap.detail
+        self.gaps[rule_id] = Gap(kind, detail, (gap.pairs if gap else 0) + 1)
 
 
 class CodeReader:
@@ -227,13 +232,22 @@ def _judge(
     run = _Run()
     hunks_seen = 0
     origin = Origin(pr_label(budget.repo, budget.pr_number), budget.head_sha)
-    for file, changed in sorted(added_lines(changes_diff).items()):
-        file_rules = tuple(r for r in rules if checked_file(r, file))
+    # 파일의 종류로 거르지 않는다. 조금 바뀐 파일부터 물어, 크게 바뀐 생성 파일(잠금 파일 등)이
+    # 호출 상한을 먼저 쓰지 않게 한다
+    by_size = sorted(added_lines(changes_diff).items(), key=lambda item: (len(item[1]), item[0]))
+    for file, changed in by_size:
+        if not changed:
+            continue
+        file_rules = tuple(r for r in rules if applies_to(r, file))
         if not file_rules:
             continue
         lines = source_lines(worktree, file)
         if not lines:
-            continue  # 읽을 수 없는 파일(링크, 특수 파일, 크기 초과). 검사기도 그 파일을 버린다
+            # 링크, 특수 파일, 크기 초과. 보지 못한 것을 위반 없음으로 세지 않는다
+            for rule in file_rules:
+                run.pairs[rule.id] = run.pairs.get(rule.id, 0) + 1
+                run.leave_one(rule.id, "unreadable", file)
+            continue
         hunks = hunks_for(file, lines, changed)
         hunks_seen += len(hunks)
         for rule in file_rules:

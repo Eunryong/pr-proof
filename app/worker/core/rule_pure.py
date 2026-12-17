@@ -135,7 +135,8 @@ def looks_at_paths(rule: Rule) -> bool:
 
 
 def checked_file(rule: Rule, path: str) -> bool:
-    """규칙의 검사 대상 파일인지. 경로 규칙은 모든 파일, 그 밖은 Python 파일이다 (7.7)."""
+    """규칙의 검사기가 볼 파일인지. 경로 규칙은 모든 파일, 그 밖은 Python 파일이다 (7.7).
+    모델 판단은 이것을 쓰지 않고 `applies_to`로 모든 파일을 본다."""
     return applies_to(rule, path) and (looks_at_paths(rule) or path.endswith(PYTHON_SUFFIXES))
 
 

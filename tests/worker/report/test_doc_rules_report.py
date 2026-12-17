@@ -139,7 +139,7 @@ def test_unchecked_rules_are_grouped_by_reason() -> None:
         RuleUnchecked(replace(RULE, id="R-5"), "tool_unavailable", "도구를 준비하지 못함: x"),
     )
     text = _text(_found(*outcomes, disabled=2))
-    assert "**규칙:** 확인한 규칙 없음 (읽은 규칙 5개)" in text
+    assert "**규칙:** ⚠️ 확인 실패 5개 (읽은 규칙 5개)" in text
     assert "`rules.disabled`로 끈 규칙 2개" in text.partition(doc_rules_report.DETAILS_SUMMARY)[2]
     assert (
         "읽었지만 아직 검사하지 못하는 규칙 1개 (예시를 통과하는 검사기가 없음):\n- `R-1`" in text
@@ -157,9 +157,46 @@ def test_title_counts_only_rules_it_confirmed() -> None:
         RuleChecked(RULE, REF),
         RuleUnchecked(replace(RULE, id="R-1"), "no_checker", "3회 안에 예시를 통과하지 못함"),
     )
-    assert "**규칙:** ✅ 위반 없음 · 규칙 2개 중 1개를 확인함 (도구·검사기 1개)" in _text(
-        _found(*outcomes)
+    text = _text(_found(*outcomes))
+    assert (
+        "**규칙:** ⚠️ 확인 실패 1개 · 나머지는 위반 없음 · 규칙 2개 중 1개를 확인함 "
+        "(도구·검사기 1개)" in text
     )
+    assert "✅" not in text
+    assert title(_found(outcomes[1])) == "**규칙:** ⚠️ 확인 실패 1개 (읽은 규칙 1개)"
+    with_violation = _found(*outcomes, violations=(_violation(),))
+    assert title(with_violation) == "**규칙:** ⚠️ 위반 1건 (규칙 1개) · 확인 실패 1개"
+
+
+def test_rule_with_no_changed_target_is_neither_confirmed_nor_failed() -> None:
+    """PR이 적용 범위를 바꾸지 않은 규칙은 확인한 것으로도 실패로도 세지 않는다."""
+    idle = RuleJudged(replace(RULE, id="R-2"), "주석의 뜻", "none")
+    text = _text(_found(RuleChecked(RULE, REF), idle))
+    assert (
+        "**규칙:** ✅ 위반 없음 · 규칙 2개 중 1개를 확인함 (도구·검사기 1개) · "
+        "이 PR에 해당하는 변경이 없는 규칙 1개" in text
+    )
+    assert "확인: 이 PR에 해당하는 변경이 없어 보지 않음" in text
+    assert title(_found(idle)) == (
+        "**규칙:** 이 PR에 해당하는 변경이 있는 규칙 없음 (읽은 규칙 1개)"
+    )
+
+
+def test_rule_whose_changed_file_could_not_be_read_is_a_failure() -> None:
+    blind = RuleJudged(RULE, "", "none", pairs=1, left=1, left_kind="unreadable",
+                       left_detail="web/a.ts")  # fmt: skip
+    text = _text(_found(blind))
+    assert "**규칙:** ⚠️ 확인 실패 1개 (읽은 규칙 1개)" in text
+    assert "바뀐 파일을 읽지 못해 확인 실패한 규칙 1개:" in text and "`web/a.ts`" in text
+    assert "확인: 모델 판단, 확인 실패 (" in text and "직접 읽고 판단함" not in text
+
+
+def test_places_the_model_did_not_judge_are_not_counted_as_read() -> None:
+    capped = RuleJudged(RULE, "", "none", pairs=5, left=2, left_kind="cap", left_detail="PR 상한",
+                        undecided=1, undecided_why="x")  # fmt: skip
+    text = _text(_found(capped))
+    assert "모델이 바뀐 곳 2군데를 직접 읽고 판단함" in text
+    assert "이번에 판단하지 못한 바뀐 곳 2군데, 모델이 판단하지 못한 바뀐 곳 1군데" in text
 
 
 def test_old_human_outcome_from_a_checkpoint_is_shown_as_not_confirmed() -> None:
@@ -168,7 +205,7 @@ def test_old_human_outcome_from_a_checkpoint_is_shown_as_not_confirmed() -> None
     old = RuleUnchecked(replace(RULE, id="R-2"), "human", "절차")  # type: ignore[arg-type]
     text = _text(_found(RuleChecked(RULE, REF), old))
     assert "규칙 2개 중 1개를 확인함" in text
-    assert f"확인하지 못한 규칙 1개:\n- `R-2` {inline_code(RULE.text)} · " in text
+    assert f"확인 실패한 규칙 1개:\n- `R-2` {inline_code(RULE.text)} · " in text
     assert doc_rules_report.OLD_KIND_TEXT in text and "검사하지 않음" not in text
 
 
@@ -650,18 +687,20 @@ def test_mechanical_fix_without_a_pull_request_shows_the_patch_unless_it_has_a_s
 def test_judged_rule_shows_why_it_went_to_model_judgment() -> None:
     """모델 판단으로 보낸 까닭마다 다른 글. none·part는 모델이 적은 부분을 붙인다 (4.4)."""
     cases = {
-        "none": "모델 판단 (검사기로 가릴 수 없는 규칙이라고 검사기 작성 모델이 답함: `주석의 뜻`)",
-        "part": "모델 판단 (검사기로는 일부만 가릴 수 있다고 검사기 작성 모델이 답함: `주석의 뜻`)",
-        "examples": "모델 판단 (검사기가 예시 확인을 두 번 통과하지 못함)",
-        "attempts": "모델 판단 (예시를 통과하는 검사기를 만들지 못함)",
+        "none": "코드의 모양으로 가릴 수 없는 규칙: `주석의 뜻`)",
+        "part": "코드의 모양으로는 일부만 가릴 수 있음: `주석의 뜻`)",
+        "examples": "예시 확인을 두 번 통과하지 못함)",
+        "attempts": "예시를 통과하는 검사기를 만들지 못함)",
     }
+    read = "모델이 바뀐 곳 2군데를 직접 읽고 판단함 (자동 검사기를 쓰지 않은 까닭: "
     for route, shown in cases.items():
-        text = _text(_found(RuleJudged(RULE, "주석의 뜻", route)))
-        assert f"  출처: `README.md > 코드 규칙 > 출력` · 범위: `orders/**` · 확인: {shown}" in text
+        text = _text(_found(RuleJudged(RULE, "주석의 뜻", route, pairs=2)))
+        source = "  출처: `README.md > 코드 규칙 > 출력` · 범위: `orders/**`"
+        assert f"{source} · 확인: {read}{shown}" in text
     # 실패 이유(예시 확인의 기대와 실제)는 확인 방법 칸에 넣지 않는다
     assert "예시 2개" not in _text(_found(RuleJudged(RULE, "예시 2개를 틀리게 가림", "examples")))
-    bare = _text(_found(RuleJudged(RULE, "", "none")))
-    assert "모델 판단 (검사기로 가릴 수 없는 규칙이라고 검사기 작성 모델이 답함)" in bare
+    bare = _text(_found(RuleJudged(RULE, "", "none", pairs=2)))
+    assert f"{read}코드의 모양으로 가릴 수 없는 규칙)" in bare
 
 
 def test_rule_checked_by_a_tool_names_the_tool_and_codes() -> None:
@@ -715,10 +754,11 @@ def test_rule_the_model_could_not_judge_is_listed_with_its_reason() -> None:
     done = RuleJudged(replace(RULE, id="R-4"), "", "none", pairs=2)
     text = _text(_found(RuleChecked(RULE, REF), judged, partly, done))
     assert (
-        "**규칙:** ✅ 위반 없음 · 규칙 4개 중 2개를 확인함 (도구·검사기 1개, 모델 판단 1개)" in text
+        "**규칙:** ⚠️ 확인 실패 2개 · 나머지는 위반 없음 · 규칙 4개 중 2개를 확인함 "
+        "(도구·검사기 1개, 모델 판단 1개)" in text
     )
     shown = text.partition("<details>")[0]
-    assert "확인하지 못한 규칙 2개:" in shown
+    assert "확인 실패한 규칙 2개:" in shown
     assert (
         "- `R-2` " in shown
         and "모델이 코드를 보고 판단하지 못함: `hunk 밖의 데이터를 봐야 함`" in shown
@@ -741,7 +781,7 @@ def test_run_rule_shows_the_models_answer_and_the_results_it_saw() -> None:
     assert f"  근거: {facts}" in text
     kept = replace(broken, runs=(RunJudged("R-run", "kept", "실행함", facts),))
     assert "규칙 2개를 확인함 (도구·검사기 1개, 테스트·정적 검사 결과 1개)" in _text(kept)
-    assert "확인하지 못한 규칙" not in _text(kept)
+    assert "확인 실패" not in _text(kept)
     before_tests = _text(_found(RuleChecked(RULE, REF), outcome))
     assert "규칙 2개 중 1개를 확인함" in before_tests
     assert "· 확인하지 못함: `테스트를 돌리기 전에 끝남`" in before_tests
@@ -761,7 +801,7 @@ def test_run_rule_the_model_was_not_asked_shows_the_programs_reason() -> None:
     assert "규칙 2개 중 1개를 확인함" in text
     assert f"· 확인하지 못함: `{NO_PROFILE_WHY}`" in text
     assert f"확인: 테스트·정적 검사 결과로 확인하지 못함: `{NO_PROFILE_WHY}`" in text
-    assert "모델이" not in text.partition("확인하지 못한 규칙")[2].partition("<details>")[0]
+    assert "모델이" not in text.partition("확인 실패한 규칙")[2].partition("<details>")[0]
 
 
 def test_reasked_pairs_with_a_prior_answer_get_one_folded_line() -> None:

@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.worker.core.cache_key_pure import model_cache_key, prompt_version, text_hash
 from app.worker.core.prompt_text_pure import load
-from app.worker.core.rule_pure import CheckMethod, Rule, RuleSource
+from app.worker.core.rule_pure import PYTHON_SUFFIXES, CheckMethod, Rule, RuleSource
 from app.worker.core.violation_pure import Violation
 from app.worker.store.rag_pure import Retrieval, cited
 from app.worker.testing.test_run_pure import RunStatus, TestRun
@@ -39,6 +39,7 @@ _TESTS_BROKEN: Final[Mapping[str, str]] = {
 }
 NO_TESTS_GAP: Final = "테스트로 확인할 수 없음 (테스트가 없음)"
 FLAKY_GAP: Final = "테스트로 확인할 수 없음 (불안정한 테스트가 있음)"
+OTHER_LANGUAGE_GAP: Final = "고친 것을 확인할 수 없음 (Python 테스트가 실행하지 않는 파일)"
 # 환경 처방으로 돌린 저장소. 수정 작성의 테스트 도구와 만든 테스트는 아직 Python 프로필만 돌린다
 PLANNED_GAP: Final = "고친 것을 확인할 수 없음 (환경 처방으로 돌린 저장소의 수정은 아직 하지 않음)"
 
@@ -101,6 +102,8 @@ def decide_by_table(
         return FixDecision(v.id, "fix", "pipeline", method="mechanical")
     if tests.status == "no_tests" or tests.flaky:
         return _skip(v, "no_safety_net", NO_TESTS_GAP if tests.status == "no_tests" else FLAKY_GAP)
+    if not v.file.endswith(PYTHON_SUFFIXES):  # 통과한 pytest가 이 파일의 수정을 확인하지 못한다
+        return _skip(v, "no_safety_net", OTHER_LANGUAGE_GAP)
     return None
 
 
