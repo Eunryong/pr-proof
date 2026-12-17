@@ -106,7 +106,7 @@ def test_rules_section_replaces_the_unchecked_list_when_pr_checks_ran() -> None:
     found = Found((RuleUnchecked(COMMITS, "pr", "PR 규칙"),), (), 0, CallUsage(0, 10, 0, (), 0, 0))
     before = "\n".join(doc_rules_report.section(found, {}))
     assert "PR 단위 확인을 마치지 못한 규칙 1개" in before
-    assert doc_rules_report.title(found) == "**규칙:** 확인한 규칙 없음 (읽은 규칙 1개)"
+    assert doc_rules_report.title(found) == "**규칙:** ⚠️ 확인 실패 1개 (읽은 규칙 1개)"
     checks = _checks(PrRuleResult(COMMITS, "checked", "pattern", PATTERN))
     after = "\n".join(doc_rules_report.section(found, {}, pr=checks))
     assert "PR 단위 확인을 마치지 못한" not in after

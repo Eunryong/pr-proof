@@ -46,17 +46,19 @@ class RuleUnchecked:
     detail: str
 
 
-# 모델 판단을 다 하지 못한 이유: 호출 상한, 모델 호출 실패 (4.5 "실패 시")
-JudgeGap = Literal["cap", "model_failed"]
+# 모델 판단을 다 하지 못한 이유: 호출 상한, 모델 호출 실패, 바뀐 파일을 읽지 못함 (4.5 "실패 시")
+JudgeGap = Literal["cap", "model_failed", "unreadable"]
 
 
 @dataclass(frozen=True)
 class RuleJudged:
     """검사기를 채택하지 않아 모델이 바뀐 hunk를 직접 보는 규칙 (4.4의 3번, 4.5 모델의 직접 판단).
 
-    route는 모델 판단으로 보낸 까닭이다(`JudgeRoute`). left는 이번 검사에서 판단하지 못한 (이
-    규칙, hunk) 쌍의 수다(호출 상한, 모델 호출 실패). 0이면 다 물었다. pairs는 본 쌍의 수,
-    undecided는 그중 모델이 이 자료로는 판단할 수 없다고 답한 쌍의 수와 그 까닭이다.
+    route는 모델 판단으로 보낸 까닭이다(`JudgeRoute`). pairs는 봐야 할 (이 규칙, hunk) 쌍의 수이고
+    읽지 못한 파일은 하나로 센다. left는 그중 이번에 판단하지 못한 쌍의 수(호출 상한, 모델 호출
+    실패, 읽지 못한 파일), undecided는 모델이 이 자료로는 판단할 수 없다고 답한 쌍의 수와 그
+    까닭이다. pairs와 left가 모두 0이면 PR이 이 규칙의 적용 범위를 바꾸지 않은 것이다
+    (`no_target`).
     """
 
     rule: Rule
@@ -72,6 +74,10 @@ class RuleJudged:
     pairs: int = 0
     undecided: int = 0
     undecided_why: str = ""
+
+    @property
+    def no_target(self) -> bool:
+        return not self.pairs and not self.left
 
 
 RuleOutcome = RuleChecked | RuleUnchecked | RuleJudged
