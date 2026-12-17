@@ -97,9 +97,12 @@ def folded(view: EnvView | None) -> list[str]:
             f"- {inline_code(o.path, MAX_ITEM_CHARS)}: {inline_code(o.why, MAX_ITEM_CHARS)}"
             for o in recipe.overlays
         ]
-    steps = [f"{s.name}: {s.command}" for s in recipe.build]
-    if recipe.test is not None:
-        steps.append(f"{recipe.test.name} (테스트): {recipe.test.command}")
+    steps = []
+    for unit in recipe.units:
+        prefix = f"{unit.name} / " if len(recipe.units) > 1 else ""
+        steps += [f"{prefix}{s.name}: {s.command}" for s in unit.build]
+        if unit.test is not None:
+            steps.append(f"{prefix}{unit.test.name} (테스트): {unit.test.command}")
     lines += _fenced("빌드·테스트 단계 (네트워크 없음):", steps)
     if use.layers:
         layers = " · ".join(

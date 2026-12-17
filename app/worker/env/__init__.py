@@ -8,8 +8,8 @@ from app.worker.env.install import (
     default_limits,
     ensure_layers,
 )
-from app.worker.env.recipe_pure import EnvRecipe, validate
-from app.worker.env.run import Environment, open_environment
+from app.worker.env.recipe_pure import EnvRecipe, validate, validate_recipe
+from app.worker.env.run import Environment, open_environment, run_recipe
 
 __all__ = [
     "BakeFailed",
@@ -21,5 +21,7 @@ __all__ = [
     "default_limits",
     "ensure_layers",
     "open_environment",
+    "run_recipe",
     "validate",
+    "validate_recipe",
 ]

@@ -6,11 +6,12 @@
 
 import os
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from app.worker.env import BakeFailed, EnvRecipe, Layers, Limits, ensure_layers, open_environment
+from app.worker.env import BakeFailed, EnvRecipe, Layers, Limits, ensure_layers, run_recipe
 from app.worker.env import validate as validate_recipe
 from tests.sandbox_names import TEST_NAMES
 
@@ -68,8 +69,7 @@ def _layers(recipe: EnvRecipe, repo: Path) -> Layers:
 
 
 def _run(recipe: EnvRecipe, repo: Path):  # noqa: ANN202
-    with open_environment(_layers(recipe, repo), recipe, repo, LIMITS, names=TEST_NAMES) as env:
-        return env.run()
+    return run_recipe(_layers(recipe, repo), recipe, repo, LIMITS, names=TEST_NAMES)
 
 
 def test_passing_tests_build_in_the_repository_with_layers_and_overlays(repo: Path) -> None:
@@ -80,6 +80,24 @@ def test_passing_tests_build_in_the_repository_with_layers_and_overlays(repo: Pa
     assert run.report_path == repo / JUNIT
     assert [s.name for s in run.build] == ["build"] and run.build[0].seconds > 0
     assert (repo / "built.txt").read_text() == f"from-repo\nfrom-overlay\nhi\n{os.getuid()}\n"
+
+
+def test_a_unit_that_times_out_does_not_stop_the_next_one(repo: Path) -> None:
+    """시간을 넘기면 컨테이너가 지워진다. 다음 묶음은 새 컨테이너에서 돈다."""
+    recipe = validate_recipe({
+        "system": {"image": "debian:bookworm-slim", "commands": []},
+        "units": [
+            {"name": "slow", "build": [{"name": "wait", "command": "sleep 60"}], "test": None},
+            {"name": "good", "build": [], "test": {
+                "name": "test", "command": _write_junit(PASSING), "report": "junit",
+                "report_path": JUNIT}},
+        ],
+    })  # fmt: skip
+    assert isinstance(recipe, EnvRecipe), recipe
+    short = replace(LIMITS, step_timeout_s=3)
+    run = run_recipe(_layers(recipe, repo), recipe, repo, short, names=TEST_NAMES)
+    assert run.status == "timeout"
+    assert [(u.unit, u.status) for u in run.units] == [("slow", "timeout"), ("good", "passed")]
 
 
 def test_failing_test_is_reported_with_its_name(repo: Path) -> None:
@@ -162,8 +180,7 @@ def test_cache_folder_outlives_a_rebaked_deps_layer_and_stays_out_of_it(
         f"first {os.getpid()} {repo.name}",
         f"second {os.getpid()} {repo.name}",
     ]
-    with open_environment(second, recipe, repo, LIMITS, names=TEST_NAMES) as env:
-        run = env.run()
+    run = run_recipe(second, recipe, repo, LIMITS, names=TEST_NAMES)
     assert run.status == "passed", run.output
 
 

@@ -10,7 +10,13 @@ from app.worker.report import report
 from app.worker.report.report import render_result
 from app.worker.rules.doc_rules_pure import CallUsage, CheckerRef, Found, RuleChecked
 from app.worker.testing.test_lines import format_test_line
-from app.worker.testing.test_run_pure import NO_PROFILE_WHY, StepRun, TestReport, TestRun
+from app.worker.testing.test_run_pure import (
+    NO_PROFILE_WHY,
+    StepRun,
+    TestReport,
+    TestRun,
+    combine_units,
+)
 
 from ..helpers import pytest_run
 
@@ -101,8 +107,19 @@ def test_failed_lists_tests() -> None:
 def test_collection_error_lists_module() -> None:
     summary = TestReport(errors=1, failed_tests=("tests/test_broken.py",))
     text = _render(pytest_run(2, summary))
-    assert "**테스트:** 실패 (0개 중 1개)" in text
+    assert "**테스트:** 실행 불가 (실행된 테스트 없음, 테스트를 읽거나 준비하다" in text
     assert "- `tests/test_broken.py`" in text
+
+
+def test_units_are_listed_one_by_one_under_the_worst_status() -> None:
+    good = TestRun(test=StepRun("t", 0), verdict="passed", unit="lib",
+                   report=TestReport(passed=3, total=3))  # fmt: skip
+    broken = TestRun(build=(StepRun("compile", 2, output="error: x"),), unit="app")
+    text = _render(combine_units((good, broken)))
+    assert "**테스트:** 빌드 실패로 테스트를 돌리지 못함 (`app: compile` 단계, 종료 코드 2)" in text
+    assert "- `lib`: 통과 (3개)\n- `app`: 빌드 실패로 테스트를 돌리지 못함" in text
+    assert "error: x" in text
+    assert "- `lib`" not in _render(combine_units((good,)))
 
 
 def test_long_failure_list_is_truncated() -> None:

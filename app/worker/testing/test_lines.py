@@ -39,7 +39,7 @@ def format_test_line(run: TestRun, memory_gb: float = MEMORY_LIMIT_GB) -> str:
                 return f"통과, 불안정한 테스트 {len(run.flaky)}개"
             return f"통과 ({s.total}개)" if s else "통과"
         case "failed":
-            if s is None:
+            if s is None or not s.failed + s.errors:  # 종료 코드로만 아는 실패
                 return "실패"
             return f"실패 ({s.total}개 중 {s.failed + s.errors}개)"
         case "build_failed":
@@ -60,6 +60,14 @@ def format_test_line(run: TestRun, memory_gb: float = MEMORY_LIMIT_GB) -> str:
             return f"실행 불가 ({run.unrunnable_reason})"
         case "no_env":
             return f"돌리지 않음 ({run.unplanned})"
+
+
+def unit_lines(run: TestRun, memory_gb: float = MEMORY_LIMIT_GB) -> list[str]:
+    """묶음마다 한 줄. 묶음이 여럿일 때만 있다."""
+    if not run.units:
+        return []
+    return ["", *(f"- {inline_code(u.unit, 100)}: {format_test_line(u, memory_gb)}"
+                  for u in run.units)]  # fmt: skip
 
 
 def _numbers(lines: Sequence[int]) -> str:

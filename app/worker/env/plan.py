@@ -9,7 +9,7 @@ claude 구현은 Read·Grep·Glob, 8.4). 그리고 같은 커밋의 복사본이
 PR의 diff, 설명, 코멘트는 이 단계에 주지 않는다.
 
 회차는 공용 틀(`model/loop.py`)의 write → verify다. write는 모델 호출 하나, verify는 처방 검사, 층
-굽기(`install.ensure_layers`), base에서 빌드·테스트(`run.open_environment`)다. 확인한 처방은
+굽기(`install.ensure_layers`), base에서 빌드·테스트(`run.run_recipe`)다. 확인한 처방은
 `env_plans`에 기댄 경로의 git 객체 해시와 함께 저장하고, 그 경로가 모두 그대로인 base에서는 모델을
 부르지 않고 다시 쓴다. 경로가 바뀌었으면 가장 최근 처방을 새 base에서 먼저 굽고 돌린다. 층의
 키는 처방의 글과 의존성 입력이라 입력이 그대로면 구워 둔 층을 다시 쓰고 빌드·테스트만 돈다.
@@ -51,7 +51,7 @@ from app.worker.env.plan_pure import (
     build_prompt,
     failing_step,
     is_fresh,
-    judge_base_run,
+    judge_run,
     plan_reads,
     problems_feedback,
     read_answer,
@@ -59,8 +59,8 @@ from app.worker.env.plan_pure import (
     run_feedback,
     stored_plan,
 )
-from app.worker.env.recipe_pure import EnvRecipe, recipe_json, validate
-from app.worker.env.run import open_environment
+from app.worker.env.recipe_pure import BUILTIN_JSON, Builtin, Recipe, recipe_json, validate
+from app.worker.env.run import run_recipe as run_layers
 from app.worker.env.workbench import opened as open_workbench
 from app.worker.git import repo
 from app.worker.git.git_pure import TreeEntry
@@ -99,7 +99,7 @@ class EnvReady:
     """base에서 확인한 처방. base_run.base_is_red가 있으면 처방은 맞고 base 자체가 빨갛다."""
 
     plan_id: int
-    recipe: EnvRecipe
+    recipe: Recipe
     base_run: BaseRun
     reads: Mapping[str, str]  # 기댄 경로 → base의 git 객체 해시
     cached: bool
@@ -127,13 +127,15 @@ def plan_environment(
     model: str,
     read_code: ReadCode,
     limits: Limits,
+    builtin: "Callable[[Path], TestRun]",
     names: docker_cli.Names = docker_cli.DEFAULT_NAMES,
     bake_and_run: "BakeAndRun | None" = None,
     cache: Path | None = None,
 ) -> EnvPlan:
     """base_sha의 처방을 돌려준다. worktree는 그 저장소의 worktree(base의 side worktree를 여기서
     만든다), model은 `model.env`다. 저장한 처방이 그대로 쓸 만하면 모델을 부르지 않는다. 기댄 경로가
-    바뀌었으면 가장 최근 처방을 새 base에서 먼저 돌려 본다. bake_and_run은 처방을 굽고 돌리는
+    바뀌었으면 가장 최근 처방을 새 base에서 먼저 돌려 본다. builtin은 그 폴더를 파이프라인의 Python
+    실행 방법으로 돌리는 함수다(모델이 처방 대신 고를 수 있다). bake_and_run은 처방을 굽고 돌리는
     함수다(기본은 docker로). cache는 의존성 층을 굽는 동안 붙일 저장소의 캐시 폴더다.
 
     docker나 네트워크가 실패하면 SandboxError, git이 실패하면 GitError를 올린다.
@@ -143,7 +145,7 @@ def plan_environment(
     if saved is not None:
         budget.record_hit(scope, stage="env", tier="light", model=model)
         return saved
-    run_recipe = bake_and_run or _docker_bake_and_run(limits, names, cache)
+    run_recipe = bake_and_run or _docker_bake_and_run(limits, names, cache, builtin)
     latest = _latest(store, budget.repo)
     if latest is None:
         denied = budget.decide(scope, "light")
@@ -183,20 +185,23 @@ def plan_environment(
 
 
 # 처방과 그 처방을 돌릴 폴더 → 굽지 못한 층 또는 base에서 돌린 결과
-BakeAndRun = Callable[[EnvRecipe, Path], BakeFailed | TestRun]
+BakeAndRun = Callable[[Recipe, Path], BakeFailed | TestRun]
 
 
-def _docker_bake_and_run(limits: Limits, names: docker_cli.Names, cache: Path | None) -> BakeAndRun:
-    def bake_and_run(recipe: EnvRecipe, side: Path) -> BakeFailed | TestRun:
+def _docker_bake_and_run(
+    limits: Limits, names: docker_cli.Names, cache: Path | None, builtin: Callable[[Path], TestRun]
+) -> BakeAndRun:
+    def bake_and_run(recipe: Recipe, side: Path) -> BakeFailed | TestRun:
         repo.reset_worktree(side)
+        if isinstance(recipe, Builtin):
+            return builtin(side)
         layers = ensure_layers(recipe, side, limits, names=names, cache=cache)
         if isinstance(layers, BakeFailed):
             return layers
         built = ", ".join(f"{layer.name} {'다시 씀' if layer.reused else '구움'}"
                           for layer in layers.layers)  # fmt: skip
         log.info("환경 처방의 층: %s", built)
-        with open_environment(layers, recipe, side, limits, names=names) as box:
-            return box.run()
+        return run_layers(layers, recipe, side, limits, names=names)
 
     return bake_and_run
 
@@ -206,7 +211,7 @@ class _Latest:
     """가장 최근에 저장한 처방 (기댄 경로가 바뀌어 그대로는 쓰지 못한 것)."""
 
     plan_id: int
-    recipe: EnvRecipe
+    recipe: Recipe
     raw: Mapping[str, object]  # 첫 회차에 직전 답으로 보이는 모양
     reads: tuple[str, ...]
 
@@ -232,7 +237,10 @@ def _latest(store: Store, repo_name: str) -> _Latest | None:
         recipe = validate(plan.recipe)
         if isinstance(recipe, list):
             continue
-        raw = {"kind": "recipe", "recipe": dict(plan.recipe), "reads": list(plan.reads)}
+        raw = (
+            {"kind": "python_builtin", "recipe": None} if plan.recipe == BUILTIN_JSON
+            else {"kind": "recipe", "recipe": recipe_json(recipe)}
+        ) | {"reads": list(plan.reads)}  # fmt: skip
         return _Latest(entry.id, recipe, raw, tuple(plan.reads))
     return None
 
@@ -251,7 +259,7 @@ def _retry_latest(
         feedback, choosable = bake_feedback(result), None
     else:
         found = _blobs(side, base_sha, latest.reads)
-        verdict = judge_base_run(result, has_test_step=latest.recipe.test is not None)
+        verdict = judge_run(result, latest.recipe)
         failing = failing_step(result) if not result.ok else None
         where = f" ({failing.name})" if failing is not None else ""
         summary = f"{head}: base 실행 {result.status}{where}"
@@ -310,7 +318,7 @@ def _root_listing(entries: Mapping[str, TreeEntry]) -> tuple[str, ...]:
 class _Verified:
     """base에서 굽고 돌린 처방."""
 
-    recipe: EnvRecipe
+    recipe: Recipe
     run: TestRun
     reads: Mapping[str, str]
 
@@ -442,7 +450,7 @@ class _Planner:
         failing = failing_step(run) if not run.ok else None
         where = f" ({failing.name})" if failing is not None else ""
         summary = f"base 실행 {run.status}{where}"
-        match judge_base_run(run, has_test_step=recipe.test is not None):
+        match judge_run(run, recipe):
             case "proven":
                 self.ready = (verified, "")
                 self.rounds.append(Round(number, summary))

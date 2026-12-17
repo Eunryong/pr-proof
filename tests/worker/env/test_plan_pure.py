@@ -9,9 +9,20 @@ import pytest
 
 from app.worker.env import plan_pure as p
 from app.worker.env.install_pure import BakeFailed
-from app.worker.env.recipe_pure import ENV_ROOT, OUT_DIR, OVERLAY_DIR, SRC_DIR, EnvRecipe, validate
+from app.worker.env.recipe_pure import (
+    ENV_ROOT,
+    OUT_DIR,
+    OVERLAY_DIR,
+    SRC_DIR,
+    Builtin,
+    EnvRecipe,
+    SystemLayer,
+    TestStep,
+    Unit,
+    validate,
+)
 from app.worker.sandbox.container import WORKDIR
-from app.worker.testing.test_run_pure import StepRun, TestReport, TestRun
+from app.worker.testing.test_run_pure import StepRun, TestReport, TestRun, combine_units
 
 REV = "ba33ef1a2fb3c6519e819cd767bb8fd1677f1323"
 RECIPE = {
@@ -253,3 +264,46 @@ def test_root_listing_is_capped() -> None:
 def test_system_prompt_names_the_places_the_program_uses() -> None:
     for place in (ENV_ROOT, SRC_DIR, OVERLAY_DIR, OUT_DIR, WORKDIR):
         assert place in p.SYSTEM_PROMPT
+
+
+def _recipe_of(*tested: bool) -> EnvRecipe:
+    step = TestStep("test", "x", "exit", "")
+    units = tuple(Unit(f"u{n}", (), step if on else None) for n, on in enumerate(tested))
+    return EnvRecipe(SystemLayer("debian", (), ()), None, (), (), units, ())
+
+
+def _unit_run(name: str, verdict: str, exit_code: int = 0, output: str = "") -> TestRun:
+    return TestRun(test=_step("test", exit_code, output=output), verdict=verdict, unit=name)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("second", "verdict"),
+    [
+        (_unit_run("u1", "passed"), "proven"),
+        (_unit_run("u1", "failed", 1), "choose"),
+        (_unit_run("u1", "failed", 127), "repair"),
+        (_unit_run("u1", "no_tests"), "repair"),
+    ],
+)
+def test_a_recipe_is_as_good_as_its_worst_unit(second: TestRun, verdict: str) -> None:
+    run = combine_units((_unit_run("u0", "passed"), second))
+    assert p.judge_run(run, _recipe_of(True, True)) == verdict
+
+
+def test_feedback_shows_every_unit_with_its_own_output() -> None:
+    run = combine_units((_unit_run("lib", "failed", 1, "lib broke"),
+                         _unit_run("app", "failed", 1, "app broke")))  # fmt: skip
+    text = p.run_feedback(run)
+    assert "묶음 lib" in text and "lib broke" in text
+    assert "묶음 app" in text and "app broke" in text
+    assert [s.name for s in p.base_run_of(run).steps] == ["lib: test", "app: test"]
+
+
+def test_builtin_answer_needs_reads_and_accepts_a_repo_without_tests() -> None:
+    answer = p.read_answer({"kind": "python_builtin", "reason": "r", "recipe": None,
+                            "reads": ["requirements.txt"]})  # fmt: skip
+    assert isinstance(answer, p.RecipeAnswer) and validate(answer.recipe) == Builtin()
+    assert p.plan_reads(answer, Builtin()) == ("requirements.txt",)
+    assert p.judge_run(TestRun(verdict="no_tests"), Builtin()) == "proven"
+    broken = TestRun(test=_step("pytest", 2), verdict="unrunnable", unrunnable_why="x")
+    assert p.judge_run(broken, Builtin()) == "repair"

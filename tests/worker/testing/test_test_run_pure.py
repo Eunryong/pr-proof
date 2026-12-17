@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
 
@@ -6,7 +6,14 @@ import pytest
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from app.worker import flow_state
-from app.worker.testing.test_run_pure import NO_PROFILE_WHY, StepRun, TestReport, TestRun
+from app.worker.testing.test_run_pure import (
+    NO_PROFILE_WHY,
+    StepRun,
+    TestReport,
+    TestRun,
+    combine_units,
+    nothing_ran,
+)
 
 SUMMARY: Final = TestReport(passed=1, total=1)
 FLAKY_SUMMARY: Final = TestReport(passed=8, failed=1, total=9, failed_tests=("t::a",))
@@ -219,3 +226,23 @@ def test_a_new_run_survives_the_checkpoint() -> None:
     restored = _restore(run)
     assert isinstance(restored, TestRun)
     assert (restored.status, restored.output, restored.passed_count) == ("failed", "1 failed", 16)
+
+
+def test_units_take_the_worst_status_and_sum_their_tests() -> None:
+    good = TestRun(test=StepRun("t", 0), verdict="passed", unit="a",
+                   report=TestReport(passed=2, total=2))  # fmt: skip
+    bad = TestRun(test=StepRun("t", 1, output="boom"), verdict="failed", unit="b",
+                  report=TestReport(failed=1, total=1, failed_tests=("x",)))  # fmt: skip
+    none = TestRun(verdict="no_tests", unit="c")
+    run = combine_units((good, bad, none))
+    assert (run.status, run.output) == ("failed", "boom")
+    assert run.report == TestReport(passed=2, failed=1, total=3, failed_tests=("b: x",))
+    assert [s.name for s in run.steps] == ["a: t", "b: t"]
+    assert combine_units((good, none)).status == "passed"
+    assert combine_units((good,)) == replace(good, unit="")
+
+
+def test_errors_without_any_executed_test_mean_nothing_ran() -> None:
+    assert nothing_ran(TestReport(errors=28, total=28)).endswith("오류 28개")
+    assert nothing_ran(TestReport(errors=1, passed=1, total=2)) == ""
+    assert nothing_ran(TestReport()) == ""

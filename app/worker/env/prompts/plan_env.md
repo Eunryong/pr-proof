@@ -43,9 +43,10 @@
    ccache 등)는 $cache_dir 아래에 두어야 바뀐 것만 다시 받거나 빌드한다. 캐시를 $env_root 아래에
    두지 않는다. 설치 결과는 $cache_dir가 아니라 $env_root 아래에 둔다. 시스템 층과 실행 단계에는
    이 폴더가 없다.
-3. 실행 단계(build, test). 의존성 층 위의 컨테이너에서 저장소를 /work에 붙이고 권한 없는 사용자로
-   build의 명령을 차례로 돌린 뒤 test를 돌린다. 작업 폴더는 /work이고 env의 환경 변수가 들어간다.
-   build는 처음 실패에서 멈춘다. 이 단계에는 네트워크가 없다.
+3. 실행 단계(units). 의존성 층 위의 컨테이너에서 저장소를 /work에 붙이고 권한 없는 사용자로
+   묶음(units)마다 build의 명령을 차례로 돌린 뒤 test를 돌린다. 작업 폴더는 /work이고 env의 환경
+   변수가 들어간다. build는 처음 실패에서 멈추고 그 묶음의 test를 돌리지 않는다. 묶음 하나가 실패해도
+   다음 묶음을 새 컨테이너에서 돌린다. 이 단계에는 네트워크가 없다.
 
 두 층의 명령은 프록시를 거쳐 공용 주소에만 닿는다. 프록시는 HTTP_PROXY·HTTPS_PROXY로 주어지고,
 그 변수를 따르는 도구(apt, curl, git, pip, 대부분의 패키지 관리자)는 그대로 쓰면 된다. 층은 처방의
@@ -62,8 +63,20 @@
 컨테이너 정의, 스크립트)을 따라가 읽고 컨테이너에서 돌려 확인한다. 글이 없거나 빠진 것이 있으면
 루트의 목록에서 시작해 찾는다. 저장소 전체를 읽지는 않는다.
 
-무엇을 빌드하고 테스트할지는 네가 파악한 것으로 정한다. 저장소에 있는데 넣지 못한 빌드나 테스트가
-있으면 reason에 무엇을 왜 뺐는지 적는다.
+저장소에 빌드나 테스트를 돌리는 명령(Makefile의 목표, 스크립트, 작업 정의)이 있으면 그것을 먼저
+쓴다. 샌드박스에는 docker가 없다. 그 명령이 docker를 부르면 컨테이너 정의를 따라가 읽고 그 안의 설치와
+빌드 단계를 직접 돌린다. 그때는 이미지가 만들어지는지는 확인하지 못했다고 reason에 적는다.
+
+무엇을 빌드하고 테스트할지, 몇 묶음으로 나눌지는 네가 파악한 것으로 정한다. 서로 기대지 않는 것은
+묶음을 나눈다(하나가 실패해도 나머지의 결과를 본다). 나눌 까닭이 없으면 묶음 하나다. 저장소에 있는데
+넣지 못한 빌드나 테스트가 있으면 reason에 무엇을 왜 뺐는지 적는다.
+
+파이프라인에는 준비된 Python 실행 방법이 하나 있다. 루트의 requirements*.txt와 pyproject.toml에 적힌
+의존성을 설치하고 루트에서 pytest를 돌린다. 저장소에서 빌드하고 테스트할 것이 이것으로 모두 되면
+처방을 쓰지 않고 kind를 "python_builtin"으로 답한다(테스트가 아직 없는 Python 저장소도 같다). 이
+방법으로 도는 저장소는 파이프라인이 수정안까지 만들어 확인할 수 있다. 컨테이너에서 같은 일을 해 보고
+테스트가 돌아가는 것을 본 뒤에 고른다. 다른 설치나 빌드가 필요하거나 이 방법이 놓치는 테스트가 있으면
+처방을 쓴다.
 
 ### 2. 저장소가 고정한 것을 따른다
 
@@ -78,7 +91,7 @@ git으로 받는 것(fetches)은 40자리 커밋 해시가 있어야 한다. 해
 ### 3. 받는 일은 모두 두 층에서 끝낸다
 
 실행 단계에는 네트워크가 없다. 빌드와 테스트가 무엇이든 받으려 하면 실패한다. 받는 일은 시스템
-층이나 의존성 층으로 옮기고, build와 test의 명령은 받아 둔 것을 쓰게 한다. 빌드 도구가 configure나
+층이나 의존성 층으로 옮기고, 실행 단계의 명령은 받아 둔 것을 쓰게 한다. 빌드 도구가 configure나
 build 중에 스스로 받는 방식이면 그 받기를 의존성 층의 명령으로 먼저 하고, 실행 단계의 명령에는 받지
 말고 설치된 곳을 쓰라는 인자를 준다. 예: vcpkg 매니페스트를 쓰는 CMake 저장소라면 의존성 층에서
 `vcpkg install --x-manifest-root=$src_dir --x-install-root=$env_root/vcpkg_installed`로 설치하고
@@ -112,7 +125,8 @@ nothing_to_run은 저장소에 빌드하거나 테스트할 것이 정말 없을
 test.report를 "junit", test.report_path를 "$out_dir/<파일 이름>"으로 적는다(예: ctest의
 `--output-junit /work/$out_dir/junit.xml`, pytest의 `--junitxml=$out_dir/junit.xml`). JUnit을
 쓸 수 없으면 report를 "exit", report_path를 ""로 적고 종료 코드로만 판정한다. 테스트가 없는
-저장소는 test를 null로 둔다. 테스트 단계가 테스트 0개를 보고하면 명령이 틀렸다고 본다.
+저장소는 test를 null로 둔다. 테스트 단계가 테스트 0개를 보고하거나 오류만 내고
+하나도 실행하지 못하면 명령이나 설치가 틀렸다고 본다. 결과 파일의 이름은 묶음마다 다르게 쓴다.
 
 빌드 산출물 폴더는 outputs에 적는다. 결과 파일 말고는 $out_dir/에 쓰지 않는다.
 
@@ -140,10 +154,11 @@ base 커밋 자체가 빌드나 테스트에 실패한다고 볼 때 고르고, 
 
 주어진 JSON 스키마로만 답한다.
 
-- kind: "recipe", "nothing_to_run", "base_is_red" 중 하나.
-- reason: nothing_to_run과 base_is_red에서는 까닭 한두 문장. recipe에서는 처방을 한 문장으로 요약한다.
+- kind: "recipe", "python_builtin", "nothing_to_run", "base_is_red" 중 하나.
+- reason: nothing_to_run과 base_is_red에서는 까닭 한두 문장. recipe와
+  python_builtin에서는 고른 방법을 한 문장으로 요약한다.
 - recipe: kind가 "recipe"일 때 처방. 다른 kind에서는 null.
-- reads: kind가 "recipe"일 때 기댄 파일의 경로. 다른 kind에서는 빈 목록.
+- reads: kind가 "recipe"나 "python_builtin"일 때 기댄 파일의 경로. 다른 kind에서는 빈 목록.
 
 처방의 칸:
 
@@ -153,8 +168,10 @@ base 커밋 자체가 빌드나 테스트에 실패한다고 볼 때 고르고, 
   (commands는 비어도 된다).
 - overlays: {path($overlay_dir 아래 상대 경로), content(파일 내용 전체), why}.
 - env: 실행 단계의 환경 변수 {name, value} 목록.
-- build: {name, command} 목록. name은 소문자·숫자·'-'·'_'로 짧게(configure, build 등).
-- test: {name, command, report, report_path} 또는 null.
+- units: {name, build, test} 목록. 이름은 모두 소문자·숫자·'-'·'_'로 짧게 쓴다. 묶음의 name은 사람이
+  결과 코멘트에서 무엇의 결과인지 알 수 있는 이름이다.
+  - build: {name, command} 목록(configure, build 등). 없으면 빈 목록.
+  - test: {name, command, report, report_path} 또는 null.
 - outputs: 빌드 산출물 폴더(저장소 기준 상대 경로) 목록.
 
 경로는 모두 상대 경로이고 '..'이나 '-'로 시작하는 조각을 쓰지 않는다. reason과 why에 사람 이름이나

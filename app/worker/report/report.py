@@ -33,7 +33,7 @@ from app.worker.rules.pr_description_pure import PrDescription
 from app.worker.sandbox.docker_cli import MEMORY_LIMIT_GB
 from app.worker.store.rag_switch_pure import RagSwitch
 from app.worker.testing.coverage import DiffCoverage
-from app.worker.testing.test_lines import _gb, format_test_line
+from app.worker.testing.test_lines import _gb, format_test_line, unit_lines
 from app.worker.testing.test_run_pure import TestRun
 
 MAX_LISTED_FAILURES: Final = 10
@@ -264,6 +264,7 @@ def render_result(
     return _compose(
         format_test_line(run, memory_gb),
         carried_lines(carried)
+        + unit_lines(run, memory_gb)
         + note
         + format_test_details(run, memory_gb, max_memory_gb)
         + env_report_pure.expanded(env),

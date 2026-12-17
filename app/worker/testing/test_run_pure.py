@@ -4,8 +4,8 @@
 다른 종료 코드의 뜻은 여기에 두지 않는다.
 """
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final, Literal
 
@@ -65,6 +65,14 @@ class TestReport:
     failed_tests: tuple[str, ...] = ()
 
 
+def nothing_ran(report: TestReport) -> str:
+    """테스트가 하나도 실행되지 않고 오류만 났으면 그 까닭(실행 불가), 아니면 빈 글. 테스트를 읽다가
+    난 오류(없는 패키지 등)는 코드가 틀렸다는 결과가 아니다."""
+    if not report.errors or report.passed or report.failed:
+        return ""
+    return f"실행된 테스트 없음, 테스트를 읽거나 준비하다 난 오류 {report.errors}개"
+
+
 @dataclass(frozen=True)
 class EnvUse:
     """환경 처방으로 돌렸을 때의 환경. 처방 본문은 env_plans에서 plan_id로 다시 읽는다.
@@ -85,6 +93,10 @@ class TestRun:
 
     verdict와 unrunnable_why는 테스트 단계의 결과를 읽은 쪽이 정한다. unplanned가 있으면 돌릴
     환경이 없어 아무것도 돌리지 않은 것이고, 나머지 값은 비어 있다.
+
+    units가 있으면 환경 처방의 묶음 여럿을 합친 결과다(`combine_units`). 상태는 묶음 중 가장 나쁜
+    것이고, test와 까닭은 그 묶음의 것, 테스트 수는 합이다. unit은 묶음 하나의 결과일 때 그
+    이름이다.
     """
 
     __test__ = False
@@ -100,9 +112,14 @@ class TestRun:
     flaky: tuple[str, ...] = ()
     unplanned: str = ""
     env: EnvUse | None = None  # 환경 처방으로 돌렸으면 그 환경. Python 프로필이면 None
+    unit: str = ""
+    units: tuple["TestRun", ...] = ()
 
     @property
-    def _steps(self) -> tuple[StepRun, ...]:
+    def steps(self) -> tuple[StepRun, ...]:
+        """돌린 단계 전부. 묶음이 여럿이면 이름 앞에 묶음 이름이 붙는다."""
+        if self.units:
+            return tuple(_named(u.unit, s) for u in self.units for s in u.steps)
         # 체크포인트에서 되살리면 튜플이 리스트로 돌아온다
         return (*self.build, *((self.test,) if self.test is not None else ()))
 
@@ -113,7 +130,7 @@ class TestRun:
 
     @property
     def cancelled(self) -> bool:
-        return any(s.cancelled for s in self._steps)
+        return any(s.cancelled for s in self.steps)
 
     @property
     def output(self) -> str:
@@ -147,7 +164,9 @@ class TestRun:
             return "cancelled"
         if self.unplanned:
             return "no_env"
-        if any(s.timed_out for s in self._steps):
+        if self.units:
+            return min((u.status for u in self.units), key=_WORST_FIRST.index)
+        if any(s.timed_out for s in self.steps):
             return "timeout"
         if self.failed_build is not None:
             return "build_failed"
@@ -186,6 +205,42 @@ class TestRun:
         불안정한 테스트(flaky)가 있으면 수정 뒤 결과를 믿을 수 없으므로 막는다.
         """
         return self.status == "passed" and not self.flaky
+
+
+# 묶음을 합칠 때의 순서. 앞의 것이 하나라도 있으면 전체가 그 상태다
+_WORST_FIRST: Final[Sequence[RunStatus]] = (
+    "cancelled", "no_env", "timeout", "build_failed", "failed", "unrunnable", "passed", "no_tests",
+)  # fmt: skip
+
+
+def _named(unit: str, step: StepRun) -> StepRun:
+    return replace(step, name=f"{unit}: {step.name}")
+
+
+def combine_units(units: Sequence[TestRun]) -> TestRun:
+    """묶음마다의 결과(unit이 있는 것)를 하나로. 묶음이 하나면 이름 없이 그 결과 그대로다."""
+    if len(units) == 1:
+        return replace(units[0], unit="")
+    worst = min(units, key=lambda u: _WORST_FIRST.index(u.status))
+    reports = [u.report for u in units if u.report is not None]
+    merged = None if not reports else TestReport(
+        passed=sum(r.passed for r in reports),
+        failed=sum(r.failed for r in reports),
+        errors=sum(r.errors for r in reports),
+        skipped=sum(r.skipped for r in reports),
+        total=sum(r.total for r in reports),
+        failed_tests=tuple(
+            f"{u.unit}: {name}" for u in units if u.report for name in u.report.failed_tests
+        ),
+    )  # fmt: skip
+    return TestRun(
+        build=tuple(_named(u.unit, s) for u in units for s in u.build),
+        test=None if worst.test is None else _named(worst.unit, worst.test),
+        verdict=worst.verdict,
+        unrunnable_why=f"{worst.unit}: {worst.unrunnable_why}" if worst.unrunnable_why else "",
+        report=merged,
+        units=tuple(units),
+    )
 
 
 # --- 이 모양 전의 체크포인트 (2026-11-29 전) ---

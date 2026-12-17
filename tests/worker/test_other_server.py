@@ -78,7 +78,7 @@ def test_single_server_comment_changes_only_in_the_marker_line(env, notification
     """서버 하나만 돌 때: 코멘트를 찾는 횟수도 고치는 차례도 같고 첫 줄만 이 서버의 표시다."""
     use_runner(env, lambda *a, **k: PASSED)
     assert main.handle(_payload(), env["deps"]) == "passed"
-    assert env["gh"].kinds() == ["find", "create", "patch", "patch", "patch"]
+    assert env["gh"].kinds() == ["find", "create", "patch", "patch", "patch", "patch"]
     for body in bodies(env["gh"]):
         first, _, rest = body.partition("\n")
         assert first == result_marker(ME, ME_VERSION, HEAD) and COMMENT_MARKER not in rest

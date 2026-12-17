@@ -74,6 +74,7 @@ def flow_env(doc_env, remote):  # noqa: F811
     path, base = remote
     mp = doc_env["monkeypatch"]
     mp.setattr(graph, "run_pr_tests", REAL_RUN)
+    mp.setattr(flow_nodes, "plan_environment", REAL_PLAN)
     mp.setattr(flow_nodes, "default_limits", lambda: LIMITS)
     mp.setattr(use, "default_limits", lambda: LIMITS)
     reads = {name: _git(path, "rev-parse", f"{base}:{name}") for name in ("build.sh", "dep.txt")}
@@ -85,6 +86,7 @@ def flow_env(doc_env, remote):  # noqa: F811
 
 
 REAL_RUN: Final = graph.run_pr_tests
+REAL_PLAN: Final = flow_nodes.plan_environment
 
 
 def _pr(env, remote: tuple[Path, str], number: int, files: dict[str, str],

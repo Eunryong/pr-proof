@@ -42,7 +42,6 @@ from app.worker.fix.proposal_pure import ProposalResult
 from app.worker.git import repo
 from app.worker.git.github import GitHub
 from app.worker.git.repo import CHANGES_DIFF
-from app.worker.lang import python
 from app.worker.model import mcp_pure
 from app.worker.model.model_backend import ModelBackend
 from app.worker.report import report
@@ -148,7 +147,7 @@ class FlowState(TypedDict, total=False):
     mechanical_requested: bool  # 사람이 `/fix`로 이 커밋의 기계적 묶음을 승인했거나 다시 돌림
     model_fix: ModelFix | None  # 모델 수정 묶음의 결과 (4.7, 4.8)
     model_requested: bool
-    # 환경 준비의 결과 (4.5). Python 프로필이 돌릴 것이 없는 저장소만. 처방 본문은 env_plans에 있다
+    # 환경 준비의 결과 (4.5). 본문은 env_plans에 있다
     env: EnvRef
     test_run: TestRun
     commented: bool
@@ -225,13 +224,6 @@ def is_stale_for(ctx: FlowContext, job: PRJob) -> Callable[[], bool]:
         return ctx.store.is_stale(job)
 
     return is_stale
-
-
-def uses_plan(worktree: Path) -> bool:
-    """이 저장소를 환경 처방으로 돌리는지. Python 프로필이 돌릴 것이 없는 저장소만 처방으로 간다
-    (Python 저장소는 아직 `lang/python.py`로 돈다). 환경 준비 node와 테스트가 이 값 하나로 길을
-    가른다."""
-    return not python.has_work(worktree)
 
 
 @contextmanager

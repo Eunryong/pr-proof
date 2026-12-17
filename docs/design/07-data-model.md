@@ -150,7 +150,7 @@ class Record:
 
 | 프로필이 답하는 것 | Python 프로필 (처음이자 지금 유일한 구현) |
 | --- | --- |
-| 이 저장소가 이 언어인가, 무엇이 필요한가 | `pyproject.toml`, `requirements*.txt`, `ruff.toml` 등 base의 설정 파일. 돌릴 것이 있는지는 테스트를 돌리는 폴더(PR head)에 의존성 파일(`requirements*.txt`, `pyproject.toml`)이나 `.py`·`.pyi` 파일이 있는지로 본다(`python.has_work`, 이름만 본다). 없으면 환경 처방으로 돈다(4.5 "Python 프로필이 돌릴 것이 없는 저장소의 테스트") |
+| 이 저장소가 이 언어인가, 무엇이 필요한가 | `pyproject.toml`, `requirements*.txt`, `ruff.toml` 등 base의 설정 파일. 이 방법으로 돌릴 저장소인지는 환경 준비에서 모델이 정한다(`python_builtin`, 4.5 "환경 처방 정하기") |
 | 런타임 | Python. 도구 캐시의 python-build-standalone 배포본(버전과 SHA256 고정, 3.11.18 하나). 저장소가 요구하는 버전으로 고르는 일은 아직 없다(11.1) |
 | 도구 목록 (모두 밖에서 받아 오는 것) | `ruff`, `ruff-format` |
 | 의존성 설치와 캐시 | `.venv` (4.5). 캐시 키에 런타임 버전 |
@@ -229,7 +229,7 @@ class ToolUsage:                           # 수정 작성 호출들 안의 도�
 
 ### 7.10 환경 처방
 
-저장소를 빌드·테스트할 환경을 데이터로 적은 것이다(`app/worker/env/recipe_pure.py`, 2026-11-29). 사람이 쓴 JSON 파일은 수동 명령 `python -m app.worker.cli env-try <처방.json> <저장소 폴더>`가 받는다. 모델이 쓰고 base에서 확인하는 처방은 PR 흐름의 `plan_env` node(Python 프로필이 돌릴 것이 없는 저장소만)와 수동 명령 `env-plan`이 정한다(4.5 "환경 처방 정하기"). PR head는 그 처방의 층 위에서 돈다(4.5 "Python 프로필이 돌릴 것이 없는 저장소의 테스트").
+저장소를 빌드·테스트할 환경을 데이터로 적은 것이다(`app/worker/env/recipe_pure.py`, 2026-11-29). 사람이 쓴 JSON 파일은 수동 명령 `python -m app.worker.cli env-try <처방.json> <저장소 폴더>`가 받는다. 모델이 쓰고 base에서 확인하는 처방은 PR 흐름의 `plan_env` node와 수동 명령 `env-plan`이 정한다(4.5 "환경 처방 정하기"). PR head는 그 처방의 층 위에서 돈다(4.5 "환경 처방으로 돌리는 테스트").
 
 ```text
 EnvRecipe
@@ -238,13 +238,14 @@ EnvRecipe
 ├─ deps: DepsLayer | None       저장소에서 복사해 넣을 inputs, 호스트 UID로 돌릴 commands
 ├─ overlays: Overlay            path, content, why. /opt/env/overlay/<path>에 쓴다
 ├─ env: (이름, 값)               빌드·테스트 단계의 환경 변수
-├─ build: Step(name, command)   차례로 돌리고 처음 실패에서 멈춘다
-├─ test: TestStep | None        report는 junit(결과 파일 .pipeline-out/<이름>) 또는 exit
+├─ units: Unit(name, …)         빌드·테스트 묶음. 차례로, 묶음마다 새 컨테이너에서 돌린다
+│   ├─ build: Step(name, command)  차례로 돌리고 처음 실패에서 그 묶음을 멈춘다
+│   └─ test: TestStep | None       report는 junit(결과 파일 .pipeline-out/<이름>) 또는 exit
 └─ outputs                      빌드 산출물 폴더 (저장소 기준)
 ```
 
-- **경계의 검사.** `validate`가 믿지 않는 JSON을 한 번 검사해 `EnvRecipe`나 고칠 곳의 목록(한국어, `칸: 까닭`)을 돌려준다. 이미지 참조의 모양, https 주소, 40자리 커밋, 상대 경로(`..`, `.`, 빈 조각이 없고 `-`나 `/`로 시작하지 않음), 환경 변수 이름, 단계 이름(`^[a-z0-9][a-z0-9_-]{0,31}$`, build와 test에서 겹치지 않음), 결과 파일 자리, 개수와 길이의 상한, 모르는 칸을 본다. 덮어쓰기 파일은 의존성 층에 쓰므로 `deps`가 있어야 한다.
+- **경계의 검사.** `validate`가 믿지 않는 JSON을 한 번 검사해 `EnvRecipe`나 고칠 곳의 목록(한국어, `칸: 까닭`)을 돌려준다. 이미지 참조의 모양, https 주소, 40자리 커밋, 상대 경로(`..`, `.`, 빈 조각이 없고 `-`나 `/`로 시작하지 않음), 환경 변수 이름, 단계 이름(`^[a-z0-9][a-z0-9_-]{0,31}$`, 한 묶음의 build와 test에서 겹치지 않음), 묶음 이름과 결과 파일 자리가 묶음끼리 겹치지 않음, 빈 묶음이 아님, 개수와 길이의 상한, 모르는 칸을 본다. 덮어쓰기 파일은 의존성 층에 쓰므로 `deps`가 있어야 한다. 맨 위에 `build`와 `test`를 둔 글은 이름이 `main`인 묶음 하나로 읽는다. `{"builtin": "python"}`은 처방이 아니라 파이프라인의 Python 실행 방법(`Builtin`)이고 `env_plans`의 같은 자리에 저장한다.
 - **층.** 시스템 층은 시작 이미지 위에서 root로 `system.commands`, `system.fetches`를 돌리고 `/opt/env`를 호스트 UID에게 준다. 의존성 층은 그 위에서 호스트 UID로 `deps.inputs`를 `/opt/env/src/<경로>`에, `overlays`를 `/opt/env/overlay/<경로>`에 복사해 넣고 `/opt/env/src`에서 `deps.commands`를 돌린다. 덮어쓰기 파일은 저장소에 쓰지 않는다. 의존성 층을 굽는 동안에는 저장소의 캐시 폴더(`data_dir/env-cache/<소유자>__<이름>/`, 저장소마다 하나이고 그 저장소의 PR이 같이 쓴다)를 `/opt/cache`에 붙이고 명령마다 `XDG_CACHE_HOME=/opt/cache`를 넘긴다. 이 폴더는 커밋한 층에 들어가지 않아 층을 다시 구워도 남는다. 지시문은 받은 파일과 빌드 결과의 캐시(vcpkg 바이너리 캐시, pip, npm, cargo, ccache 등)를 그 아래에 두게 한다. 시스템 층과 실행 단계에는 붙이지 않는다. 층 이미지는 `pr-proof-env:<키>`이고 라벨 `pr-proof.env=1`을 단다.
-- **층의 키.** 시스템 층은 (시작 이미지 digest, `system`의 JSON, 호스트 UID, 굽는 방법의 판)의 sha256이다. 의존성 층은 (시스템 층 키, `deps`의 JSON, 호스트 UID, 입력 파일 내용의 해시, 덮어쓰기 파일의 경로와 내용, 굽는 방법의 판)의 sha256이다. 덮어쓰기 파일의 `why`, `env`, `build`, `test`는 층의 키에 들어가지 않는다. 처방 전체의 키(`recipe_key`)는 따로 있다.
-- **테스트 단계의 판정.** junit이면 결과 파일이 없거나 읽히지 않을 때 `unrunnable`(까닭에 종료 코드), 테스트가 0개면 `no_tests`, 실패·오류가 하나라도 있으면 `failed`, 모두 통과하고 0으로 끝나면 `passed`, 모두 통과했는데 0이 아니면 `unrunnable`이다. exit이면 0은 `passed`, 그 밖은 `failed`이고 결과 요약이 없다. 테스트 단계가 없으면 `no_tests`다. 상태는 7단계 첫 PR의 순서(취소, 시간 초과, 빌드 실패, 테스트 단계의 판정)로 정한다.
+- **층의 키.** 시스템 층은 (시작 이미지 digest, `system`의 JSON, 호스트 UID, 굽는 방법의 판)의 sha256이다. 의존성 층은 (시스템 층 키, `deps`의 JSON, 호스트 UID, 입력 파일 내용의 해시, 덮어쓰기 파일의 경로와 내용, 굽는 방법의 판)의 sha256이다. 덮어쓰기 파일의 `why`, `env`, `units`는 층의 키에 들어가지 않는다. 처방 전체의 키(`recipe_key`)는 따로 있다.
+- **테스트 단계의 판정.** junit이면 결과 파일이 없거나 읽히지 않을 때 `unrunnable`(까닭에 종료 코드), 테스트가 0개면 `no_tests`, 실행된 테스트 없이 오류만 있으면 `unrunnable`, 실패·오류가 하나라도 있으면 `failed`, 모두 통과하고 0으로 끝나면 `passed`, 모두 통과했는데 0이 아니면 `unrunnable`이다. exit이면 0은 `passed`, 그 밖은 `failed`이고 결과 요약이 없다. 테스트 단계가 없으면 `no_tests`다. 상태는 7단계 첫 PR의 순서(취소, 시간 초과, 빌드 실패, 테스트 단계의 판정)로 정한다.
 - **처방에 없는 칸.** 네트워크, 마운트, UID, 자원·시간 상한은 프로그램이 정한다(`env/install.py`의 `Limits`, 8.1).

@@ -1,5 +1,5 @@
 """PR 흐름에서 환경 처방을 쓸 때의 결정: 상태에 두는 처방의 참조, 의존성 입력과 작성자 신뢰, 처방이
-없거나 층을 굽지 못했을 때 보이는 까닭 (DESIGN 4.5 "Python 프로필이 돌릴 것이 없는 저장소").
+없거나 층을 굽지 못했을 때 보이는 까닭 (DESIGN 4.5 "환경 처방으로 돌리는 테스트").
 
 까닭의 글은 프로그램이 쓴다. 그 안에 넣는 모델의 글(돌릴 것이 없다는 까닭, 호출 실패의 출력)과
 처방의 값(단계 이름, 경로)은 코드 스팬 안에만 둔다.
@@ -23,9 +23,6 @@ STATE_TYPES: Final = (
     ("app.worker.env.use_pure", "EnvPlanned"),
     ("app.worker.env.use_pure", "EnvSkipped"),
 )
-
-# 환경 준비(`plan_env`)를 거치지 않은 작업이 처방이 필요한 저장소의 테스트를 불렀다
-NOT_PREPARED: Final = "이 작업은 환경 처방을 정하지 않아 이 저장소를 돌리지 않음"
 
 
 @dataclass(frozen=True)

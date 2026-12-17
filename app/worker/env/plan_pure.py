@@ -17,13 +17,15 @@ from app.worker.core.cache_key_pure import prompt_version, text_hash
 from app.worker.core.prompt_text_pure import load
 from app.worker.env.install_pure import BakeFailed
 from app.worker.env.recipe_pure import (
+    BUILTIN_JSON,
     CACHE_DIR,
     ENV_ROOT,
     MAX_WHY_CHARS,
     OUT_DIR,
     OVERLAY_DIR,
     SRC_DIR,
-    EnvRecipe,
+    Builtin,
+    Recipe,
     TestReportKind,
     path_problem,
 )
@@ -50,7 +52,7 @@ MAX_FAILED_TESTS: Final = 20
 # sh가 명령을 찾지 못함(127)·실행하지 못함(126). 코드가 아니라 처방의 잘못이다
 NOT_FOUND_EXITS: Final = (126, 127)
 
-AnswerKind = Literal["recipe", "nothing_to_run", "base_is_red"]
+AnswerKind = Literal["recipe", "python_builtin", "nothing_to_run", "base_is_red"]
 # 처방이 없는 까닭: 모델이 돌릴 것이 없다고 답함, 모델 호출 실패, 호출 상한, 회차 안에 확인하지 못함
 UnplannedKind = Literal["nothing_to_run", "model_failed", "cap", "unverified"]
 # proven: 처방이 맞음. repair: 처방이 틀림, 출력으로 고친다. choose: 설치는 됐고 빌드·테스트가
@@ -177,10 +179,13 @@ RECIPE_SCHEMA: Final[Mapping[str, object]] = _object({
     "deps": _nullable(_object({"inputs": _STRS, "commands": _STRS})),
     "overlays": _list_of(_object({"path": _STR, "content": _STR, "why": _STR})),
     "env": _list_of(_object({"name": _STR, "value": _STR})),
-    "build": _list_of(_object({"name": _STR, "command": _STR})),
-    "test": _nullable(_object({
-        "name": _STR, "command": _STR, "report": {"enum": list(get_args(TestReportKind))},
-        "report_path": _STR,
+    "units": _list_of(_object({
+        "name": _STR,
+        "build": _list_of(_object({"name": _STR, "command": _STR})),
+        "test": _nullable(_object({
+            "name": _STR, "command": _STR, "report": {"enum": list(get_args(TestReportKind))},
+            "report_path": _STR,
+        })),
     })),
     "outputs": _STRS,
 })  # fmt: skip
@@ -260,13 +265,16 @@ def read_answer(data: Mapping[str, object]) -> Answer:
                 raise ValueError(f"kind가 {kind}이면 reason에 까닭을 적어야 함")
             said = reason.strip()
             return NothingToRun(said) if kind == "nothing_to_run" else BaseIsRed(said)
-        case "recipe":
+        case "recipe" | "python_builtin":
             recipe, reads = data.get("recipe"), data.get("reads")
-            if not isinstance(recipe, Mapping):
-                raise ValueError("kind가 recipe이면 recipe가 객체여야 함")
             if not isinstance(reads, list) or not all(isinstance(r, str) for r in reads):
                 raise ValueError("reads: 문자열 배열이어야 함")
-            return RecipeAnswer(_recipe_input(recipe), tuple(dict.fromkeys(reads)), reason.strip())
+            paths = tuple(dict.fromkeys(reads))
+            if kind == "python_builtin":
+                return RecipeAnswer(BUILTIN_JSON, paths, reason.strip())
+            if not isinstance(recipe, Mapping):
+                raise ValueError("kind가 recipe이면 recipe가 객체여야 함")
+            return RecipeAnswer(_recipe_input(recipe), paths, reason.strip())
         case _:
             kinds = ", ".join(get_args(AnswerKind))
             raise ValueError(f"kind: {kinds} 중 하나여야 함 ({kind!r})")
@@ -289,9 +297,10 @@ def _recipe_input(recipe: Mapping[str, object]) -> dict[str, object]:
     return out
 
 
-def plan_reads(answer: RecipeAnswer, recipe: EnvRecipe) -> tuple[str, ...]:
+def plan_reads(answer: RecipeAnswer, recipe: Recipe) -> tuple[str, ...]:
     """처방이 기댄 경로: 모델이 적은 reads와 의존성 층에 복사하는 파일."""
-    inputs = recipe.deps.inputs if recipe.deps is not None else ()
+    deps = None if isinstance(recipe, Builtin) else recipe.deps
+    inputs = deps.inputs if deps is not None else ()
     return tuple(dict.fromkeys((*answer.reads, *inputs)))
 
 
@@ -315,8 +324,23 @@ def reads_problems(reads: Sequence[str], found: Mapping[str, str]) -> list[str]:
 # --- base 실행의 판정과 피드백 ---
 
 
+def judge_run(run: TestRun, recipe: Recipe) -> BaseVerdict:
+    """처방 전체의 판정. 묶음 하나라도 처방이 틀렸으면 틀림, 아니면 하나라도 모델이 골라야 하면
+    고름이다.
+
+    Python 실행 방법은 테스트가 없는 저장소에서도 맞다(린트와 기계적 수정은 테스트 없이 한다)."""
+    if isinstance(recipe, Builtin):
+        none = run.status == "no_tests"
+        return "proven" if none else judge_base_run(run, has_test_step=True)
+    verdicts = {
+        judge_base_run(part, has_test_step=unit.test is not None)
+        for part, unit in zip(run.units or (run,), recipe.units, strict=True)
+    }
+    return next(v for v in ("repair", "choose", "proven") if v in verdicts)
+
+
 def judge_base_run(run: TestRun, *, has_test_step: bool) -> BaseVerdict:
-    """처방을 base에서 돌린 결과로 처방이 맞는지 정한다.
+    """묶음 하나를 base에서 돌린 결과로 그 묶음의 처방이 맞는지 정한다.
 
     통과하면 맞음. 테스트 단계가 없는 처방이 빌드를 마치면 맞음. 명령이 없거나(126·127), 시간
     상한을 넘었거나, 결과 파일을 읽지 못했거나, 테스트 단계가 테스트 0개를 보고하면 처방이 틀림.
@@ -353,10 +377,13 @@ def bake_feedback(failed: BakeFailed) -> str:
 
 
 def run_feedback(run: TestRun) -> str:
-    """base에서 돌린 결과. 단계마다 종료 코드와 시간, 테스트 수, 실패한 단계의 출력 끝."""
+    """base에서 돌린 결과. 단계마다 종료 코드와 시간, 테스트 수, 실패한 단계의 출력 끝. 묶음이
+    여럿이면 묶음마다 적는다."""
+    if run.units:
+        parts = [f"묶음 {u.unit}\n{run_feedback(u)}" for u in run.units]
+        return "\n\n".join([f"base에서 돌린 결과: {run.status}", *parts])
     lines = [f"base에서 돌린 결과: {run.status}"]
-    steps = (*run.build, *((run.test,) if run.test is not None else ()))
-    for step in steps:
+    for step in run.steps:
         notes = [n for n, on in (("시간 상한을 넘음", step.timed_out),
                                  ("메모리 한도로 종료됨", step.oom_killed)) if on]  # fmt: skip
         extra = f" ({', '.join(notes)})" if notes else ""
@@ -377,10 +404,9 @@ def run_feedback(run: TestRun) -> str:
 
 
 def base_run_of(run: TestRun, base_is_red: str = "") -> BaseRun:
-    steps = (*run.build, *((run.test,) if run.test is not None else ()))
     return BaseRun(
         status=run.status,
-        steps=tuple(StepSummary(s.name, s.exit_code, s.seconds, s.timed_out) for s in steps),
+        steps=tuple(StepSummary(s.name, s.exit_code, s.seconds, s.timed_out) for s in run.steps),
         report=run.report,
         why=run.unrunnable_reason or "",
         base_is_red=base_is_red,

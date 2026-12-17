@@ -25,8 +25,9 @@ from app.shared.job_pure import PRJob
 from app.worker import flow_nodes, records
 from app.worker.config.access_pure import is_trusted
 from app.worker.env import cache_dir, use
+from app.worker.env.recipe_pure import Builtin
 from app.worker.env.use import PlannedRun
-from app.worker.env.use_pure import NOT_PREPARED, EnvRef, EnvSkipped
+from app.worker.env.use_pure import EnvRef, EnvSkipped
 from app.worker.fix import fix_decision_pure, proposal
 from app.worker.flow_state import (
     _STATE_TYPES,
@@ -65,7 +66,6 @@ from app.worker.flow_state import (
     thread_config,
     thread_id,
     timed,
-    uses_plan,
 )
 from app.worker.git import repo
 from app.worker.lang import python
@@ -121,7 +121,6 @@ __all__ = [
     "thread_config",
     "thread_id",
     "timed",
-    "uses_plan",
 ]
 
 
@@ -135,23 +134,20 @@ def run_pr_tests(
     memory_gb: float = docker_cli.MEMORY_LIMIT_GB,
     names: docker_cli.Names = docker_cli.DEFAULT_NAMES,
     contexts: bool = False,
-    env: PlannedRun | EnvSkipped | None = None,
+    env: PlannedRun | Builtin | EnvSkipped | None = None,
 ) -> TestRun:
-    """테스트 단계. Python 프로필이 돌릴 것이 있으면 이미지 준비 → Python 런타임(도구 캐시) →
-    .venv 준비 → 작업 컨테이너에서 pytest → 결과다. 없으면(`uses_plan`) env의 환경 처방으로 층을
-    갖추고 빌드·테스트한다. 처방이 없으면 그 까닭으로 `no_env`다.
+    """테스트 단계. env가 환경 처방이면 층을 갖추고 빌드·테스트한다. 처방이 없다고 정했으면
+    (`EnvSkipped`) 그 까닭으로 `no_env`다. 모델이 파이프라인의 Python 실행 방법을 골랐거나
+    (`Builtin`) env가 없으면(수정 단계. 그 방법으로 돈 저장소만 온다) 이미지 준비 → Python 런타임
+    (도구 캐시) → .venv 준비 → 작업 컨테이너에서 pytest → 결과다.
 
     Docker 실패와 런타임을 받지 못함은 docker_cli.SandboxError(환경 오류), pip 실패는
     python.DependencyInstallError로 올라간다. 처리는 app/worker/update.py가 정한다.
     """
-    if uses_plan(worktree):
-        match env:
-            case None:
-                return TestRun(unplanned=NOT_PREPARED)
-            case EnvSkipped(reason=reason):
-                return TestRun(unplanned=reason)
-            case PlannedRun():
-                return use.run_planned(env, worktree, names=names, job_id=job_id, is_stale=is_stale)
+    if isinstance(env, EnvSkipped):
+        return TestRun(unplanned=env.reason)
+    if isinstance(env, PlannedRun):
+        return use.run_planned(env, worktree, names=names, job_id=job_id, is_stale=is_stale)
     image = docker_cli.ensure_image(names.image)
     runtime = python.ensure_runtime(tool_cache, names.image)
     venv_dir = python.ensure_venv(
@@ -173,7 +169,7 @@ def pr_tests(
     env: EnvRef | None = None,
 ) -> TestRun:
     """ctx의 worktree(또는 worktree)에서 PR의 테스트를 샌드박스로 돌린다. 테스트 node와 수정 단계,
-    코멘트 수정(4.11)이 같이 쓴다. env는 환경 준비가 정한 처방이다(테스트 node만 넘긴다).
+    코멘트 수정(4.11)이 같이 쓴다. env는 환경 준비가 정한 것이다(수정 단계는 넘기지 않는다).
 
     처방으로 돌릴 때 의존성 입력을 PR의 것으로 쓸지는 작성자를 믿는지로 정한다. 믿는지는 규칙 문서를
     PR의 것으로 읽을지와 같은 값이다(가드레일이 GitHub에서 읽은 작성자와 base의 `access.trusted`).
@@ -195,6 +191,27 @@ def pr_tests(
         names=ctx.sandbox_names,
         **kw,
     )
+
+
+def builtin_run(ctx: FlowContext) -> Callable[[Path], TestRun]:
+    """폴더를 파이프라인의 Python 실행 방법으로 돌리는 함수. 환경을 정할 때 base에서 확인하는 데
+    쓴다. 의존성을 설치하지 못하면 이 방법이 맞지 않는 것이라 실행 불가로 돌려준다."""
+
+    def run(side: Path) -> TestRun:
+        try:
+            return (ctx.run_tests or run_pr_tests)(
+                side, venv_cache=ctx.data_dir / "venvs", tool_cache=ctx.data_dir / TOOL_DIR,
+                memory_gb=ctx.base.memory_gb, names=ctx.sandbox_names,
+            )  # fmt: skip
+        except python.DependencyInstallError as e:
+            return TestRun(verdict="unrunnable", unrunnable_why=str(e))
+
+    return run
+
+
+def environment_for(ctx: FlowContext, state: FlowState) -> EnvRef:
+    """코멘트 작업이 같은 커밋의 검사가 정한 환경을 쓰거나 새로 정한다."""
+    return flow_nodes.environment_for(ctx, state, builtin=builtin_run(ctx))
 
 
 def pr_suite(
@@ -237,7 +254,10 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
         LINKED_ISSUES,
         timed(ctx, LINKED_ISSUES, lambda s: flow_nodes.check_issues(ctx, s)),
     )
-    graph.add_node(PLAN_ENV, timed(ctx, PLAN_ENV, lambda s: flow_nodes.plan_env(ctx, s)))
+    graph.add_node(
+        PLAN_ENV,
+        timed(ctx, PLAN_ENV, lambda s: flow_nodes.plan_env(ctx, s, builtin=builtin_run(ctx))),
+    )
     graph.add_node(TEST, timed(ctx, TEST, lambda s: flow_nodes.test(ctx, s, tests_for=tests_for)))
     graph.add_node(DECIDE, timed(ctx, DECIDE, lambda s: flow_nodes.decide_fixes(ctx, s)))
     graph.add_node("comment", timed(ctx, "comment", lambda s: flow_nodes.comment(ctx, s)))

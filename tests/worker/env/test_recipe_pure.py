@@ -7,11 +7,13 @@ import pytest
 from app.worker.env.recipe_pure import (
     MAX_COMMANDS,
     MAX_OVERLAY_BYTES,
+    Builtin,
     EnvRecipe,
     GitFetch,
     Overlay,
     Step,
     TestStep,
+    Unit,
     deps_key,
     recipe_json,
     recipe_key,
@@ -69,8 +71,9 @@ def test_valid_recipe_becomes_typed_values() -> None:
     )
     assert recipe.overlays == (Overlay("ports/x/portfile.cmake", "# x\n", "Linux용"),)
     assert recipe.env == (("VCPKG_ROOT", "/opt/env/vcpkg"),)
-    assert recipe.build == (Step("configure", "cmake --preset debug"),)
-    assert recipe.test == TestStep(
+    (unit,) = recipe.units  # 맨 위의 build와 test는 묶음 하나다
+    assert unit.build == (Step("configure", "cmake --preset debug"),)
+    assert unit.test == TestStep(
         "test", VALID["test"]["command"], "junit", ".pipeline-out/junit.xml"
     )
     assert recipe.outputs == ("build",)
@@ -78,7 +81,51 @@ def test_valid_recipe_becomes_typed_values() -> None:
 
 def test_minimal_recipe_needs_only_the_image() -> None:
     recipe = _recipe({"system": {"image": "debian:bookworm-slim"}})
-    assert recipe.deps is None and recipe.test is None and recipe.build == ()
+    assert recipe.deps is None and recipe.units == (Unit("main", (), None),)
+
+
+def _in_units(*units: dict) -> dict:
+    return {"system": {"image": "debian:bookworm-slim"}, "units": list(units)}
+
+
+def _unit_json(name: str, path: str = "") -> dict:
+    report = {"report": "junit", "report_path": path} if path else {"report": "exit"}
+    return {"name": name, "build": [], "test": {"name": "test", "command": "x", **report}}
+
+
+def test_units_keep_their_order_and_round_trip() -> None:
+    data = _in_units(_unit_json("a", ".pipeline-out/a.xml"), _unit_json("b"))
+    recipe = _recipe(data)
+    assert [u.name for u in recipe.units] == ["a", "b"]
+    assert validate(recipe_json(recipe)) == recipe
+
+
+@pytest.mark.parametrize(
+    ("units", "problem"),
+    [
+        ((), "units: 묶음이 하나 이상"),
+        ((_unit_json("a"), _unit_json("a")), "묶음 이름 'a'이 겹침"),
+        ((_unit_json("a", ".pipeline-out/j.xml"), _unit_json("b", ".pipeline-out/j.xml")),
+         "'.pipeline-out/j.xml'가 겹침"),
+        (({"name": "a", "build": [], "test": None},), "모두 비어 있음"),
+        ((_unit_json("A B"),), "units[0].name"),
+        (({**_unit_json("a"), "build": [{"name": "BAD", "command": "x"}]},),
+         "units[0].build[0].name"),
+    ],
+)  # fmt: skip
+def test_wrong_units_are_rejected(units: tuple[dict, ...], problem: str) -> None:
+    problems = validate(_in_units(*units))
+    assert isinstance(problems, list) and len(problems) == 1 and problem in problems[0]
+
+
+def test_units_and_the_flat_shape_do_not_mix() -> None:
+    problems = validate({**_in_units(_unit_json("a")), "build": []})
+    assert isinstance(problems, list) and "'build'" in problems[0]
+
+
+def test_builtin_choice_is_read_back() -> None:
+    assert validate(recipe_json(Builtin())) == Builtin()
+    assert isinstance(validate({"builtin": "ruby"}), list)
 
 
 def test_recipe_json_round_trips() -> None:
@@ -158,7 +205,7 @@ def test_overlays_need_a_deps_layer() -> None:
 def test_exit_report_takes_no_path() -> None:
     exit_step = {"name": "test", "command": "make test", "report": "exit"}
     recipe = _recipe(_with("test", exit_step))
-    assert recipe.test == TestStep("test", "make test", "exit", "")
+    assert recipe.units[0].test == TestStep("test", "make test", "exit", "")
     problems = validate(_with("test", {**exit_step, "report_path": ".pipeline-out/x.xml"}))
     assert isinstance(problems, list) and problems[0].startswith("test.report_path")
 

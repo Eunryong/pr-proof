@@ -17,6 +17,7 @@ from app.worker.env.install import Limits
 from app.worker.env.install_pure import BakeFailed
 from app.worker.env.plan import EnvReady, EnvUnplanned, plan_environment
 from app.worker.env.plan_pure import PROMPT_VERSION, BaseRun, base_run_to_json
+from app.worker.env.recipe_pure import Builtin, recipe_json
 from app.worker.git import repo
 from app.worker.store.budget import CallBudget
 from app.worker.store.state import Store
@@ -65,6 +66,10 @@ def _never(worktree: Path):  # noqa: ANN202
     raise AssertionError("저장한 처방을 쓰거나 상한에 걸린 경우에는 모델 폴더를 열지 않는다")
 
 
+def _no_builtin(side: Path) -> TestRun:
+    raise AssertionError("처방으로 도는 저장소에서는 Python 실행 방법을 부르지 않는다")
+
+
 PASSED = TestRun(build=(StepRun("build", 0),), verdict="passed")
 BUILD_FAILED = TestRun(build=(StepRun("build", 2, output="error: x"),))
 NOT_FOUND = TestRun(build=(StepRun("build", 127, output="make: not found"),))
@@ -90,7 +95,7 @@ def _plan(  # noqa: ANN202
 ):  # fmt: skip
     budget = CallBudget(store, "o/r", 0, base, CallSettings(ruleset_base=cap))
     return plan_environment(clone, base, store=store, budget=budget, model=model,
-                            read_code=_never, limits=LIMITS,
+                            read_code=_never, limits=LIMITS, builtin=_no_builtin,
                             bake_and_run=runs or _Runs(BAKE_FAILED))  # fmt: skip
 
 
@@ -108,7 +113,7 @@ def test_stored_plan_is_reused_while_its_reads_are_unchanged(clone: Path, store:
     later = _commit(clone, {"README.md": "다른 설명\n"})  # 처방이 기대지 않은 파일만 바뀜
     got = _plan(clone, store, later)
     assert isinstance(got, EnvReady) and got.cached and got.plan_id == plan_id
-    assert [s.name for s in got.recipe.build] == ["build"]
+    assert [s.name for s in got.recipe.units[0].build] == ["build"]
     calls = store.model_calls("o/r", 0)
     assert [(c.stage, c.cache_hit, c.counted, c.ruleset_key) for c in calls] == [
         ("env", True, 0, "env:o/r")
@@ -191,3 +196,22 @@ def test_broken_row_is_skipped_and_nothing_is_baked(clone: Path, store: Store) -
     got = _plan(clone, store, base, cap=0, runs=runs)
     assert isinstance(got, EnvUnplanned) and got.kind == "cap"
     assert runs.recipes == []
+
+
+def test_builtin_choice_is_checked_on_the_new_base_without_baking(
+    clone: Path, store: Store
+) -> None:
+    """모델이 고른 Python 실행 방법도 기댄 파일이 바뀌면 새 base에서 돌려 본 뒤 다시 저장한다."""
+    base = _git(clone, "rev-parse", "HEAD")
+    _save(store, clone, base, recipe_json=json.dumps(recipe_json(Builtin())))
+    later = _commit(clone, {"Makefile": "all:\n\tfalse\n"})
+    ran: list[bool] = []
+
+    def builtin(side: Path) -> TestRun:
+        ran.append((side / "Makefile").read_text().endswith("false\n"))
+        return TestRun(test=StepRun("pytest", 5), verdict="no_tests")
+
+    budget = CallBudget(store, "o/r", 0, later, CallSettings(ruleset_base=0))
+    got = plan_environment(clone, later, store=store, budget=budget, model="sonnet",
+                           read_code=_never, limits=LIMITS, builtin=builtin)  # fmt: skip
+    assert isinstance(got, EnvReady) and got.recipe == Builtin() and ran == [True]

@@ -272,7 +272,8 @@ def fix_accepted(
         ctx.base = base_config.load(
             co.path, work.base_sha, ctx.max_memory_gb, default_model=ctx.default_model
         )
-        run = graph.pr_tests(ctx, work)
+        env = graph.environment_for(ctx, {**checked, "job": work})
+        run = graph.pr_tests(ctx, work, env=env)
         if run.cancelled:
             return None
         gap = safety_gap(SafetyNet.of(run))

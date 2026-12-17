@@ -7,6 +7,7 @@
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
+from pathlib import Path
 
 from langgraph.graph import END
 from langgraph.types import interrupt
@@ -16,7 +17,7 @@ from app.worker import records
 from app.worker.config.access_pure import is_trusted
 from app.worker.env import cache_dir, default_limits, use
 from app.worker.env.plan import plan_environment
-from app.worker.env.use_pure import EnvRef
+from app.worker.env.use_pure import EnvPlanned, EnvRef
 from app.worker.fix import (
     decide,
     mechanical_fix,
@@ -44,7 +45,6 @@ from app.worker.flow_state import (
     keep_alive,
     progress,
     rag_switch,
-    uses_plan,
 )
 from app.worker.lang import python
 from app.worker.model.model_backend import fix_unavailable
@@ -72,6 +72,7 @@ from app.worker.testing.generated_tests_pure import Suite
 from app.worker.testing.test_run_pure import TestRun
 
 TestsFn = Callable[[PRJob, EnvRef | None], TestRun]
+BuiltinFn = Callable[[Path], TestRun]  # 폴더를 파이프라인의 Python 실행 방법으로 돌린다
 SuiteFn = Callable[[PRJob, Mapping[str, bytes] | None, Sequence[str]], Suite]
 
 
@@ -259,25 +260,33 @@ def after_doc_step(ctx: FlowContext, state: FlowState) -> str:
     return "done" if "doc_rules" in state else "next"
 
 
-def plan_env(ctx: FlowContext, state: FlowState) -> FlowState:
-    """Python 프로필이 돌릴 것이 없는 저장소의 환경 처방을 정하거나 저장한 것을 쓴다 (4.5).
+def plan_env(ctx: FlowContext, state: FlowState, *, builtin: BuiltinFn) -> FlowState:
+    """저장소를 무엇으로 빌드하고 테스트할지 모델이 정하거나 저장한 것을 쓴다 (4.5).
 
-    처방은 base에만 의존해 저장소 단위로 저장하고, 기댄 파일이 그대로면 모델도 설치도 부르지 않는다.
-    새 커밋이 와도 멈추지 않는다(구운 층은 다음 커밋에도 쓴다). 낡은 커밋이면 다음 분기가 멈춘다.
+    답은 환경 처방이거나 파이프라인의 Python 실행 방법(builtin)이다. 언어나 파일 이름으로
+    미리 가르지 않는다. 답은 base에만 의존해 저장소 단위로 저장하고, 기댄 파일이 그대로면 모델도
+    설치도 부르지 않는다. 새 커밋이 와도 멈추지 않는다(구운 층은 다음 커밋에도 쓴다). 낡은 커밋이면
+    다음 분기가 멈춘다.
     """
     job = state["job"]
     ensure_checkout(ctx, job)
-    if not uses_plan(ctx.worktree):
-        return {}
     progress(ctx, job, "환경 준비")
-    rt = doc_runtime(ctx, state)
+    return {"env": environment_for(ctx, state, builtin=builtin)}
+
+
+def environment_for(ctx: FlowContext, state: FlowState, *, builtin: BuiltinFn) -> EnvRef:
+    """이 작업의 base를 돌릴 환경의 참조. 상태에 정해 둔 것이 있으면 그것이고, 정하지
+    못했던 것(호출 상한 등)은 다시 정한다."""
+    if isinstance(known := state.get("env"), EnvPlanned):
+        return known
+    job, rt = state["job"], doc_runtime(ctx, state)
     with keep_alive(ctx):
         plan = plan_environment(
             ctx.worktree, job.base_sha, store=rt.store, budget=rt.budget, model=rt.models.env,
-            read_code=rt.backend.reading, limits=default_limits(), names=ctx.sandbox_names,
-            cache=cache_dir(ctx.data_dir, job.repo),
+            read_code=rt.backend.reading, limits=default_limits(), builtin=builtin,
+            names=ctx.sandbox_names, cache=cache_dir(ctx.data_dir, job.repo),
         )  # fmt: skip
-    return {"env": use.ref_of(plan)}
+    return use.ref_of(plan)
 
 
 def test(ctx: FlowContext, state: FlowState, *, tests_for: TestsFn) -> FlowState:

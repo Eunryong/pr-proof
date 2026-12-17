@@ -1,5 +1,5 @@
 """PR 흐름에서 환경 처방을 쓴다: 처방 정하기의 결과를 상태의 참조로 바꾸고, 그 참조의 처방으로 PR
-head를 돌린다 (DESIGN 4.5 "Python 프로필이 돌릴 것이 없는 저장소").
+head를 돌린다 (DESIGN 4.5 "환경 처방으로 돌리는 테스트").
 
 처방 본문은 상태에 넣지 않고 env_plans에서 id로 다시 읽는다. 행은 지우지 않으므로 재개한 흐름도 같은
 처방을 읽는다. 시스템 층과 덮어쓰기 파일은 늘 저장한 처방에서 온다. 의존성 층의 입력만 PR이 바꿀 수
@@ -15,8 +15,8 @@ from app.worker.env.install import Limits, default_limits, ensure_layers
 from app.worker.env.install_pure import BakeFailed
 from app.worker.env.plan import EnvPlan, EnvReady, EnvUnplanned
 from app.worker.env.plan_pure import BaseRun, base_run_from_json
-from app.worker.env.recipe_pure import EnvRecipe, validate
-from app.worker.env.run import open_environment
+from app.worker.env.recipe_pure import Builtin, EnvRecipe, Recipe, validate
+from app.worker.env.run import run_recipe
 from app.worker.env.use_pure import (
     EnvPlanned,
     EnvRef,
@@ -55,7 +55,7 @@ def ref_of(plan: EnvPlan) -> EnvRef:
             return EnvSkipped(unplanned_reason(kind, reason, rounds=len(rounds), last_round=last))
 
 
-def stored(store: Store, plan_id: int) -> tuple[EnvRecipe, BaseRun] | None:
+def stored(store: Store, plan_id: int) -> tuple[Recipe, BaseRun] | None:
     """저장한 처방과 그 처방을 확인할 때의 base 실행. 행이 없거나 지금의 검사를 지나지 못하면
     None."""
     entry = store.env_plan(plan_id)
@@ -77,7 +77,7 @@ def prepare(
     head_sha: str,
     trusted: bool,
     cache: Path | None = None,
-) -> PlannedRun | EnvSkipped:
+) -> PlannedRun | Builtin | EnvSkipped:
     """상태의 참조를 돌릴 수 있는 값으로. 상한은 처방을 확인할 때와 같은 기본값이다."""
     match ref:
         case EnvSkipped():
@@ -86,8 +86,11 @@ def prepare(
             found = stored(store, plan_id)
             if found is None:
                 return EnvSkipped(unreadable_reason(plan_id))
+            recipe = found[0]
+            if isinstance(recipe, Builtin):
+                return recipe
             limits = default_limits()
-            return PlannedRun(plan_id, found[0], base_sha, head_sha, trusted, limits, cache)
+            return PlannedRun(plan_id, recipe, base_sha, head_sha, trusted, limits, cache)
 
 
 def view(store: Store, use: EnvUse | None) -> EnvView | None:
@@ -95,7 +98,9 @@ def view(store: Store, use: EnvUse | None) -> EnvView | None:
     if use is None:
         return None
     found = stored(store, use.plan_id)
-    return None if found is None else EnvView(found[0], found[1], use)
+    if found is None or isinstance(found[0], Builtin):
+        return None
+    return EnvView(found[0], found[1], use)
 
 
 def run_planned(
@@ -122,10 +127,9 @@ def run_planned(
     if isinstance(layers, BakeFailed):
         return bake_failed_run(layers, use)
     use = replace(use, layers=tuple((layer.name, layer.reused) for layer in layers.layers))
-    with open_environment(
-        layers, recipe, worktree, planned.limits, names=names, job_id=job_id
-    ) as box:
-        run = box.run(is_stale=is_stale)
+    run = run_recipe(
+        layers, recipe, worktree, planned.limits, names=names, job_id=job_id, is_stale=is_stale
+    )
     return replace(run, env=use)
 
 

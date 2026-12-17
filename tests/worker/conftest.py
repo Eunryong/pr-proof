@@ -8,6 +8,7 @@ import pytest
 
 from app.shared import config, state_keys_pure
 from app.shared.other_server_pure import Server
+from app.worker import flow_nodes
 from app.worker.config import base_config
 from app.worker.config.access_pure import AccessSettings
 from app.worker.deps import Deps
@@ -18,7 +19,7 @@ from app.worker.store.state import Store
 
 from ..redis_stand_ins import MemoryKeys
 from .git.test_github import FakeGh
-from .helpers import BASE, HEAD, ME, ME_VERSION
+from .helpers import BASE, HEAD, ME, ME_VERSION, builtin_planned
 
 
 @pytest.fixture
@@ -44,11 +45,13 @@ def _env(tmp_path: Path, monkeypatch, redis):
     def fake_checkout(data_dir, repo_name, pr_number, head_sha, base_sha, **kwargs):
         path = tmp_path / "wt"
         path.mkdir(exist_ok=True)
-        # Python 프로필이 돌릴 저장소로 둔다. 환경 처방으로 가는 흐름은 tests/worker/env가 본다
         (path / "app.py").touch()
         yield Checkout(path=path, head_sha=head_sha, base_sha=base_sha, merge_base=base_sha)
 
     monkeypatch.setattr(repo, "checkout", fake_checkout)
+    # 모델이 파이프라인의 Python 실행 방법을 고른 저장소로 둔다. 환경을 정하는 흐름은
+    # tests/worker/env가 본다
+    monkeypatch.setattr(flow_nodes, "plan_environment", builtin_planned)
     # 실제 ~/.config/pipeline의 비밀값을 읽지 않게 빈 설정 폴더를 쓴다
     monkeypatch.setenv(config.CONFIG_DIR_ENV, str(tmp_path / "config"))
     monkeypatch.setattr(base_config, "load", lambda *a, **k: BASE)
