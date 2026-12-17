@@ -2,9 +2,10 @@
 프로그램이 그 처방을 base에서 굽고 돌려 확인한다. 틀리면 그 결과를 다음 회차에 주고 고치게 한다.
 
 모델은 base 커밋의 side worktree를 복사한 모델 폴더를 읽기 도구로 읽는다(`ModelBackend.reading`,
-claude 구현은 Read·Grep·Glob만, 8.4). 읽을 파일은 모델이 스스로 찾는다. 프로그램이 "빌드 파일
-이름"을 골라 주면 그것이 새 고정 목록이 되고, 명령이 문서나 스크립트에만 적힌 저장소에서 명령을
-놓친다.
+claude 구현은 Read·Grep·Glob, 8.4). 그리고 같은 커밋의 복사본이 든 일회용 컨테이너에서 명령을 직접
+돌려 본다(`workbench.py`): 저장소의 글대로 설치하고 빌드·테스트해 보고, 된 방법을 처방으로 쓴다.
+읽을 파일은 모델이 스스로 찾는다. 프로그램이 "빌드 파일 이름"을 골라 주면 그것이 새 고정 목록이
+되고, 명령이 문서나 스크립트에만 적힌 저장소에서 명령을 놓친다.
 PR의 diff, 설명, 코멘트는 이 단계에 주지 않는다.
 
 회차는 공용 틀(`model/loop.py`)의 write → verify다. write는 모델 호출 하나, verify는 처방 검사, 층
@@ -29,11 +30,13 @@ from app.worker.env.install_pure import BakeFailed
 from app.worker.env.plan_pure import (
     ANSWER_SCHEMA,
     CALL_BUDGET_USD,
+    MAX_COMMANDS,
     MAX_ROUNDS,
     MAX_TOOL_USES,
     PROMPT_VERSION,
     RED_NOT_ALLOWED,
     SYSTEM_PROMPT,
+    THINKING_TIMEOUT_S,
     Answer,
     BaseIsRed,
     BaseRun,
@@ -58,6 +61,7 @@ from app.worker.env.plan_pure import (
 )
 from app.worker.env.recipe_pure import EnvRecipe, recipe_json, validate
 from app.worker.env.run import open_environment
+from app.worker.env.workbench import opened as open_workbench
 from app.worker.git import repo
 from app.worker.git.git_pure import TreeEntry
 from app.worker.model.loop import (
@@ -68,6 +72,7 @@ from app.worker.model.loop import (
     WriteResult,
     build_loop,
 )
+from app.worker.model.mcp_pure import ToolLimits
 from app.worker.model.model_backend import AskModel, ReadCode
 from app.worker.sandbox import docker_cli
 from app.worker.store.budget import CallBudget
@@ -164,7 +169,14 @@ def plan_environment(
         install_timeout_s=limits.install_timeout_s,
         step_timeout_s=limits.step_timeout_s,
     )
-    with repo.side_worktree(worktree, base_sha) as side, read_code(side) as ask:
+    # 회차마다 모델 호출 하나와 층 둘의 굽기, 실행 단계들이 있다
+    round_s = THINKING_TIMEOUT_S + 4 * limits.install_timeout_s
+    commands = ToolLimits(calls=MAX_COMMANDS, seconds=limits.install_timeout_s)
+    with (
+        repo.side_worktree(worktree, base_sha) as side,
+        open_workbench(side, limits, lifetime_s=MAX_ROUNDS * round_s, names=names) as bench,
+        read_code(side, command=bench.run, limits=commands) as ask,
+    ):
         planner = _Planner(side, base_sha, ask, root, platform, store=store, budget=budget,
                            model=model, run_recipe=run_recipe, start=start)  # fmt: skip
         return planner.run()
@@ -367,6 +379,7 @@ class _Planner:
             model=self.model,
             max_budget_usd=CALL_BUDGET_USD,
             max_tool_uses=MAX_TOOL_USES,
+            timeout=THINKING_TIMEOUT_S + self.platform.install_timeout_s,
         )
         log.info("환경 처방 %d회차 호출: 도구 %d회, 읽은 경로 %s, 입력 %s, 출력 %s토큰", number,
                  result.tool_uses, list(result.reads), result.input_tokens,

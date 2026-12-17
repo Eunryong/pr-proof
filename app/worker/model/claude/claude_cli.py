@@ -1,14 +1,21 @@
 """claude CLI 호출 (docs/DESIGN.md 8.4). 모델 구현 `claude_backend.ClaudeCliBackend`의 아래층이다.
 호출하는 쪽은 이 모듈이 아니라 `model_backend.ModelBackend`를 쓴다.
 
-호출 모양은 넷이다. 수정 작성은 모델 폴더를 cwd로 파일 도구 다섯 개와 파이프라인 도구 둘(규칙 검사,
-테스트)을 주고(`fix_tools`), 파이프라인 도구가 없는 수정 작성은 파일 도구만 준다(`file_tools`).
-위반 판단은 모델 폴더를 cwd로 읽기 도구 셋(Read, Grep, Glob)만 주고 구조화 출력을 받는다
-(`read_tools`: `run_structured`에 `read_in`을 준 호출). 나머지 단계는 빈 임시 폴더를 cwd로 도구
-없이 부르고 구조화 출력을 받는다(`no_tools`). 모두 권한을 제한한 같은 옵션 위에 모양별 옵션을
-더한다. 모델과 호출당 예산은 호출하는 쪽이 정한다.
+호출 모양은 다섯이다.
+
+- `fix_tools`: 수정 작성. 모델 폴더를 cwd로 파일 도구 다섯 개와 파이프라인 도구 둘(규칙 검사,
+  테스트)을 준다.
+- `file_tools`: 파이프라인 도구가 없는 수정 작성. 파일 도구만 준다.
+- `read_tools`: 위반 판단 등. 모델 폴더를 cwd로 읽기 도구 셋(Read, Grep, Glob)만 주고 구조화 출력을
+  받는다(`run_structured`에 `read_in`을 준 호출).
+- `command_tools`: 환경 처방 정하기. `read_tools`에 샌드박스의 명령 실행 도구를 더한다(`read_in`에
+  `mcp_config`가 있는 호출).
+- `no_tools`: 나머지 단계. 빈 임시 폴더를 cwd로 도구 없이 부르고 구조화 출력을 받는다.
+
+모두 권한을 제한한 같은 옵션 위에 모양별 옵션을 더한다. 모델과 호출당 예산은 호출하는 쪽이 정한다.
 파이프라인 도구는 파이프라인이 띄우는 stdio MCP 서버 하나로만 준다(`--mcp-config`와
-`--strict-mcp-config`). 모델에게 명령 실행 도구는 주지 않는다.
+`--strict-mcp-config`). CLI의 내장 명령 실행 도구(Bash)는 호스트에서 돌므로 주지 않는다. 명령은
+파이프라인 도구로 샌드박스 컨테이너 안에서만 돈다.
 """
 
 import json
@@ -23,7 +30,7 @@ from pathlib import Path
 from typing import Final, Literal
 
 from app.worker.model import usage_limit_pure
-from app.worker.model.mcp_pure import TOOL_NAMES
+from app.worker.model.mcp_pure import COMMAND_TOOL_NAME, TOOL_NAMES
 
 # FIX_TOOLS_TIMEOUT_S, AIEnvironmentError는 이 모듈에서 import하던 이름이라 다시 내보낸다
 # (정의는 구현에 묶이지 않은 `model_backend`로 옮겼다)
@@ -63,13 +70,14 @@ FILE_TOOLS: Final = "Read,Grep,Glob,Write,Edit"
 # 읽기만 하는 모양의 도구. 쓰기 도구와 명령 실행 도구는 없다
 READ_TOOLS: Final = "Read,Grep,Glob"
 PIPELINE_TOOLS: Final = ",".join(TOOL_NAMES)
-CallShape = Literal["file_tools", "fix_tools", "read_tools", "no_tools"]
+CallShape = Literal["file_tools", "fix_tools", "read_tools", "command_tools", "no_tools"]
 # --tools는 내장 도구만 고른다. MCP 도구는 --mcp-config의 서버에서 오고, dontAsk 모드에서는
 # --allowedTools에 이름이 있어야 부를 수 있다
 _SHAPE_ARGS: Final[Mapping[str, tuple[str, ...]]] = {
     "file_tools": ("--tools", FILE_TOOLS, "--allowedTools", FILE_TOOLS),
     "fix_tools": ("--tools", FILE_TOOLS, "--allowedTools", f"{FILE_TOOLS},{PIPELINE_TOOLS}"),
     "read_tools": ("--tools", READ_TOOLS, "--allowedTools", READ_TOOLS),
+    "command_tools": ("--tools", READ_TOOLS, "--allowedTools", f"{READ_TOOLS},{COMMAND_TOOL_NAME}"),
     "no_tools": ("--tools", ""),
 }
 # --json-schema를 주면 CLI가 답을 받는 도구 하나를 스스로 더한다. 파일·웹·실행 도구가 아니다
@@ -79,6 +87,9 @@ _SHAPE_TOOLS: Final[Mapping[str, frozenset[str]]] = {
     "file_tools": frozenset(FILE_TOOLS.split(",")),
     "fix_tools": frozenset(FILE_TOOLS.split(",")) | frozenset(TOOL_NAMES),
     "read_tools": frozenset(READ_TOOLS.split(",")) | {STRUCTURED_OUTPUT_TOOL},
+    "command_tools": (
+        frozenset(READ_TOOLS.split(",")) | {COMMAND_TOOL_NAME, STRUCTURED_OUTPUT_TOOL}
+    ),
     "no_tools": frozenset({STRUCTURED_OUTPUT_TOOL}),
 }
 # 읽기 도구 중 경로를 받는 입력 키. Grep·Glob에 경로가 없으면 cwd 전체를 본 것이다
@@ -143,6 +154,7 @@ class ReadFolder:
 
     work: Path  # cwd. worktree의 일반 파일만 복사한 폴더
     settings: Path  # 경로 감시 훅을 건 설정 파일. work 밖에 있다
+    mcp_config: str = ""  # 명령 실행 도구의 서버 (`tool_server`). 없으면 읽기 도구만 준다
 
 
 def claude_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -327,22 +339,28 @@ def run_structured(
     파이프라인의 지시는 system_prompt(--append-system-prompt)로만, 믿지 않는 자료는 prompt(표준
     입력)로만 넘긴다. read_in이 없으면 도구 없이(`no_tools`) 부르고, cwd는 이 호출만의 빈 임시
     폴더라 저장소의 파일·설정이 보이지 않는다. read_in이 있으면 그 폴더를 cwd로 읽기 도구 셋만
-    주고(`read_tools`) 경로 감시 훅의 설정을 `--settings`로 넘긴다. 훅이 돌았는지는 폴더를 연 쪽
+    주고(`read_tools`, `mcp_config`가 있으면 명령 실행 도구를 더한 `command_tools`) 경로 감시 훅의
+    설정을 `--settings`로 넘긴다. 훅이 돌았는지는 폴더를 연 쪽
     (`workdir.reading_folder`)이 확인한다. max_tool_uses는 읽기 도구를 부를 수 있는 횟수이고,
     넘으면 프로세스를 멈추고 TOOL_CAP으로 돌려준다.
     """
     _check_system_prompt(system_prompt)
     shape: CallShape = "no_tools" if read_in is None else "read_tools"
     extra: tuple[str, ...] = () if read_in is None else ("--settings", str(read_in.settings))
+    env = claude_env(environ)
+    if read_in is not None and read_in.mcp_config:
+        shape = "command_tools"
+        extra += ("--mcp-config", read_in.mcp_config)
+        env["MCP_TOOL_TIMEOUT"] = MCP_TOOL_TIMEOUT_MS
     extra += ("--append-system-prompt", system_prompt, "--json-schema", json.dumps(schema))
     args = build_args(shape, model, max_budget_usd, extra)
     watch = _watch_for(shape, None if read_in is None else max_tool_uses)
     try:
         if read_in is None:
             with tempfile.TemporaryDirectory(prefix="claude-no-tools-") as empty:
-                proc = runner(args, prompt, Path(empty), claude_env(environ), timeout, watch)
+                proc = runner(args, prompt, Path(empty), env, timeout, watch)
         else:
-            proc = runner(args, prompt, read_in.work, claude_env(environ), timeout, watch)
+            proc = runner(args, prompt, read_in.work, env, timeout, watch)
     except subprocess.TimeoutExpired:
         return _structured_failure(AIErrorKind.TIMEOUT, f"{timeout:g}초 안에 끝나지 않음")
     except ToolListMismatch as e:
@@ -517,10 +535,14 @@ def folder_relative(path: str, cwd: Path) -> str | None:
 
 def read_paths(stdout: str, cwd: Path) -> tuple[str, ...]:
     """모델이 Read·Grep·Glob에 준 경로 (cwd 기준, 이름순, 겹침 없음). 경로가 없는 Grep·Glob은
-    cwd 전체(".")다. cwd 밖의 경로는 훅이 거부했으므로 넣지 않는다."""
+    cwd 전체(".")다. 샌드박스의 명령은 무엇을 읽었는지 알 수 없어 역시 "."이다.
+    cwd 밖의 경로는 훅이 거부했으므로 넣지 않는다."""
     found: set[str] = set()
     for line in stdout.splitlines():
         for block in _tool_blocks(_json_object(line)):
+            if block.get("name") == COMMAND_TOOL_NAME:
+                found.add(".")
+                continue
             key = _READ_PATH_KEYS.get(str(block.get("name", "")))
             tool_input = block.get("input")
             if key is None or not isinstance(tool_input, dict):

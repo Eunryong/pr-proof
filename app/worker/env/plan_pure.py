@@ -32,12 +32,17 @@ from app.worker.testing.test_run_pure import RunStatus, StepRun, TestReport, Tes
 # write → verify를 도는 회차. 첫 처방, 고침 둘. 소유자가 정한 값 (pr-proof#107 합친 설계)
 MAX_ROUNDS: Final = 3
 # 호출 하나의 claude `--max-budget-usd`. 이 단계는 hunk 하나가 아니라 저장소의 빌드 설정 전체를
-# 읽고 덮어쓰기 파일의 내용까지 쓰므로 위반 판단(1.00)의 두 배다
-CALL_BUDGET_USD: Final = 2.00
+# 읽고, 샌드박스에서 설치하고 돌려 보고, 덮어쓰기 파일의 내용까지 쓴다. 첫 값이다
+CALL_BUDGET_USD: Final = 5.00
+# 호출 하나에서 샌드박스의 명령을 돌릴 수 있는 횟수. 첫 값이고 실제 저장소에서 재어 고친다. 넘으면
+# 호출이 끊기지 않고 마무리하라는 글을 받는다
+MAX_COMMANDS: Final = 80
 # 호출 하나에서 읽기 도구를 부를 수 있는 횟수. DemoCue의 손으로 쓴 처방은 파일 아홉 개(빌드
 # 설정, 매니페스트, 포트 둘, 문서, 린트 스크립트)에 기댔고, 그것을 찾는 Glob·Grep까지 위반
-# 판단(20)의 두 배
-MAX_TOOL_USES: Final = 40
+# 판단(20)의 두 배. 명령 실행은 여기에 더한다
+MAX_TOOL_USES: Final = 40 + MAX_COMMANDS
+# 호출 하나의 시간에서 명령을 빼고 모델이 쓰는 몫(초)
+THINKING_TIMEOUT_S: Final = 900
 # 프롬프트에 넣는 루트 항목 수. 모델은 나머지를 Glob으로 찾는다
 MAX_ROOT_ENTRIES: Final = 300
 # 피드백에 이름을 적는 실패한 테스트 수

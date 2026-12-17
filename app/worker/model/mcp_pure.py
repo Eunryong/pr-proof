@@ -1,21 +1,23 @@
-"""수정 작성의 모델이 부르는 파이프라인 도구의 MCP 메시지 (docs/DESIGN.md 4.7, 8.4).
+"""모델이 부르는 파이프라인 도구의 MCP 메시지 (docs/DESIGN.md 4.5, 4.7, 8.4).
 
 claude CLI가 띄우는 stdio MCP 서버(`mcp_relay.py`)는 줄을 워커로 넘기기만 하고, 메시지의 뜻은 여기서
-정한다. 도구는 둘이고 인자는 없거나 좁다. 도구를 실제로 돌리는 함수는 부르는 쪽이 넘긴다
-(`app/worker/model/claude/tool_server.py`). 외부 호출이 없다. 수정 작성(`app/worker/fix/`)과 claude
-호출 (`app/worker/model/`)이 같이 쓴다.
+정한다. 수정 작성은 규칙 검사와 테스트를, 환경 처방 정하기는 샌드박스의 명령 실행을 받는다.
+도구를 실제로 돌리는 함수는 부르는 쪽이 넘긴다(`app/worker/model/claude/tool_server.py`). 외부
+호출이 없다.
 """
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import Final
 
 SERVER: Final = "proof"
 CHECK_RULES: Final = "check_rules"
 RUN_TESTS: Final = "run_tests"
+RUN_COMMAND: Final = "run_command"
 # claude가 MCP 도구에 붙이는 이름. 도구 목록 확인(T25)과 경로 감시 훅이 이 이름을 안다
 TOOL_NAMES: Final = (f"mcp__{SERVER}__{CHECK_RULES}", f"mcp__{SERVER}__{RUN_TESTS}")
+COMMAND_TOOL_NAME: Final = f"mcp__{SERVER}__{RUN_COMMAND}"
 STATE_TYPES: Final = (("app.worker.model.mcp_pure", "ToolUsage"),)
 # 호출 하나(claude 한 번) 안의 상한 (9.2). 넘으면 도구를 돌리지 않고 "상한에 닿음"을 돌려준다
 MAX_TOOL_CALLS: Final = 24
@@ -46,6 +48,23 @@ TOOLS: Final = (
             "additionalProperties": False,
         },
     },
+    {
+        "name": RUN_COMMAND,
+        "description": (
+            "일회용 샌드박스 컨테이너에서 셸 명령을 돌리고 종료 코드와 출력을 돌려준다. 저장소의 "
+            "복사본이 /work에 있다. 설치한 것과 바꾼 파일은 다음 명령에도 남고, 셸의 변수와 cd는 "
+            "남지 않는다. image를 주면 그 이미지로 컨테이너를 새로 띄운다(앞의 것은 사라진다)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "sh -c로 돌릴 명령"},
+                "image": {"type": "string", "description": "새로 띄울 컨테이너의 시작 이미지"},
+            },
+            "required": ["command"],
+            "additionalProperties": False,
+        },
+    },
 )
 
 
@@ -57,21 +76,23 @@ class ToolLimits:
 
 @dataclass(frozen=True)
 class ToolUsage:
-    """수정 작성 호출들 안의 도구 호출 (9.4). limited는 상한에 닿아 돌리지 않은 호출이 있었다."""
+    """모델 호출들 안의 도구 호출 (9.4). limited는 상한에 닿아 돌리지 않은 호출이 있었다."""
 
     check_rules: int = 0
     run_tests: int = 0
     seconds: float = 0.0
     limited: bool = False
+    run_command: int = 0
 
     @property
     def calls(self) -> int:
-        return self.check_rules + self.run_tests
+        return self.check_rules + self.run_tests + self.run_command
 
     def __add__(self, other: "ToolUsage") -> "ToolUsage":
         return ToolUsage(
             self.check_rules + other.check_rules, self.run_tests + other.run_tests,
             self.seconds + other.seconds, self.limited or other.limited,
+            self.run_command + other.run_command,
         )  # fmt: skip
 
 
@@ -94,6 +115,10 @@ def tool_arguments(name: str, raw: object) -> dict[str, str] | None:
     if name == RUN_TESTS:
         code = args.get("code", "now")
         return {"code": code} if set(args) <= {"code"} and code in ("now", "before") else None
+    if name == RUN_COMMAND:
+        texts = all(isinstance(v, str) and v.strip() and "\0" not in v for v in args.values())
+        narrow = "command" in args and set(args) <= {"command", "image"}
+        return dict(args) if narrow and texts else None
     return None
 
 
@@ -115,8 +140,9 @@ def _text(text: str, *, error: bool = False) -> dict:
 Call = Callable[[str, Mapping[str, str]], tuple[str, bool]]
 
 
-def respond(line: str, call: Call) -> dict | None:
-    """요청 한 줄에 대한 응답. 알림(id 없음)과 읽지 못한 줄에는 답하지 않는다."""
+def respond(line: str, call: Call, names: Collection[str]) -> dict | None:
+    """요청 한 줄에 대한 응답. names는 이 호출에 준 도구의 이름이다. 알림(id 없음)과 읽지 못한
+    줄에는 답하지 않는다."""
     try:
         message = json.loads(line)
     except ValueError:
@@ -134,7 +160,7 @@ def respond(line: str, call: Call) -> dict | None:
     if method == "ping":
         return _result(mid, {})
     if method == "tools/list":
-        return _result(mid, {"tools": list(TOOLS)})
+        return _result(mid, {"tools": [t for t in TOOLS if t["name"] in names]})
     if method == "tools/call" and isinstance(params, dict):
         name = params.get("name")
         args = tool_arguments(name, params.get("arguments")) if isinstance(name, str) else None

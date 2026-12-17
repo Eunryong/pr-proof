@@ -41,6 +41,7 @@ from typing import Final
 from app.worker.git import repo
 from app.worker.model.claude import claude_cli, tool_server
 from app.worker.model.claude.tool_server import Handler
+from app.worker.model.mcp_pure import RUN_COMMAND, ToolLimits
 from app.worker.model.model_backend import AIErrorKind, AskModel, EditResult, StructuredResult
 from app.worker.sandbox.container import OUT_DIR
 
@@ -257,20 +258,34 @@ def _failed(result: EditResult, kind: AIErrorKind, detail: str) -> EditResult:
 
 
 @contextmanager
-def reading_folder(worktree: Path, ask: AskModel) -> Iterator[AskModel]:
+def reading_folder(
+    worktree: Path,
+    ask: AskModel,
+    *,
+    command: Handler | None = None,
+    limits: ToolLimits | None = None,
+) -> Iterator[AskModel]:
     """worktree의 일반 파일만 복사한 모델 폴더를 열고, 그 폴더에서 읽기 도구로 묻는 함수를 준다.
     ask는 `claude_cli.run_structured`의 모양이다(`read_in`을 받는다). claude 구현의 `reading`이다.
 
     폴더 하나를 블록 안의 호출들이 같이 쓰고 블록이 끝나면 지운다. 모델에게는 쓰기 도구가 없고,
     폴더에서 무엇이 바뀌어도 worktree에 적용하지 않는다. 호출마다 경로 감시 훅의 기록이 모델이 부른
     도구 수만큼 늘었는지 보고, 모자라면 답을 버리고 TOOLS 오류로 돌려준다(수정 작성과 같은 확인).
+
+    command(샌드박스에서 명령을 돌리는 함수)가 있으면 호출마다 도구 서버를 열어 명령 실행 도구를
+    더 준다. limits는 호출 하나의 명령 수와 시간의 상한이다.
     """
     with model_folder(worktree, repo.list_files(worktree)) as folder:
-        where = claude_cli.ReadFolder(folder.work, folder.settings)
 
         def ask_in_folder(prompt: str, **kwargs: object) -> StructuredResult:
             before = folder.hook_calls()
-            result = ask(prompt, read_in=where, **kwargs)
+            where = claude_cli.ReadFolder(folder.work, folder.settings)
+            if command is None:
+                result = ask(prompt, read_in=where, **kwargs)
+            else:
+                with tool_server.serving({RUN_COMMAND: command}, limits) as server:
+                    where = replace(where, mcp_config=server.config)
+                    result = ask(prompt, read_in=where, **kwargs)
             ran = folder.hook_calls() - before
             if result.error != AIErrorKind.TOOLS and ran < result.tool_uses:
                 detail = f"경로 감시 훅이 돌지 않음: 도구 호출 {result.tool_uses}건, 훅 {ran}건"

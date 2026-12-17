@@ -1,9 +1,10 @@
-"""수정 작성의 모델이 부르는 파이프라인 도구의 서버 (docs/DESIGN.md 4.7, 8.4).
+"""모델이 부르는 파이프라인 도구의 서버 (docs/DESIGN.md 4.7, 8.4).
 
 claude 호출 하나 동안 워커 안에 Unix 소켓을 열고, CLI가 띄운 `mcp_relay.py`가 넘기는 MCP 요청에
-답한다. 도구의 구현은 부르는 쪽이 넘기는 함수(파이프라인의 코드)다. 모델에게 명령 실행을 주지
-않는다. 도구는 한 번에 하나씩 돈다(같은 worktree와 샌드박스를 쓴다). 호출 수와 시간이 상한에 닿으면
-도구를 돌리지 않고 "상한에 닿음"을 돌려주며, claude 호출은 정상으로 끝난다.
+답한다. 도구의 구현은 부르는 쪽이 넘기는 함수다. 명령 실행 도구의 명령은 샌드박스 컨테이너
+안에서만 돈다(`app/worker/env/workbench.py`). 도구는 한 번에 하나씩 돈다(같은 worktree와 샌드박스를
+쓴다). 호출 수와 시간이 상한에 닿으면 도구를 돌리지 않고 "상한에 닿음"을 돌려주며, claude 호출은
+정상으로 끝난다.
 """
 
 import json
@@ -42,6 +43,7 @@ class _Counter:
             run_tests=self.counts.get(mcp_pure.RUN_TESTS, 0),
             seconds=round(self.seconds, 1),
             limited=self.limited,
+            run_command=self.counts.get(mcp_pure.RUN_COMMAND, 0),
         )
 
 
@@ -83,7 +85,7 @@ class ToolServer:
         write_lock = threading.Lock()
 
         def answer(line: str) -> None:
-            reply = mcp_pure.respond(line, self.call)
+            reply = mcp_pure.respond(line, self.call, self._handlers)
             if reply is None:
                 return
             data = (json.dumps(reply, ensure_ascii=False) + "\n").encode()

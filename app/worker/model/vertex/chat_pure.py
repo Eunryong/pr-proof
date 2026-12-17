@@ -209,12 +209,16 @@ def final_answer_messages(messages: Sequence[Mapping[str, object]]) -> list[dict
     return [*(dict(m) for m in messages), {"role": "user", "content": FINAL_ANSWER_PROMPT}]
 
 
-def reading_system_prompt(system_prompt: str) -> str:
-    """`reading` 호출에서 읽기 도구의 사용을 안내하는 시스템 프롬프트. 최종 답은 읽기가 끝난 뒤
-    스키마를 강제한 턴에서 따로 받는다."""
+def reading_system_prompt(system_prompt: str, commands: Sequence[str] = ()) -> str:
+    """`reading` 호출에서 읽기 도구와 commands(명령 실행 도구의 이름)의 사용을 안내하는 시스템
+    프롬프트. 최종 답은 읽기가 끝난 뒤 스키마를 강제한 턴에서 따로 받는다."""
+    how = "필요한 파일은 `read_file`, `grep`, `glob` 도구로만 읽는다. 더 읽을 것이"
+    if commands:
+        names = ", ".join(f"`{name}`" for name in commands)
+        how = f"파일은 `read_file`, `grep`, `glob` 도구로 읽고 명령은 {names}로 돌린다. 더 할 것이"
     return (
         f"{system_prompt}\n\n"
-        "필요한 파일은 `read_file`, `grep`, `glob` 도구로만 읽는다. 더 읽을 것이 없으면 도구를 "
+        f"{how} 없으면 도구를 "
         '부르지 말고 "읽기 끝"이라고만 답한다. 최종 답은 그다음에 따로 묻는다.'
     )
 
