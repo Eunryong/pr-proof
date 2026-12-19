@@ -41,7 +41,9 @@ def from_config(model: ModelConfig) -> ModelBackend:
     if model.backend == CLAUDE_CLI:
         return ClaudeCliBackend()
     if model.backend == VERTEX and model.vertex is not None:
-        return VertexBackend(settings=model.vertex)
+        # 단계의 모델 이름은 claude의 이름이라 Vertex에 없다. 사용량 한도에 닿아 넘어갈 때
+        # (`usage_fallback`)와 같이 설정의 Gemini 모델로 부른다
+        return VertexBackend(settings=model.vertex, model_override=model.vertex.model)
     known = ", ".join(KNOWN)
     raise UnknownBackend(f"모르는 모델 구현 {model.backend!r}: 쓸 수 있는 것은 {known}")
 
