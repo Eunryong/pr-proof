@@ -23,6 +23,7 @@ from app.worker.env.plan import EnvReady, plan_environment
 from app.worker.git import repo
 from app.worker.store.budget import CallBudget
 from app.worker.store.state import Store
+from app.worker.testing.test_run_pure import TestRun
 from tests.sandbox_names import TEST_NAMES
 
 from ... import real_vertex
@@ -77,6 +78,11 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()  # fmt: skip
 
 
+def _no_builtin(side: Path) -> TestRun:
+    """C 저장소라 Python 실행 방법을 고르면 실행하지 못한 것으로 돌려준다."""
+    return TestRun(verdict="unrunnable", unrunnable_why="Python 실행 방법으로 돌릴 것이 없다")
+
+
 def test_model_plans_a_c_repository_that_assumes_macos_and_base_passes(tmp_path: Path) -> None:
     clone = tmp_path / "hello-z"
     clone.mkdir()
@@ -93,7 +99,7 @@ def test_model_plans_a_c_repository_that_assumes_macos_and_base_passes(tmp_path:
         budget = CallBudget(store, "o/hello-z", 0, base, CallSettings())
         return plan_environment(clone, base, store=store, budget=budget, model=MODEL,
                                 read_code=real_vertex.backend().reading, limits=LIMITS,
-                                names=TEST_NAMES)  # fmt: skip
+                                builtin=_no_builtin, names=TEST_NAMES)  # fmt: skip
 
     first = plan()
     assert isinstance(first, EnvReady), first
