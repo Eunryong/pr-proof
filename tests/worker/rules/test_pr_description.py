@@ -1,7 +1,7 @@
 """PR 설명 확인의 실행 코드 (docs/DESIGN.md 4.5 끝): 모델을 부르지 않는 길. 설명이 비었을 때,
 PR 사실을 읽지 못했을 때, 저장한 답을 다시 쓸 때와 쓰지 않을 때, 호출 상한, 파이프라인 수정안의
 커밋. 변경이 커서 묶음으로 나눌 때는 호출을 나누고 모으는 배선만 본다(정해 둔 답을 돌려준다).
-모델의 판단은 test_pr_description_real_cli.py가 실제 모델로 본다."""
+모델의 판단은 test_pr_description_real_model.py가 실제 모델로 본다."""
 
 import subprocess
 from pathlib import Path

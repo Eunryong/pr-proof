@@ -3,7 +3,7 @@
 아래)로 나오고, `.pipeline.yaml`로 끌 수 있다.
 
 실제 git 체크아웃(로컬 원격), 실제 SQLite. 테스트 실행과 GitHub만 가짜다. 모델은 부르지 않는 경우만
-본다(연결된 이슈가 없음, 호출 상한). 모델을 부르는 경우는 test_linked_issues_real_cli.py가 본다.
+본다(연결된 이슈가 없음, 호출 상한). 모델을 부르는 경우는 test_linked_issues_real_model.py가 본다.
 """
 
 from dataclasses import replace

@@ -1,4 +1,5 @@
-"""실제 claude CLI로 확인한다: PR 설명 확인이 PR 글과 diff를 견주어 어긋난 곳만 답한다 (4.5 끝).
+"""실제 모델(Vertex AI의 Gemini, `tests/real_vertex.py`)로 확인한다: PR 설명 확인이 PR
+글과 diff를 견주어 어긋난 곳만 답한다 (4.5 끝).
 
 작은 저장소 하나에서 네 경우를 본다. 모두 같은 base에서 갈라진 PR 커밋 하나다.
 
@@ -25,7 +26,6 @@ import pytest
 
 from app.worker.config.repo_config_pure import CallSettings
 from app.worker.git import repo
-from app.worker.model.claude.claude_backend import ClaudeCliBackend
 from app.worker.report import pr_description_report_pure as shown
 from app.worker.rules import pr_description
 from app.worker.rules.pr_check_pure import Commit, PrFacts
@@ -33,6 +33,7 @@ from app.worker.rules.pr_description_pure import PrDescription
 from app.worker.store.budget import CallBudget
 from app.worker.store.state import Store
 
+from ... import real_vertex
 from ...redis_stand_ins import MemoryKeys
 
 REAL_AI_ENV: Final = "PR_PROOF_REAL_AI"
@@ -129,7 +130,7 @@ def _pr(
 def _check(wt: Path, diff: str, facts: PrFacts, store: Store, case: str) -> PrDescription:
     budget = CallBudget(store, "o/r", 1, "a" * 40, CallSettings())
     tools = pr_description.Tools(store=store, budget=budget, model=MODEL,
-                                 read_code=ClaudeCliBackend().reading)  # fmt: skip
+                                 read_code=real_vertex.backend().reading)  # fmt: skip
     out = pr_description.check(facts, diff, wt, tools)
     u = out.usage
     print(f"\n[{case}] 호출 {u.calls}, 저장 {u.cached}, 도구 {u.tool_uses}, 입력 {u.input_tokens}, "
@@ -212,7 +213,7 @@ def test_change_from_a_merged_pipeline_fix_is_not_unrelated(tmp_path: Path, stor
     diff = _git(wt, "diff", "HEAD~2", "HEAD")
     budget = CallBudget(store, "o/r", 1, "a" * 40, CallSettings())
     tools = pr_description.Tools(store=store, budget=budget, model=MODEL,
-                                 read_code=ClaudeCliBackend().reading)  # fmt: skip
+                                 read_code=real_vertex.backend().reading)  # fmt: skip
     pipeline = pr_description.pipeline_diffs(wt, facts)
     assert len(pipeline) == 1 and "TimeoutError" in pipeline[0]
     out = pr_description.check(facts, diff, wt, tools, pipeline=pipeline)
@@ -238,7 +239,7 @@ def test_next_commit_keeps_the_same_mismatch_in_the_same_words(
         head = _git(wt, "rev-parse", "HEAD").strip()
         budget = CallBudget(store, "o/r", 1, head, CallSettings())
         tools = pr_description.Tools(store=store, budget=budget, model=MODEL,
-                                     read_code=ClaudeCliBackend().reading)  # fmt: skip
+                                     read_code=real_vertex.backend().reading)  # fmt: skip
         out = pr_description.check(facts, diff, wt, tools)
         u = out.usage
         print(f"\n[{case}] 호출 {u.calls}, 도구 {u.tool_uses}, 입력 {u.input_tokens}, 출력 "

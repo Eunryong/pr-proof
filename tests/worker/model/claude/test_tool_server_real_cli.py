@@ -1,7 +1,8 @@
 """실제 claude CLI로 확인한다: 수정 작성 호출에 파이프라인 도구 둘이 붙고, 부르면 결과가 돌아온다
 (docs/DESIGN.md 4.7, 8.4, 위협 표 T25).
 
-모델을 실제로 부르므로 `PR_PROOF_REAL_AI=1`일 때만 돈다. 도구의 구현은 정해진 글을 돌려주는 함수로
+claude CLI를 실제로 부르므로 계약 시험과 같이 `PR_PROOF_REAL_AI=1`과
+`PR_PROOF_REAL_CLAUDE=1`일 때만 돈다. 도구의 구현은 정해진 글을 돌려주는 함수로
 바꾼다(샌드박스 없이). 파이프라인이 쓰는 경로 그대로 모델 폴더, 경로 감시 훅, `--restricted`,
 `--strict-mcp-config`, stdio MCP 서버(`mcp_relay.py`)가 한 호출에서 같이 돈다.
 """
@@ -19,6 +20,7 @@ from app.worker.model import mcp_pure
 from app.worker.model.claude import claude_cli, workdir
 
 REAL_AI_ENV: Final = "PR_PROOF_REAL_AI"
+REAL_CLAUDE_ENV: Final = "PR_PROOF_REAL_CLAUDE"
 MARK: Final = "PROOF-TOOL-RESULT-71c2"
 PROMPT: Final = (
     "Call the tool mcp__proof__check_rules once, then call mcp__proof__run_tests once with "
@@ -27,7 +29,8 @@ PROMPT: Final = (
 )
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get(REAL_AI_ENV) != "1", reason=f"{REAL_AI_ENV}=1일 때만 실제 모델을 부른다"
+    os.environ.get(REAL_AI_ENV) != "1" or os.environ.get(REAL_CLAUDE_ENV) != "1",
+    reason=f"{REAL_AI_ENV}=1과 {REAL_CLAUDE_ENV}=1일 때만 claude CLI를 부른다",
 )
 
 

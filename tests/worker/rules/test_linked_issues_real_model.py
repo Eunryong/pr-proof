@@ -1,5 +1,5 @@
-"""실제 claude CLI로 확인한다: 이슈 확인이 이슈가 요구한 것과 diff를 견주어 빠진 것만 답한다 (4.5 끝
-"연결된 이슈 확인", pr-proof#75).
+"""실제 모델(Vertex AI의 Gemini, `tests/real_vertex.py`)로 확인한다: 이슈 확인이 이슈가
+요구한 것과 diff를 견주어 빠진 것만 답한다 (4.5 끝 "연결된 이슈 확인", pr-proof#75).
 
 작은 저장소 하나에서 네 경우를 본다. 모두 같은 base에서 갈라진 PR 커밋 하나이고, 이슈 글은 테스트가
 만든 가짜다(GitHub에 이슈를 만들지 않는다).
@@ -26,13 +26,13 @@ import pytest
 from app.worker.config.repo_config_pure import CallSettings
 from app.worker.git import repo
 from app.worker.git.git_pure import Issue, IssueNote, Linked
-from app.worker.model.claude.claude_backend import ClaudeCliBackend
 from app.worker.report import linked_issues_report_pure as shown
 from app.worker.rules import linked_issues
 from app.worker.rules.linked_issues_pure import LinkedIssues
 from app.worker.store.budget import CallBudget
 from app.worker.store.state import Store
 
+from ... import real_vertex
 from ...redis_stand_ins import MemoryKeys
 
 REAL_AI_ENV: Final = "PR_PROOF_REAL_AI"
@@ -134,7 +134,7 @@ def _linked(body: str, comments: tuple[IssueNote, ...] = ()) -> Linked:
 def _check(wt: Path, diff: str, linked: Linked, store: Store, case: str) -> LinkedIssues:
     budget = CallBudget(store, REPO, 1, "a" * 40, CallSettings())
     tools = linked_issues.Tools(store=store, budget=budget, model=MODEL,
-                                read_code=ClaudeCliBackend().reading)  # fmt: skip
+                                read_code=real_vertex.backend().reading)  # fmt: skip
     out = linked_issues.check(linked, REPO, diff, wt, tools)
     u = out.usage
     print(f"\n[{case}] 호출 {u.calls}, 저장 {u.cached}, 도구 {u.tool_uses}, 입력 {u.input_tokens}, "
