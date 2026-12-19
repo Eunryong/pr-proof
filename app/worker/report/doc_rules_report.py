@@ -19,6 +19,7 @@ from app.worker.core.violation_pure import Violation
 from app.worker.fix.fix_decision_pure import (
     FLAKY_GAP,
     NO_TESTS_GAP,
+    OTHER_LANGUAGE_GAP,
     PLANNED_GAP,
     Decided,
     FixDecision,
@@ -98,7 +99,7 @@ _UNCHECKED_TEXT: Final[Mapping[str, str]] = {
     "run_failed": "검사하지 못함 (검사기 실행 실패)",
 }
 # 체크포인트에 남은 옛 결과의 종류(2026-11-22 전의 "human" 등)는 이 표에 없다. 이번 검사가 확인한
-# 것이 아니므로 확인하지 못한 규칙으로 보이고, `/recheck`가 새 규칙 읽기로 다시 확인한다
+# 것이 아니므로 확인 실패한 규칙으로 보이고, `/recheck`가 새 규칙 읽기로 다시 확인한다
 OLD_KIND_TEXT: Final = "이전 검사의 결과라 이번에 확인하지 못함. `/recheck`로 다시 확인합니다"
 _FAILED_KINDS: Final = frozenset({"model_failed", "tool_unavailable", "run_failed"})
 _CONFIRMED_LABEL: Final[Mapping[str, str]] = {
@@ -107,10 +108,10 @@ _CONFIRMED_LABEL: Final[Mapping[str, str]] = {
 # 모델 판단으로 보낸 까닭 (4.4 "의미 규칙을 모델 판단으로 보내는 때"). none·part 뒤에는 모델이 적은
 # "검사기로 가릴 수 없는 부분"을 붙인다
 _JUDGE_ROUTE_TEXT: Final[Mapping[JudgeRoute, str]] = {
-    "none": "검사기로 가릴 수 없는 규칙이라고 검사기 작성 모델이 답함",
-    "part": "검사기로는 일부만 가릴 수 있다고 검사기 작성 모델이 답함",
-    "examples": "검사기가 예시 확인을 두 번 통과하지 못함",
-    "attempts": "예시를 통과하는 검사기를 만들지 못함",
+    "none": "자동 검사기를 쓰지 않은 까닭: 코드의 모양으로 가릴 수 없는 규칙",
+    "part": "자동 검사기를 쓰지 않은 까닭: 코드의 모양으로는 일부만 가릴 수 있음",
+    "examples": "자동 검사기를 쓰지 않은 까닭: 예시 확인을 두 번 통과하지 못함",
+    "attempts": "자동 검사기를 쓰지 않은 까닭: 예시를 통과하는 검사기를 만들지 못함",
 }
 # 수정 판단이 도구 설정의 규칙 중 도구의 수정이 없는 위반에 적는 까닭 글 (`fix_decision_pure`)
 NO_AUTOFIX_WHY: Final = "도구의 자동 수정이 없음"
@@ -149,6 +150,11 @@ _LEFT_REASON: Final[Mapping[str, tuple[str, str]]] = {
     "no_env": (
         "테스트로 확인할 수 없음",
         "이 저장소의 테스트를 돌릴 수 없어 고친 것을 확인할 수 없으므로 수정안을 만들지 "
+        "않았습니다.",
+    ),
+    "other_language": (
+        "고친 것을 확인할 수 없음",
+        "Python 테스트가 실행하지 않는 파일이라 고친 것을 확인할 수 없으므로 수정안을 만들지 "
         "않았습니다.",
     ),
     "planned": (
@@ -388,7 +394,7 @@ def section(
     rag는 이 검사의 검색 상태다. more는 부르는 쪽이 접는
     블록에 더할 줄(테스트 수, 바뀐 줄 커버리지)이다.
 
-    위반과 확인하지 못한 규칙, 할 일은 펼친 채로 두고, 규칙별 확인 방법과 사용량은 접는 블록 하나에
+    위반과 확인 실패한 규칙, 할 일은 펼친 채로 두고, 규칙별 확인 방법과 사용량은 접는 블록 하나에
     넣는다. 위반이 없으면 펼친 부분이 거의 없다 (4.9).
     """
     changes = source_changes(result.source) if result is not None else []
@@ -472,16 +478,17 @@ def _undecided(o: RuleOutcome, flagged: set[str]) -> bool:
 def _confirmed(
     found: Found, pr: PrChecks | None, answers: Mapping[str, RunAnswer], flagged: set[str]
 ) -> Counter[str]:
-    """확인한 규칙 수를 확인 방법마다 센다. 판단하지 못했거나 이번에 다 보지 못한 규칙은 세지
-    않는다. pr이 None이면 PR 단위 규칙은 세지 않는다."""
+    """확인한 규칙 수를 확인 방법마다 센다. 판단하지 못했거나 이번에 다 보지 못한 규칙, PR이 적용
+    범위를 바꾸지 않아 볼 곳이 없던 규칙은 세지 않는다. pr이 None이면 PR 단위 규칙은 세지 않는다."""
     counts: Counter[str] = Counter()
     seen = ("checked", "not_applicable")
     pr_seen = {r.rule.id for r in pr.results if r.status in seen} if pr else set()
     for o in found.outcomes:
         if isinstance(o, RuleChecked):
             counts["tool"] += 1
-        elif isinstance(o, RuleJudged) and not o.left and not _undecided(o, flagged):
-            counts["model"] += 1
+        elif isinstance(o, RuleJudged):
+            if not o.left and not o.no_target and not _undecided(o, flagged):
+                counts["model"] += 1
         elif o.rule.id in answers and answers[o.rule.id].verdict != "unknown":
             counts["run"] += 1
         elif isinstance(o, RuleUnchecked) and o.kind == "pr" and o.rule.id in pr_seen:
@@ -492,24 +499,32 @@ def _confirmed(
 def _title_line(
     found: Found, pr_checks: PrChecks | None, answers: Mapping[str, RunAnswer]
 ) -> str | None:
-    """결론. 위반이 있으면 건수만, 없으면 몇 개의 규칙을 무엇으로 확인했는지 (4.9). 규칙이 모두 PR
-    단위 규칙이고 그 위반이 따로 된 줄에 나오면 None이다."""
+    """결론: 위반 건수, 확인 실패한 규칙 수, 몇 개의 규칙을 무엇으로 확인했는지 (4.9). 확인 실패가
+    하나라도 있으면 ✅를 쓰지 않는다. 규칙이 모두 PR 단위 규칙이고 그 위반이 따로 된 줄에 나오면
+    None이다."""
     broken = [a for a in answers.values() if a.verdict == "broken"]
-    if found.violations or broken:
-        rules = len({v.rule_id for v in found.violations} | {a.rule.id for a in broken})
-        return f"{VIOLATION} 위반 {len(found.violations) + len(broken)}건 (규칙 {rules}개)"
     pr_apart = pr_checks is not None and bool(pr_checks.violations)
     flagged = {v.rule_id for v in found.violations}
     counts = _confirmed(found, None if pr_apart else pr_checks, answers, flagged)
     pr_rules = len(_unchecked(found.outcomes, frozenset({"pr"}))) if pr_apart else 0
     total, confirmed = len(found.outcomes) - pr_rules, sum(counts.values())
+    no_target = sum(1 for o in found.outcomes if isinstance(o, RuleJudged) and o.no_target)
+    failed = total - confirmed - no_target
+    if found.violations or broken:
+        rules = len({v.rule_id for v in found.violations} | {a.rule.id for a in broken})
+        line = f"{VIOLATION} 위반 {len(found.violations) + len(broken)}건 (규칙 {rules}개)"
+        return f"{line} · 확인 실패 {failed}개" if failed else line
     if pr_apart and not total:
         return None
+    aside = f" · 이 PR에 해당하는 변경이 없는 규칙 {no_target}개" if no_target else ""
     if not confirmed:
-        return f"확인한 규칙 없음 (읽은 규칙 {total}개)"
+        if failed:
+            return f"{VIOLATION} 확인 실패 {failed}개 (읽은 규칙 {total}개){aside}"
+        return f"이 PR에 해당하는 변경이 있는 규칙 없음 (읽은 규칙 {total}개)"
     how = ", ".join(f"{label} {counts[k]}개" for k, label in _CONFIRMED_LABEL.items() if counts[k])
     which = f"규칙 {total}개를" if confirmed == total else f"규칙 {total}개 중 {confirmed}개를"
-    return f"{CLEAN} {'코드 ' if pr_apart else ''}위반 없음 · {which} 확인함 ({how})"
+    clean = f"{'코드 ' if pr_apart else ''}위반 없음 · {which} 확인함 ({how}){aside}"
+    return f"{VIOLATION} 확인 실패 {failed}개 · 나머지는 {clean}" if failed else f"{CLEAN} {clean}"
 
 
 def usage_line(usage: CallUsage) -> str:
@@ -550,7 +565,12 @@ def _how_checked(outcome: RuleOutcome, answers: Mapping[str, RunAnswer] | None =
         left = f", 이번에 판단하지 못한 바뀐 곳 {outcome.left}군데" if outcome.left else ""
         if outcome.undecided:
             left += f", 모델이 판단하지 못한 바뀐 곳 {outcome.undecided}군데"
-        return f"모델 판단 ({why}{left})"
+        if outcome.no_target:
+            return f"이 PR에 해당하는 변경이 없어 보지 않음 ({why})"
+        done = outcome.pairs - outcome.left - outcome.undecided
+        if done <= 0:
+            return f"모델 판단, 확인 실패 ({why}{left})"
+        return f"모델이 바뀐 곳 {done}군데를 직접 읽고 판단함 ({why}{left})"
     answer = (answers or {}).get(outcome.rule.id)
     if answer is not None and answer.unasked:
         return f"테스트·정적 검사 결과로 확인하지 못함: {inline_code(answer.why, MAX_DETAIL_CHARS)}"
@@ -601,6 +621,12 @@ def _judge_gaps(found: Found) -> list[str]:
         for o in failed:
             why = inline_code(o.left_detail, MAX_DETAIL_CHARS)
             lines.append(f"- `{o.rule.id}` {_quote(o.rule)} · {why}")
+    unreadable = [o for o in judged if o.left_kind == "unreadable"]
+    if unreadable:
+        lines += ["", f"바뀐 파일을 읽지 못해 확인 실패한 규칙 {len(unreadable)}개:"]
+        for o in unreadable:
+            file = inline_code(o.left_detail, MAX_DETAIL_CHARS)
+            lines.append(f"- `{o.rule.id}` {_quote(o.rule)} · {file}")
     return lines
 
 
@@ -800,9 +826,10 @@ def _left_reason(d: FixDecision, v: Violation | None) -> tuple[str, str]:
             return _LEFT_REASON["notify_file"]
         return _LEFT_REASON["notify_tool" if d.why == NO_AUTOFIX_WHY else "notify_rule"]
     if reason == "no_safety_net":
-        gap = {NO_TESTS_GAP: "no_tests", FLAKY_GAP: "flaky", PLANNED_GAP: "planned"}.get(
-            d.why, "no_env"
-        )
+        gap = {
+            NO_TESTS_GAP: "no_tests", FLAKY_GAP: "flaky", PLANNED_GAP: "planned",
+            OTHER_LANGUAGE_GAP: "other_language",
+        }.get(d.why, "no_env")  # fmt: skip
         return _LEFT_REASON[gap]
     if reason == "undecided" and d.why in _UNDECIDED:
         return _UNDECIDED[d.why]
@@ -1039,7 +1066,7 @@ def _run_broken(answers: Mapping[str, RunAnswer]) -> list[str]:
 
 
 def _unresolved(found: Found, answers: Mapping[str, RunAnswer], flagged: set[str]) -> list[str]:
-    """확인하지 못한 규칙과 까닭 (4.9). 모델이 보고 판단하지 못한 것, run 규칙을 묻지 못한 것,
+    """확인 실패한 규칙과 까닭 (4.9). 모델이 보고 판단하지 못한 것, run 규칙을 묻지 못한 것,
     체크포인트에 남은 옛 결과. 없으면 이 부분이 없다."""
     lines = []
     for o in found.outcomes:
@@ -1060,7 +1087,7 @@ def _unresolved(found: Found, answers: Mapping[str, RunAnswer], flagged: set[str
             lines.append(head + OLD_KIND_TEXT)
     if not lines:
         return []
-    return ["", f"확인하지 못한 규칙 {len(lines)}개:", *lines]
+    return ["", f"확인 실패한 규칙 {len(lines)}개:", *lines]
 
 
 def _failed(outcomes: Sequence[RuleOutcome]) -> list[str]:

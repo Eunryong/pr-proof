@@ -52,6 +52,8 @@ def test_covered_violation_with_passing_tests_goes_to_the_model() -> None:
          "테스트로 확인할 수 없음 (불안정한 테스트가 있음)"),
         (V, "model", SafetyNet("build_failed"), "tests_failed", "빌드가 실패함"),
         (V, "model", NO_ENV, "no_safety_net", "테스트로 확인할 수 없음 (C++ 환경이 없음)"),
+        (replace(V, file="web/a.ts"), "model", PASSED, "no_safety_net",
+         "고친 것을 확인할 수 없음 (Python 테스트가 실행하지 않는 파일)"),
         (replace(V, mechanical_fix=True), "mechanical", NO_ENV, "no_safety_net",
          "테스트로 확인할 수 없음 (C++ 환경이 없음)"),
     ],
