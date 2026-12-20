@@ -14,7 +14,7 @@ base에서 옛 처방 먼저 돌려 보기"). 빌드와 상관없는 줄만 더�
 정하기마다 회차당 1회, 모두 3–9회다.
 """
 
-import json
+import fnmatch
 import os
 import subprocess
 from pathlib import Path
@@ -99,6 +99,16 @@ def _commit(clone: Path, files: dict[str, str]) -> str:
     return _git(clone, "rev-parse", "HEAD")
 
 
+def _runs_file(recipe: object, name: str) -> bool:
+    """처방의 빌드·테스트 명령 중 한 낱말이 name을 가리키는지(이름 그대로 또는 test_*.py 같은
+    패턴). 모델은 새 파일의 이름 대신 저장소 전체를 덮는 패턴을 쓸 수 있다(지시문 5절)."""
+    units = recipe_json(recipe)["units"]  # type: ignore[arg-type]
+    steps = [step for u in units for step in [*u["build"], u["test"]] if step]
+    commands = [step["command"] for step in steps]
+    words = (w.strip("\"'") for c in commands for w in c.replace(";", " ").split())
+    return any(fnmatch.fnmatch(name, w) for w in words)
+
+
 def _no_builtin(side: Path) -> TestRun:
     """C 저장소라 Python 실행 방법을 고르면 실행하지 못한 것으로 돌려준다."""
     return TestRun(verdict="unrunnable", unrunnable_why="Python 실행 방법으로 돌릴 것이 없다")
@@ -146,4 +156,5 @@ def test_model_plans_a_c_repository_that_assumes_macos_and_base_passes(tmp_path:
     print("(widen)", [r.summary for r in widened.rounds] if isinstance(widened, EnvReady)
           else widened)  # fmt: skip
     assert isinstance(widened, EnvReady) and widened.base_run.status == "passed", widened
-    assert "test_more.py" in json.dumps(recipe_json(widened.recipe)), widened.recipe
+    assert widened.recipe != first.recipe, widened.recipe
+    assert _runs_file(widened.recipe, "test_more.py"), widened.recipe
