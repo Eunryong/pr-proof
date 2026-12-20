@@ -6,10 +6,15 @@
 python3)를 설치하고 플랫폼의 차이를 맞춰야(make의 변수를 명령줄에서 바꾸는 등) base 실행이 통과한다.
 결과만 본다: 처방이 정해지고 base 실행이 passed다. 같은 base의 두 번째 정하기는 저장한 처방을 쓴다.
 
+이어서 처방이 기댄 README가 바뀐 두 커밋에서 모델이 저장한 처방을 다시 보는지 본다(4.5 "바뀐
+base에서 옛 처방 먼저 돌려 보기"). 빌드와 상관없는 줄만 더하면 keep으로 답해 처방이 그대로다. 새
+테스트 스크립트를 README에 더하면 옛 처방도 실패하지 않지만, 모델이 처방을 고쳐 그것을 돌린다.
+
 모델과 Docker를 실제로 부르므로 `PR_PROOF_REAL_AI=1`이고 `pytest -m docker`일 때만 돈다. 호출은
-회차마다 1회, 많아야 3회다.
+정하기마다 회차당 1회, 모두 3–9회다.
 """
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -20,6 +25,7 @@ import pytest
 from app.worker.config.repo_config_pure import CallSettings
 from app.worker.env.install import Limits
 from app.worker.env.plan import EnvReady, plan_environment
+from app.worker.env.recipe_pure import recipe_json
 from app.worker.git import repo
 from app.worker.store.budget import CallBudget
 from app.worker.store.state import Store
@@ -63,6 +69,13 @@ FILES: Final = {
     ),
 }
 
+MORE_TEST: Final = (
+    "import subprocess\n\n"
+    'out = subprocess.run(["./hello"], capture_output=True, text=True, check=True).stdout\n'
+    'assert out.count("hello") == 3, out\n'
+    'print("more ok")\n'
+)
+
 pytestmark = [
     pytest.mark.docker,
     pytest.mark.skipif(
@@ -76,6 +89,14 @@ def _git(cwd: Path, *args: str) -> str:
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
         cwd=cwd, check=True, capture_output=True, text=True,
     ).stdout.strip()  # fmt: skip
+
+
+def _commit(clone: Path, files: dict[str, str]) -> str:
+    for name, text in files.items():
+        (clone / name).write_text(text)
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-q", "-m", "change")
+    return _git(clone, "rev-parse", "HEAD")
 
 
 def _no_builtin(side: Path) -> TestRun:
@@ -95,15 +116,34 @@ def test_model_plans_a_c_repository_that_assumes_macos_and_base_passes(tmp_path:
     base = _git(clone, "rev-parse", "HEAD")
     store = Store(tmp_path / "pipeline.db", MemoryKeys())
 
-    def plan():  # noqa: ANN202
-        budget = CallBudget(store, "o/hello-z", 0, base, CallSettings())
-        return plan_environment(clone, base, store=store, budget=budget, model=MODEL,
+    def plan(at: str):  # noqa: ANN202
+        budget = CallBudget(store, "o/hello-z", 0, at, CallSettings())
+        return plan_environment(clone, at, store=store, budget=budget, model=MODEL,
                                 read_code=real_vertex.backend().reading, limits=LIMITS,
                                 builtin=_no_builtin, names=TEST_NAMES)  # fmt: skip
 
-    first = plan()
+    first = plan(base)
     assert isinstance(first, EnvReady), first
     assert first.base_run.status == "passed", first
     assert not first.base_run.base_is_red
-    again = plan()
+    assert "README.md" in first.reads, first.reads  # 명령은 README에만 있다
+    again = plan(base)
     assert isinstance(again, EnvReady) and again.cached and again.plan_id == first.plan_id
+
+    # README에 빌드와 상관없는 줄만 더함 → 다시 보고 그대로 둔다
+    unrelated = _commit(clone, {"README.md": FILES["README.md"] + "\n## 라이선스\n\nMIT\n"})
+    kept = plan(unrelated)
+    print("\n(keep)", [r.summary for r in kept.rounds] if isinstance(kept, EnvReady) else kept)
+    assert isinstance(kept, EnvReady) and not kept.cached, kept
+    assert any("다시 봄" in r.summary for r in kept.rounds), kept.rounds
+    assert any("그대로 두라고 답함" in r.summary for r in kept.rounds), kept.rounds
+    assert kept.recipe == first.recipe
+
+    # README에 새 테스트 스크립트를 더함 → 옛 처방은 실패하지 않지만 모델이 고쳐 그것도 돌린다
+    readme = FILES["README.md"].replace("make test\n", "make test\npython3 test_more.py\n")
+    more = _commit(clone, {"README.md": readme, "test_more.py": MORE_TEST})
+    widened = plan(more)
+    print("(widen)", [r.summary for r in widened.rounds] if isinstance(widened, EnvReady)
+          else widened)  # fmt: skip
+    assert isinstance(widened, EnvReady) and widened.base_run.status == "passed", widened
+    assert "test_more.py" in json.dumps(recipe_json(widened.recipe)), widened.recipe
