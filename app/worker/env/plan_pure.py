@@ -9,7 +9,7 @@
 """
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Final, Literal, assert_never, get_args
 
@@ -52,7 +52,8 @@ MAX_FAILED_TESTS: Final = 20
 # sh가 명령을 찾지 못함(127)·실행하지 못함(126). 코드가 아니라 처방의 잘못이다
 NOT_FOUND_EXITS: Final = (126, 127)
 
-AnswerKind = Literal["recipe", "python_builtin", "nothing_to_run", "base_is_red"]
+# keep: 다시 보라고 받은 저장한 처방을 그대로 쓴다
+AnswerKind = Literal["recipe", "python_builtin", "nothing_to_run", "base_is_red", "keep"]
 # 처방이 없는 까닭: 모델이 돌릴 것이 없다고 답함, 모델 호출 실패, 호출 상한, 회차 안에 확인하지 못함
 UnplannedKind = Literal["nothing_to_run", "model_failed", "cap", "unverified"]
 # proven: 처방이 맞음. repair: 처방이 틀림, 출력으로 고친다. choose: 설치는 됐고 빌드·테스트가
@@ -62,6 +63,10 @@ BaseVerdict = Literal["proven", "repair", "choose"]
 RED_NOT_ALLOWED: Final = (
     "base_is_red는 직전 처방의 설치가 되고 빌드·테스트가 실패했을 때만 고를 수 있다. 직전 결과는 "
     "그렇지 않았다. 처방을 고친 답을 쓴다."
+)
+KEEP_NOT_ALLOWED: Final = (
+    "keep은 저장한 처방을 다시 보라고 받은 때만 고를 수 있다. 이번에는 그렇지 않았다. "
+    "처방을 쓴 답을 쓴다."
 )
 
 
@@ -82,7 +87,12 @@ class BaseIsRed:
     reason: str
 
 
-Answer = RecipeAnswer | NothingToRun | BaseIsRed
+@dataclass(frozen=True)
+class Keep:
+    reason: str
+
+
+Answer = RecipeAnswer | NothingToRun | BaseIsRed | Keep
 
 
 @dataclass(frozen=True)
@@ -103,6 +113,7 @@ class Previous:
     answer: Mapping[str, object] | None  # 직전 답. 답을 읽지 못했으면 None
     feedback: str
     may_choose_red: bool
+    may_keep: bool = False  # 다시 보라고 받은 저장한 처방을 그대로 쓸 수 있다
 
 
 @dataclass(frozen=True)
@@ -226,8 +237,9 @@ def build_prompt(
             else json.dumps(previous.answer, ensure_ascii=False, indent=2)
         )
         red = "고를 수 있음" if previous.may_choose_red else "고를 수 없음"
+        keep = "고를 수 있음" if previous.may_keep else "고를 수 없음"
         data += ["", "직전 답:", answer, "", "직전 답을 확인한 결과:", previous.feedback, "",
-                 f"base_is_red: {red}"]  # fmt: skip
+                 f"base_is_red: {red}", f"keep: {keep}"]  # fmt: skip
     body = "\n".join(data)
     tag = text_hash(body)[:16]
     return (
@@ -247,7 +259,7 @@ _FRAME_PLATFORM: Final = Platform("aarch64", 1, 4.0, 3600, 600)
 PROMPT_VERSION: Final = prompt_version(
     SYSTEM_PROMPT,
     ANSWER_SCHEMA,
-    build_prompt(2, ("a",), _FRAME_PLATFORM, Previous({}, "f", may_choose_red=True)),
+    build_prompt(2, ("a",), _FRAME_PLATFORM, Previous({}, "f", may_choose_red=True, may_keep=True)),
 )
 
 
@@ -260,10 +272,12 @@ def read_answer(data: Mapping[str, object]) -> Answer:
     if not isinstance(reason, str) or len(reason) > MAX_WHY_CHARS:
         raise ValueError(f"reason: {MAX_WHY_CHARS}자 안의 문자열이어야 함")
     match kind:
-        case "nothing_to_run" | "base_is_red":
+        case "nothing_to_run" | "base_is_red" | "keep":
             if not reason.strip():
                 raise ValueError(f"kind가 {kind}이면 reason에 까닭을 적어야 함")
             said = reason.strip()
+            if kind == "keep":
+                return Keep(said)
             return NothingToRun(said) if kind == "nothing_to_run" else BaseIsRed(said)
         case "recipe" | "python_builtin":
             recipe, reads = data.get("recipe"), data.get("reads")
@@ -452,6 +466,37 @@ def stored_plan(
     if not all(isinstance(k, str) and isinstance(v, str) for k, v in reads.items()):
         return None
     return StoredPlan(model, prompt_version, recipe, reads, base_run)
+
+
+def review_reasons(
+    plan: StoredPlan, *, model: str, prompt_version: str, found: Mapping[str, str],
+    install_inputs: Collection[str],
+) -> tuple[str, ...]:  # fmt: skip
+    """저장한 처방을 새 base에서 쓰기 전에 모델에게 다시 보일 까닭. found는 plan.reads의 경로 중
+    지금 base에 있는 것 → git 객체 해시다. 비었으면 바뀐 것이 설치 입력(install_inputs, 의존성
+    층에 복사하는 파일)뿐이라, 프로그램이 돌려 보아 통과하면 그대로 쓴다. 명령을 바꿔야 하는지는
+    글을 읽어야 알 수 있으므로 지시문, 모델, 그 밖의 기댄 파일이 바뀌면 모델이 본다."""
+    reasons = []
+    if plan.prompt_version != prompt_version:
+        reasons.append("pr-proof의 지시문이 바뀌었다")
+    if plan.model != model:
+        reasons.append(f"처방을 정하는 모델이 바뀌었다 ({plan.model} → {model})")
+    changed = [p for p, sha in sorted(plan.reads.items())
+               if found.get(p) != sha and p not in install_inputs]  # fmt: skip
+    if changed:
+        shown = ", ".join(p if p in found else f"{p} (없어짐)" for p in changed)
+        reasons.append(f"처방이 기댄 파일이 바뀌었다: {shown}")
+    return tuple(reasons)
+
+
+def review_note(plan_id: int, reasons: Sequence[str], run: TestRun) -> str:
+    """저장한 처방을 다시 보일 때 직전 답의 확인 결과로 주는 글."""
+    return "\n".join([
+        f"저장한 처방 #{plan_id}을 다시 본다. 까닭: {'; '.join(reasons)}.",
+        "지금 지시문과 저장소의 파일에 비추어 이 처방에 고칠 것이 없으면 kind를 keep으로 답한다. "
+        "고칠 것이 있으면 고친 처방 전체를 쓰고, 바꿀 까닭이 없는 층은 글자 그대로 둔다.",
+        run_feedback(run),
+    ])  # fmt: skip
 
 
 def is_fresh(

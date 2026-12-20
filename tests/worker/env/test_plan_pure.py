@@ -68,7 +68,8 @@ def test_recipe_answer_drops_repeated_reads_and_keeps_their_order() -> None:
 
 
 @pytest.mark.parametrize(
-    ("kind", "cls"), [("nothing_to_run", p.NothingToRun), ("base_is_red", p.BaseIsRed)]
+    ("kind", "cls"),
+    [("nothing_to_run", p.NothingToRun), ("base_is_red", p.BaseIsRed), ("keep", p.Keep)],
 )
 def test_nothing_to_run_and_base_is_red_carry_their_reason(kind: str, cls: type) -> None:
     answer = p.read_answer({"kind": kind, "reason": "  문서만 있음 ", "recipe": None, "reads": []})
@@ -187,6 +188,33 @@ def _stored(**fields: object) -> p.StoredPlan:
     base = {"model": "sonnet", "prompt_version": p.PROMPT_VERSION, "recipe": RECIPE,
             "reads": READS, "base_run": p.BaseRun("passed", (), None)}  # fmt: skip
     return p.StoredPlan(**{**base, **fields})
+
+
+@pytest.mark.parametrize(
+    ("plan", "found", "inputs", "said"),
+    [
+        (_stored(), dict(READS), (), []),
+        # 설치 입력만 바뀌면 모델이 보지 않는다 (돌려 보아 통과하면 그대로 쓴다)
+        (_stored(), {**READS, "src": "9" * 40}, ("src",), []),
+        (_stored(), {**READS, "Makefile": "9" * 40}, ("src",), ["기댄 파일이 바뀌었다: Makefile"]),
+        (_stored(), {"src": "2" * 40}, (), ["기댄 파일이 바뀌었다: Makefile (없어짐)"]),
+        (_stored(prompt_version="old"), dict(READS), (), ["지시문이 바뀌었다"]),
+        (_stored(model="opus"), dict(READS), (), ["모델이 바뀌었다 (opus → sonnet)"]),
+    ],
+)
+def test_review_reasons_ask_the_model_unless_only_install_inputs_changed(
+    plan: p.StoredPlan, found: dict[str, str], inputs: tuple[str, ...], said: list[str]
+) -> None:
+    got = p.review_reasons(plan, model="sonnet", prompt_version=p.PROMPT_VERSION, found=found,
+                           install_inputs=inputs)  # fmt: skip
+    assert len(got) == len(said) and all(w in g for w, g in zip(said, got, strict=True)), got
+
+
+def test_keep_switch_is_shown_to_the_model() -> None:
+    platform = p.Platform("aarch64", 1, 4.0, 60, 60)
+    shown = p.build_prompt(1, ("a",), platform, p.Previous({}, "f", False, may_keep=True))
+    assert "keep: 고를 수 있음" in shown and "base_is_red: 고를 수 없음" in shown
+    assert "keep: 고를 수 없음" in p.build_prompt(1, ("a",), platform, p.Previous({}, "f", True))
 
 
 @pytest.mark.parametrize(

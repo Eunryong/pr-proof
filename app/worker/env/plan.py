@@ -11,10 +11,14 @@ PR의 diff, 설명, 코멘트는 이 단계에 주지 않는다.
 회차는 공용 틀(`model/loop.py`)의 write → verify다. write는 모델 호출 하나, verify는 처방 검사, 층
 굽기(`install.ensure_layers`), base에서 빌드·테스트(`run.run_recipe`)다. 확인한 처방은
 `env_plans`에 기댄 경로의 git 객체 해시와 함께 저장하고, 그 경로가 모두 그대로인 base에서는 모델을
-부르지 않고 다시 쓴다. 경로가 바뀌었으면 가장 최근 처방을 새 base에서 먼저 굽고 돌린다. 층의
-키는 처방의 글과 의존성 입력이라 입력이 그대로면 구워 둔 층을 다시 쓰고 빌드·테스트만 돈다.
-통과하면 모델을 부르지 않고 새 base의 해시로 다시 저장하고, 아니면 그 결과를 첫 회차에 직전 답으로
-준다. 확인하지 못한 처방, 호출 상한, 모델 호출 실패는 저장하지 않는다. 굽는 중의
+부르지 않고 다시 쓴다. 그렇지 않으면 가장 최근 처방을 새 base에서 먼저 굽고 돌린다. 층의 키는
+처방의 글과 의존성 입력이라 입력이 그대로면 구워 둔 층을 다시 쓰고 빌드·테스트만 돈다. 바뀐 것이
+설치 입력(`deps.inputs`)뿐이고 통과하면 모델을 부르지 않고 새 base의 해시로 다시 저장한다. 지시문,
+모델, 그 밖의 기댄 파일(README, Makefile 등)이 바뀌었으면 통과해도 모델에게 그 처방과 결과를 보이고,
+모델이 그대로 둘지(keep) 고칠지 정한다(`plan_pure.review_reasons`). 명령을 바꿔야 하는지는 글을
+읽어야 알 수 있기 때문이다. 틀리면 그 결과를 첫 회차에 직전 답으로 준다. 다시 보던 중 호출 상한이나
+모델 호출 실패로 끝나면 통과한 옛 처방을 저장하지 않고 이번에만 쓴다(다음 base에서 다시 본다).
+확인하지 못한 처방, 호출 상한, 모델 호출 실패는 저장하지 않는다. 굽는 중의
 네트워크 실패와 docker 오류(`SandboxError`)는 환경 오류라 회차로 세지 않고 그대로 올라간다.
 """
 
@@ -30,6 +34,7 @@ from app.worker.env.install_pure import BakeFailed
 from app.worker.env.plan_pure import (
     ANSWER_SCHEMA,
     CALL_BUDGET_USD,
+    KEEP_NOT_ALLOWED,
     MAX_COMMANDS,
     MAX_ROUNDS,
     MAX_TOOL_USES,
@@ -40,10 +45,12 @@ from app.worker.env.plan_pure import (
     Answer,
     BaseIsRed,
     BaseRun,
+    Keep,
     NothingToRun,
     Platform,
     Previous,
     RecipeAnswer,
+    StoredPlan,
     UnplannedKind,
     bake_feedback,
     base_run_of,
@@ -56,10 +63,19 @@ from app.worker.env.plan_pure import (
     problems_feedback,
     read_answer,
     reads_problems,
+    review_note,
+    review_reasons,
     run_feedback,
     stored_plan,
 )
-from app.worker.env.recipe_pure import BUILTIN_JSON, Builtin, Recipe, recipe_json, validate
+from app.worker.env.recipe_pure import (
+    BUILTIN_JSON,
+    Builtin,
+    EnvRecipe,
+    Recipe,
+    recipe_json,
+    validate,
+)
 from app.worker.env.run import run_recipe as run_layers
 from app.worker.env.workbench import opened as open_workbench
 from app.worker.git import repo
@@ -133,10 +149,11 @@ def plan_environment(
     cache: Path | None = None,
 ) -> EnvPlan:
     """base_sha의 처방을 돌려준다. worktree는 그 저장소의 worktree(base의 side worktree를 여기서
-    만든다), model은 `model.env`다. 저장한 처방이 그대로 쓸 만하면 모델을 부르지 않는다. 기댄 경로가
-    바뀌었으면 가장 최근 처방을 새 base에서 먼저 돌려 본다. builtin은 그 폴더를 파이프라인의 Python
-    실행 방법으로 돌리는 함수다(모델이 처방 대신 고를 수 있다). bake_and_run은 처방을 굽고 돌리는
-    함수다(기본은 docker로). cache는 의존성 층을 굽는 동안 붙일 저장소의 캐시 폴더다.
+    만든다), model은 `model.env`다. 저장한 처방이 그대로 쓸 만하면 모델을 부르지 않는다. 아니면
+    가장 최근 처방을 새 base에서 먼저 돌려 보고, 설치 입력 말고 바뀐 것이 있으면 모델이 다시
+    본다. builtin은 그 폴더를 파이프라인의 Python 실행 방법으로 돌리는 함수다(모델이 처방 대신 고를
+    수 있다). bake_and_run은 처방을 굽고 돌리는 함수다(기본은 docker로). cache는 의존성 층을 굽는
+    동안 붙일 저장소의 캐시 폴더다.
 
     docker나 네트워크가 실패하면 SandboxError, git이 실패하면 GitError를 올린다.
     """
@@ -162,7 +179,8 @@ def plan_environment(
         start = tried
         denied = budget.decide(scope, "light")
         if isinstance(denied, Denied):
-            return EnvUnplanned("cap", denied.reason, (start.round,))
+            unplanned = EnvUnplanned("cap", denied.reason, (start.round,))
+            return _unreviewed(start, unplanned) if start.keepable is not None else unplanned
     root = _root_listing(repo.base_root_entries(worktree, base_sha))
     platform = Platform(
         arch=docker_cli.run("info", "--format", "{{.Architecture}}").stdout.strip(),
@@ -181,7 +199,26 @@ def plan_environment(
     ):
         planner = _Planner(side, base_sha, ask, root, platform, store=store, budget=budget,
                            model=model, run_recipe=run_recipe, start=start)  # fmt: skip
-        return planner.run()
+        planned = planner.run()
+    if (
+        isinstance(planned, EnvUnplanned) and planned.kind != "nothing_to_run"
+        and start is not None and start.keepable is not None
+    ):  # fmt: skip
+        return _unreviewed(start, planned)
+    return planned
+
+
+def _unreviewed(start: "_Start", unplanned: EnvUnplanned) -> EnvReady:
+    """다시 보던 저장한 처방을 모델이 끝내 보지 못했다(호출 상한, 실패, 회차 안에 확인 못 함).
+    새 base에서 통과한 그 처방을 이번에만 쓰고 저장하지 않는다. 다음 base에서 다시 본다."""
+    assert start.keepable is not None
+    kept = start.keepable
+    log.warning("저장한 처방 #%s을 다시 보지 못해 이번에만 그대로 씀: %s", start.plan_id,
+                unplanned.reason)  # fmt: skip
+    note = Round(0, f"다시 보지 못해 저장한 처방 #{start.plan_id}을 이번에만 그대로 씀: "
+                    f"{unplanned.kind}")  # fmt: skip
+    return EnvReady(start.plan_id, kept.recipe, base_run_of(kept.run, ""), kept.reads,
+                    cached=True, rounds=(*unplanned.rounds, note))  # fmt: skip
 
 
 # 처방과 그 처방을 돌릴 폴더 → 굽지 못한 층 또는 base에서 돌린 결과
@@ -208,12 +245,16 @@ def _docker_bake_and_run(
 
 @dataclass(frozen=True)
 class _Latest:
-    """가장 최근에 저장한 처방 (기댄 경로가 바뀌어 그대로는 쓰지 못한 것)."""
+    """가장 최근에 저장한 처방 (그대로는 쓰지 못한 것)."""
 
     plan_id: int
     recipe: Recipe
     raw: Mapping[str, object]  # 첫 회차에 직전 답으로 보이는 모양
-    reads: tuple[str, ...]
+    stored: StoredPlan
+
+    @property
+    def reads(self) -> tuple[str, ...]:
+        return tuple(self.stored.reads)
 
 
 @dataclass(frozen=True)
@@ -223,10 +264,13 @@ class _Start:
     previous: Previous
     choosable: "_Verified | None"
     round: Round
+    plan_id: int
+    # 통과했지만 모델이 다시 볼 처방. 모델이 keep으로 답하면 이것을 저장한다
+    keepable: "_Verified | None" = None
 
 
 def _latest(store: Store, repo_name: str) -> _Latest | None:
-    """그 저장소의 가장 최근 처방. 모델·프롬프트 판은 보지 않는다(새 base에서 돌려 확인한다)."""
+    """그 저장소의 가장 최근 처방. 모델·프롬프트 판은 여기서 보지 않는다(`_retry_latest`가 본다)."""
     for entry in store.env_plans(repo_name):
         plan = stored_plan(
             model=entry.model, prompt_version=entry.prompt_version, recipe_json=entry.recipe_json,
@@ -241,7 +285,7 @@ def _latest(store: Store, repo_name: str) -> _Latest | None:
             {"kind": "python_builtin", "recipe": None} if plan.recipe == BUILTIN_JSON
             else {"kind": "recipe", "recipe": recipe_json(recipe)}
         ) | {"reads": list(plan.reads)}  # fmt: skip
-        return _Latest(entry.id, recipe, raw, tuple(plan.reads))
+        return _Latest(entry.id, recipe, raw, plan)
     return None
 
 
@@ -249,8 +293,9 @@ def _retry_latest(
     latest: _Latest, side: Path, base_sha: str, run_recipe: BakeAndRun, *,
     store: Store, repo_name: str, model: str,
 ) -> EnvReady | _Start:  # fmt: skip
-    """옛 처방을 새 base에서 굽고 돌린다. 맞으면 새 base의 해시로 저장한 처방, 아니면 첫 회차의
-    자료."""
+    """옛 처방을 새 base에서 굽고 돌린다. 맞고 바뀐 것이 설치 입력뿐이면 새 base의 해시로 저장한
+    처방, 맞지만 다시 볼 까닭이 있으면 모델이 keep을 고를 수 있는 첫 회차의 자료, 틀리면 그 결과를
+    준 첫 회차의 자료."""
     head = f"저장한 처방 #{latest.plan_id}을 바뀐 base에서 돌림"
     result = run_recipe(latest.recipe, side)
     if isinstance(result, BakeFailed):
@@ -263,6 +308,18 @@ def _retry_latest(
         failing = failing_step(result) if not result.ok else None
         where = f" ({failing.name})" if failing is not None else ""
         summary = f"{head}: base 실행 {result.status}{where}"
+        inputs = (latest.recipe.deps.inputs if isinstance(latest.recipe, EnvRecipe)
+                  and latest.recipe.deps is not None else ())  # fmt: skip
+        reasons = review_reasons(latest.stored, model=model, prompt_version=PROMPT_VERSION,
+                                 found=found, install_inputs=inputs)  # fmt: skip
+        if verdict == "proven" and reasons:
+            note = review_note(latest.plan_id, reasons, result)
+            log.info("%s. 모델이 다시 본다: %s", summary, "; ".join(reasons))
+            return _Start(
+                Previous(latest.raw, note, may_choose_red=False, may_keep=True), None,
+                Round(0, f"{summary}, 모델이 다시 봄", note), latest.plan_id,
+                keepable=_Verified(latest.recipe, result, found),
+            )  # fmt: skip
         if verdict == "proven":
             base_run = base_run_of(result, "")
             plan_id = store.save_env_plan(EnvPlanEntry(
@@ -279,7 +336,7 @@ def _retry_latest(
     log.info("%s", summary)
     note = f"{head}. 바꿀 까닭이 없는 층은 글자 그대로 둔다.\n{feedback}"
     previous = Previous(latest.raw, note, may_choose_red=choosable is not None)
-    return _Start(previous, choosable, Round(0, summary, note))
+    return _Start(previous, choosable, Round(0, summary, note), latest.plan_id)
 
 
 def _saved(
@@ -349,6 +406,8 @@ class _Planner:
         self.previous: Previous | None = start.previous if start is not None else None
         # 직전 회차가 "모델이 고름"이면 그 처방
         self.choosable: _Verified | None = start.choosable if start is not None else None
+        # 다시 보라고 받은 저장한 처방. 회차가 지나도 keep으로 돌아갈 수 있다
+        self.keepable: _Verified | None = start.keepable if start is not None else None
         self.ready: tuple[_Verified, str] | None = None  # 확인한 처방과 base가 빨갛다는 까닭
 
     def run(self) -> EnvPlan:
@@ -427,6 +486,13 @@ class _Planner:
                 self.ready = (self.choosable, reason)
                 self.rounds.append(Round(number, f"base가 빨갛다고 답함: {reason}"))
                 return Verdict("pass")
+            case Keep(reason=reason):
+                if self.keepable is None:
+                    return self._retry(number, raw, "고를 수 없는 회차에 keep을 고름",
+                                       KEEP_NOT_ALLOWED, choosable=None)  # fmt: skip
+                self.ready = (self.keepable, "")
+                self.rounds.append(Round(number, f"저장한 처방을 그대로 두라고 답함: {reason}"))
+                return Verdict("pass")
             case RecipeAnswer():
                 return self._try_recipe(number, answer, raw)
 
@@ -473,7 +539,8 @@ class _Planner:
     ) -> None:  # fmt: skip
         log.info("환경 처방 %d회차: %s", number, summary)
         self.rounds.append(Round(number, summary, feedback))
-        self.previous = Previous(answer, feedback, may_choose_red=choosable is not None)
+        self.previous = Previous(answer, feedback, may_choose_red=choosable is not None,
+                                 may_keep=self.keepable is not None)  # fmt: skip
         self.choosable = choosable
 
     def _save(self, verified: _Verified, base_is_red: str) -> EnvReady:
