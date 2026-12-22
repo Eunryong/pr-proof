@@ -13,8 +13,9 @@ flowchart TD
     author -->|"끝내 실패: 방법 = model"| detect
     plan -->|"코드로 표현할 수 없음: 방법 = model"| detect
     plan -->|"확인 대상이 pr·run: 방법 = none<br/>(PR 단위 확인, 실행 결과의 규칙이 봄)"| detect
-    detect["detect<br/>도구·검사기 (샌드박스), 모델 판단"] --> plan_env["plan_env<br/>환경 처방 또는 Python 실행 방법 (모델이 정함)"]
-    plan_env --> baseline["baseline<br/>테스트 기준선, 커버리지 (샌드박스)"]
+    detect["detect<br/>도구·검사기 (샌드박스)"] --> plan_env["plan_env<br/>환경 처방 또는 Python 실행 방법 (모델이 정함)"]
+    plan_env --> judge["judge<br/>모델 판단 (읽기, 샌드박스의 명령)"]
+    judge --> baseline["baseline<br/>테스트 기준선, 커버리지 (샌드박스)"]
     baseline --> decide["decide<br/>수정 판단: 파이프라인 먼저, 나머지는 모델"]
     decide --> report["report<br/>결과 코멘트 갱신"]
     report --> gate{"route_fix"}
@@ -37,7 +38,7 @@ flowchart TD
 - `plan_checks`와 `author_checker`는 규칙 묶음이 캐시에 있으면 통째로 건너뛴다.
 - `detect`(지금 코드의 `detect`, `judge`, `pr_check`) 다음, 테스트 전에 `pr_description` node가 돈다(4.5 끝 "PR 설명과 diff 견주기", 2026-11-22). 규칙이 없어 규칙 경로가 일찍 끝나도 이 node를 지나 테스트로 간다. `.pipeline.yaml`의 `pr_description.enabled: false`면 아무것도 하지 않는다. 결과는 상태의 `pr_description`에만 넣고, 수정 판단과 수정 묶음은 읽지 않는다.
 - `pr_description` 다음, 테스트 전에 `linked_issues` node가 돈다(4.5 끝 "연결된 이슈 확인", 2026-11-23). 규칙이 없어도 지난다. 연결된 이슈를 GitHub에서 읽고, 있으면 진행 글을 "이슈 확인"으로 고치고 모델이 견준다(없으면 진행 글도 고치지 않는다). `.pipeline.yaml`의 `linked_issues.enabled: false`면 아무것도 하지 않는다. 결과는 상태의 `linked_issues`에만 넣고(의존성 설치가 실패해도 코멘트에 보이게 `FlowContext`에도 둔다), 수정 판단과 수정 묶음은 읽지 않는다. `/fix`가 앞 node부터 다시 돌 때 이미 견준 결과가 있으면(호출 상한으로 남은 것이 아니면) 그대로 둔다.
-- `linked_issues` 다음, 테스트 전에 `plan_env` node가 돈다(4.5 "환경 처방으로 돌리는 테스트", 2026-11-29). 모든 저장소에서 진행 글을 "환경 준비"로 고치고 base 커밋의 환경 처방을 정하거나 저장한 것을 쓴다(`env/plan.py`). 상태에는 처방의 참조(`env`)만 넣고 처방 본문은 `env_plans`에서 다시 읽는다. 처방은 base에만 의존하므로 새 커밋이 와도 멈추지 않고(구운 층은 다음 커밋에도 쓴다), 낡은 커밋이면 다음 분기가 END로 간다. 처방 정하기는 테스트처럼 낡았는지를 폴링하지 않아 그동안 생존 확인을 60초마다 따로 남긴다(`flow_state.keep_alive`). 답이 `python_builtin`이면 처방 자리에 그 사실을 저장한다. 테스트 node는 `env`를 `pr_tests`에 넘기고, `run_pr_tests`가 저장한 답에 따라 처방의 층이나 Python 프로필로 돌린다.
+- `detect` 다음, `judge` 전에 `plan_env` node가 돈다. 판단하는 모델이 그 환경에서 명령을 돌리기 때문이다(2026-12-22. 그 전에는 `linked_issues` 다음이었다). 규칙이 없어 규칙 경로가 일찍 끝나도 지나고, `linked_issues` 다음은 바로 테스트다(4.5 "환경 처방으로 돌리는 테스트", 2026-11-29). 모든 저장소에서 진행 글을 "환경 준비"로 고치고 base 커밋의 환경 처방을 정하거나 저장한 것을 쓴다(`env/plan.py`). 상태에는 처방의 참조(`env`)만 넣고 처방 본문은 `env_plans`에서 다시 읽는다. 처방은 base에만 의존하므로 새 커밋이 와도 멈추지 않고(구운 층은 다음 커밋에도 쓴다), 낡은 커밋이면 다음 분기가 END로 간다. 처방 정하기는 테스트처럼 낡았는지를 폴링하지 않아 그동안 생존 확인을 60초마다 따로 남긴다(`flow_state.keep_alive`). 답이 `python_builtin`이면 처방 자리에 그 사실을 저장한다. 테스트 node는 `env`를 `pr_tests`에 넘기고, `run_pr_tests`가 저장한 답에 따라 처방의 층이나 Python 프로필로 돌린다.
 - 부수 효과가 있는 노드는 `report`, `deliver`, `final_report`, `record`다. `report`와 `final_report`는 같은 코멘트를 덮어쓴다(3.1의 C5).
 
 ### 5.2 조건 분기
