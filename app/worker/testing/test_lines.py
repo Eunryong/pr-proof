@@ -103,7 +103,12 @@ def generated_lines(tests: Sequence[GeneratedTest]) -> list[str]:
     if kept:
         covered = len({v for t in kept for v in t.covers})
         files = ", ".join(inline_code(t.file, 200) for t in kept)
-        out.append(f"- 만든 테스트 {len(kept)}개 (대상 위반 {covered}건을 실행함): {files}")
+        what = (
+            f"대상 위반 {covered}건을 실행함"
+            if all(t.measured for t in kept)
+            else "고치기 전과 고친 뒤에 모두 통과함. 위반이 있는 줄을 실행하는지는 확인 못 함"
+        )
+        out.append(f"- 만든 테스트 {len(kept)}개 ({what}): {files}")
     if dropped:
         why = ", ".join(
             f"{inline_code(t.file, 200)} ({REJECTION_LABEL[t.rejected]})"

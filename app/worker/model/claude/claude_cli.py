@@ -70,12 +70,20 @@ FILE_TOOLS: Final = "Read,Grep,Glob,Write,Edit"
 # 읽기만 하는 모양의 도구. 쓰기 도구와 명령 실행 도구는 없다
 READ_TOOLS: Final = "Read,Grep,Glob"
 PIPELINE_TOOLS: Final = ",".join(TOOL_NAMES)
-CallShape = Literal["file_tools", "fix_tools", "read_tools", "command_tools", "no_tools"]
+CallShape = Literal[
+    "file_tools", "fix_tools", "fix_command_tools", "read_tools", "command_tools", "no_tools"
+]  # fmt: skip
 # --tools는 내장 도구만 고른다. MCP 도구는 --mcp-config의 서버에서 오고, dontAsk 모드에서는
 # --allowedTools에 이름이 있어야 부를 수 있다
 _SHAPE_ARGS: Final[Mapping[str, tuple[str, ...]]] = {
     "file_tools": ("--tools", FILE_TOOLS, "--allowedTools", FILE_TOOLS),
     "fix_tools": ("--tools", FILE_TOOLS, "--allowedTools", f"{FILE_TOOLS},{PIPELINE_TOOLS}"),
+    "fix_command_tools": (
+        "--tools",
+        FILE_TOOLS,
+        "--allowedTools",
+        f"{FILE_TOOLS},{PIPELINE_TOOLS},{COMMAND_TOOL_NAME}",
+    ),  # fmt: skip
     "read_tools": ("--tools", READ_TOOLS, "--allowedTools", READ_TOOLS),
     "command_tools": ("--tools", READ_TOOLS, "--allowedTools", f"{READ_TOOLS},{COMMAND_TOOL_NAME}"),
     "no_tools": ("--tools", ""),
@@ -86,6 +94,9 @@ STRUCTURED_OUTPUT_TOOL: Final = "StructuredOutput"
 _SHAPE_TOOLS: Final[Mapping[str, frozenset[str]]] = {
     "file_tools": frozenset(FILE_TOOLS.split(",")),
     "fix_tools": frozenset(FILE_TOOLS.split(",")) | frozenset(TOOL_NAMES),
+    "fix_command_tools": (
+        frozenset(FILE_TOOLS.split(",")) | frozenset(TOOL_NAMES) | {COMMAND_TOOL_NAME}
+    ),
     "read_tools": frozenset(READ_TOOLS.split(",")) | {STRUCTURED_OUTPUT_TOOL},
     "command_tools": (
         frozenset(READ_TOOLS.split(",")) | {COMMAND_TOOL_NAME, STRUCTURED_OUTPUT_TOOL}
@@ -285,6 +296,7 @@ def run_claude(
     settings: Path | None = None,
     system_prompt: str | None = None,
     mcp_config: str | None = None,
+    command: bool = False,
 ) -> EditResult:
     """worktree를 cwd로 파일 도구(와 파이프라인 도구)를 준 claude를 한 번 실행한다. 셸을 거치지
     않는다.
@@ -292,9 +304,12 @@ def run_claude(
     settings는 파이프라인이 쓴 설정 파일(경로 감시 훅)이다. `--restricted`는 사용자·저장소의 설정을
     읽지 않지만 `--settings`로 넘긴 파일은 읽는다 (2.1.328에서 확인).
     system_prompt는 파이프라인의 지시다(`--append-system-prompt`, 8.4). prompt에는 자료만 넣는다.
-    mcp_config가 있으면 파이프라인 도구 서버 하나를 붙인 `fix_tools` 모양이다.
+    mcp_config가 있으면 파이프라인 도구 서버 하나를 붙인 `fix_tools` 모양이고, 그 서버에 명령 실행
+    도구도 있으면(command) `fix_command_tools` 모양이다.
     """
-    shape: CallShape = "file_tools" if mcp_config is None else "fix_tools"
+    shape: CallShape = "file_tools"
+    if mcp_config is not None:
+        shape = "fix_command_tools" if command else "fix_tools"
     extra: tuple[str, ...] = () if settings is None else ("--settings", str(settings))
     if system_prompt is not None:
         _check_system_prompt(system_prompt)

@@ -20,14 +20,13 @@ from app.worker.fix.fix_decision_pure import (
     FLAKY_GAP,
     NO_TESTS_GAP,
     OTHER_LANGUAGE_GAP,
-    PLANNED_GAP,
     Decided,
     FixDecision,
     SkipReason,
 )
 from app.worker.fix.fix_pure import MechanicalFix
 from app.worker.fix.model_fix_pure import ModelFix
-from app.worker.fix.proposal_pure import ProposalResult
+from app.worker.fix.proposal_pure import ProposalResult, tests_line
 from app.worker.report import pr_check_report_pure
 from app.worker.rules.checker_authoring_pure import JudgeRoute
 from app.worker.rules.doc_rules_pure import (
@@ -156,10 +155,6 @@ _LEFT_REASON: Final[Mapping[str, tuple[str, str]]] = {
         "고친 것을 확인할 수 없음",
         "Python 테스트가 실행하지 않는 파일이라 고친 것을 확인할 수 없으므로 수정안을 만들지 "
         "않았습니다.",
-    ),
-    "planned": (
-        "고친 것을 확인할 수 없음",
-        "환경 처방으로 돌린 저장소의 수정은 아직 하지 않아 수정안을 만들지 않았습니다.",
     ),
     "team_pattern": (
         "팀이 닫은 수정과 비슷함",
@@ -805,7 +800,7 @@ def _fix_result(view: FixView, tests: Sequence[str] = ()) -> list[str]:
         line = f"위반 {len(fix.targets)}건을 고쳤습니다."
         if check is not None:
             line += (
-                f" 검증: 테스트 {check.tests}개가 수정 전과 같은 결과로 통과, 대상 위반 "
+                f" 검증: {tests_line(check.tests)}, 대상 위반 "
                 f"{check.resolved}건 해소, 새 위반 없음."
             )
         if proposal is not None and proposal.number is not None:
@@ -832,7 +827,7 @@ def _fix_usage(fix: ModelFix) -> str:
     if usage.calls or usage.limited:
         line += (
             f" · 도구 호출 {usage.calls}회 (규칙 검사 {usage.check_rules}, 테스트 "
-            f"{usage.run_tests}), {usage.seconds:.0f}초"
+            f"{usage.run_tests}, 명령 {usage.run_command}), {usage.seconds:.0f}초"
         )
         if usage.limited:
             line += " (상한에 닿음)"
@@ -850,7 +845,7 @@ def _left_reason(d: FixDecision, v: Violation | None) -> tuple[str, str]:
         return _LEFT_REASON["notify_tool" if d.why == NO_AUTOFIX_WHY else "notify_rule"]
     if reason == "no_safety_net":
         gap = {
-            NO_TESTS_GAP: "no_tests", FLAKY_GAP: "flaky", PLANNED_GAP: "planned",
+            NO_TESTS_GAP: "no_tests", FLAKY_GAP: "flaky",
             OTHER_LANGUAGE_GAP: "other_language",
         }.get(d.why, "no_env")  # fmt: skip
         return _LEFT_REASON[gap]

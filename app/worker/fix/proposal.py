@@ -230,7 +230,7 @@ def model_fix_body(job: PRJob, fix: ModelFix, found: Found, skipped: int) -> str
         )
         recheck = f"도구·검사기 {check.rules_rechecked}개"
         new_tests = (
-            f"만든 테스트 파일 {len(kept)}개는 테스트 폴더의 새 파일. "
+            f"만든 테스트 파일 {len(kept)}개는 새 파일. "
             if kept else ""
         )  # fmt: skip
         lines += [
@@ -239,7 +239,7 @@ def model_fix_body(job: PRJob, fix: ModelFix, found: Found, skipped: int) -> str
             f"- 규칙 재검사: 대상 위반 {check.resolved}건 해소, 새 위반 없음 "
             f"({recheck}를 다시 돌림)",
             *_unverified_line(check.unverified),
-            f"- 테스트: 있던 테스트 {check.tests}개가 수정 전후 같은 결과로 통과",
+            f"- 테스트: {proposal_pure.tests_line(check.tests)}",
             *(
                 [f"- 만든 테스트: {len(kept)}개가 고치기 전 코드와 고친 뒤 코드에서 모두 통과"]
                 if kept
@@ -406,7 +406,7 @@ def feedback_fix_body(job: PRJob, fix: ModelFix, found: Found, accepted: Sequenc
         kept = [t for t in fix.generated if t.accepted]
         made = {t.file for t in kept}
         files = ", ".join(inline_code(f, 200) for f in fix.changed_files if f not in made)
-        new_tests = f"만든 테스트 파일 {len(kept)}개는 테스트 폴더의 새 파일. " if kept else ""
+        new_tests = f"만든 테스트 파일 {len(kept)}개는 새 파일. " if kept else ""
         recheck = (
             f"이 커밋의 규칙 검사가 쓴 도구·검사기 {check.rules_rechecked}개를 다시 돌려 새 위반 "
             "없음"
@@ -419,7 +419,7 @@ def feedback_fix_body(job: PRJob, fix: ModelFix, found: Found, accepted: Sequenc
             f"- 코멘트 반영: 검사기가 없어 그 파일이 바뀐 것까지만 확인했습니다 "
             f"({check.resolved}건). 반영 여부는 리뷰어가 확인해 주세요",
             f"- 규칙 재검사: {recheck}",
-            f"- 테스트: 있던 테스트 {check.tests}개가 수정 전후 같은 결과로 통과",
+            f"- 테스트: {proposal_pure.tests_line(check.tests)}",
             *([f"- 만든 테스트: {len(kept)}개가 고치기 전 코드와 고친 뒤 코드에서 모두 통과"]
               if kept else []),
             f"- 크기: 바뀐 파일 {check.files}개, 바뀐 줄 {check.lines}줄 "

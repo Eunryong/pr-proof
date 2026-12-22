@@ -6,12 +6,17 @@
 고치기 전 코드에서 통과한다, 위반이 있는 줄을 실행한다, 있던 테스트(와 앞서 받아들인 테스트)가
 실행하지 않던 줄을 새로 실행한다, 고친 뒤에도 통과한다. 여기에 빈 테스트가 아니다(테스트 함수마다
 assert나 `pytest.raises`)를 더했다.
+
+어느 테스트가 어느 줄을 실행하는지는 파이프라인의 Python 실행 방법에서만 잰다. 환경 처방으로 돌린
+저장소는 재지 못하므로, 만든 테스트가 실제로 돌았고 고치기 전과 고친 뒤에 모두 통과하면 받아들이고
+"이 줄을 실행하는지 확인 못 함"으로 알린다(주인, 2026-12-22, 11.1). 그런 저장소의 판정은 이름에
+`unmeasured`가 있는 함수가 한다.
 """
 
 import ast
 import json
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final, Literal
 
 from app.worker.core.violation_pure import Violation
@@ -28,16 +33,19 @@ MAX_OUTPUT_CHARS: Final = 3000
 MAX_LISTED: Final = 20
 
 Rejection = Literal[
-    "empty", "too_many", "too_big", "not_run", "fails_before", "misses_violation", "overlaps"
-]
+    "empty", "too_many", "too_big", "not_run", "fails_before", "misses_violation", "overlaps",
+    "not_added", "uncounted",
+]  # fmt: skip
 REJECTION_LABEL: Final[Mapping[str, str]] = {
     "empty": "assert나 pytest.raises가 없는 테스트 함수가 있음",
     "too_many": f"만든 테스트 파일 상한({MAX_TEST_FILES}개)을 넘음",
     "too_big": f"테스트 줄 상한(파일마다 {MAX_TEST_LINES}줄, 합 {MAX_TOTAL_TEST_LINES}줄)을 넘음",
-    "not_run": "pytest가 이 파일의 테스트를 하나도 돌리지 않음",
+    "not_run": "이 파일의 테스트가 하나도 돌지 않음",
     "fails_before": "고치기 전 코드에서 실패함",
     "misses_violation": "대상 위반의 줄을 하나도 실행하지 않음",
     "overlaps": "있던 테스트나 앞서 받아들인 테스트가 이미 실행하는 줄만 실행함",
+    "not_added": "통과한 테스트가 만든 테스트 파일 수만큼 늘지 않음",
+    "uncounted": "결과에 테스트 수가 없어 만든 테스트가 돌았는지 확인할 수 없음",
 }
 
 Outcome = Literal["passed", "failed", "not_run"]
@@ -75,6 +83,7 @@ class GeneratedTest:
     new_lines: int = 0  # 있던 테스트와 앞서 받아들인 테스트가 실행하지 않던 줄 수
     after: Outcome | None = None  # 고친 뒤. 고치기 전에 떨어졌으면 None
     rejected: Rejection | None = None
+    measured: bool = True  # 어느 줄을 실행하는지 쟀다. 아니면 covers와 new_lines는 비어 있다
 
     @property
     def accepted(self) -> bool:
@@ -87,7 +96,7 @@ LINE_LABEL: Final[Mapping[str, str]] = {
     "existing": "있던 테스트가 실행함",
     "generated": "만든 테스트가 실행함",
     "none": "있던 테스트도 만든 테스트도 이 줄을 실행하지 않음",
-    "unknown": "테스트가 이 줄을 실행하는지 알 수 없음",
+    "unknown": "테스트가 이 줄을 실행하는지 확인 못 함",
 }
 
 
@@ -320,7 +329,76 @@ def after_check(tests: Sequence[GeneratedTest], before: TestRun, after: Suite) -
 
 
 def _with_after(t: GeneratedTest, outcome: Outcome) -> GeneratedTest:
-    return GeneratedTest(t.file, t.lines, t.before, t.covers, t.new_lines, outcome, t.rejected)
+    return replace(t, after=outcome)
+
+
+# --- 어느 줄을 실행하는지 잴 수 없는 저장소 (환경 처방으로 돌린다) ---
+
+
+def refused_unmeasured(
+    candidates: Sequence[Candidate], *, kept: Sequence[str] = ()
+) -> dict[str, Rejection]:
+    """돌려 보기 전에 받지 않을 테스트 파일과 까닭. 나머지만 돌린다(결과는 묶어서만 알 수 있어, 받지
+    않을 파일이 섞이면 나머지를 판정하지 못한다). 빈 테스트인지는 Python 파일만 볼 수 있다."""
+    out: dict[str, Rejection] = {}
+    total = accepted = 0
+    for c in sorted(candidates, key=lambda c: (c.file not in kept, c.file)):
+        size = len(c.source.splitlines())
+        if c.file.endswith(".py") and not has_checks(c.source):
+            out[c.file] = "empty"
+        elif accepted >= MAX_TEST_FILES:
+            out[c.file] = "too_many"
+        elif size > MAX_TEST_LINES or total + size > MAX_TOTAL_TEST_LINES:
+            out[c.file] = "too_big"
+        else:
+            accepted += 1
+            total += size
+    return out
+
+
+def judge_unmeasured(
+    candidates: Sequence[Candidate],
+    refused: Mapping[str, Rejection],
+    baseline: TestRun,
+    before: TestRun,
+) -> tuple[GeneratedTest, ...]:
+    """고치기 전 코드에 만든 테스트(refused를 뺀 것)를 얹어 돈 결과 before로 받아들일지 정한다.
+
+    결과에서 파일마다의 몫을 가릴 수 없어 모두 받거나 모두 받지 않는다. baseline은 만든 테스트 없이
+    돈 결과다. 돌았다고 보는 기준은 통과한 테스트가 만든 파일 수만큼은 늘었는지다."""
+    added = len(candidates) - len(refused)
+    group: Rejection | None = None
+    outcome: Outcome = "passed"
+    if not before.allows_code_fix:
+        group, outcome = "fails_before", "failed"
+    elif baseline.report is None or before.report is None:
+        group, outcome = "uncounted", "not_run"
+    elif before.passed_count - baseline.passed_count < added:
+        group, outcome = "not_added", "not_run"
+    return tuple(
+        GeneratedTest(
+            c.file, len(c.source.splitlines()), "not_run" if c.file in refused else outcome,
+            rejected=refused.get(c.file, group), measured=False,
+        )
+        for c in sorted(candidates, key=lambda c: c.file)
+    )  # fmt: skip
+
+
+def after_unmeasured(
+    tests: Sequence[GeneratedTest], expected: TestRun, after: TestRun
+) -> AfterCheck:
+    """고친 뒤의 결과가 고치기 전과 같은지. expected는 고치기 전 코드에 받아들인 테스트를 얹은
+    결과(받아들인 것이 없으면 수정 전 테스트 단계의 결과)다. 어느 테스트가 깨졌는지 파일로 가릴 수
+    없어 broken은 비워 두고, 부르는 쪽이 실패한 테스트의 이름을 넘긴다."""
+    same = (
+        expected.report is after.report  # 둘 다 테스트 수가 없으면 통과했는지만 본다
+        if expected.report is None or after.report is None
+        else (expected.passed_count, expected.report.total)
+        == (after.passed_count, after.report.total)
+    )
+    ok = after.allows_code_fix and same
+    filled = tuple(_with_after(t, "passed" if ok else "failed") if t.accepted else t for t in tests)
+    return AfterCheck(filled, ok, ())
 
 
 def line_runs(
@@ -412,31 +490,37 @@ def render_before(
     for t in tests:
         state = "받아들임" if t.rejected is None else f"받지 않음 ({REJECTION_LABEL[t.rejected]})"
         where = ", ".join(f"{by_id[i].file}:{by_id[i].line}" for i in t.covers if i in by_id)
+        if not t.measured:
+            lines.append(f"- {t.file}: {state}. 고치기 전 {t.before}, 실행한 줄은 잴 수 없음")
+            continue
         lines.append(
             f"- {t.file}: {state}. 고치기 전 {t.before}, 실행한 대상 위반 {len(t.covers)}건"
             + (f" ({where})" if where else "")
             + f", 새로 실행한 줄 {t.new_lines}줄"
         )
-    left = [v for v in targets if v.covered is not True
-            and not any(v.id in t.covers for t in tests if t.accepted)]  # fmt: skip
+    # 처방으로 돌렸으면 어느 줄을 실행하는지 재지 못한다
+    left = [] if suite.run.env is not None else [
+        v for v in targets if v.covered is not True
+        and not any(v.id in t.covers for t in tests if t.accepted)
+    ]  # fmt: skip
     if left:
         lines += _violation_lines("있던 테스트도 받아들인 테스트도 실행하지 않는 대상 위반", left)
     failed = suite.run.report.failed_tests if suite.run.report else ()
     if failed:
         lines += ["실패한 테스트:", *(f"- {n}" for n in failed[:MAX_LISTED])]
     if suite.run.status != "passed" and suite.run.output:
-        lines += ["pytest 출력 (끝 부분):", clip(suite.run.output)]
+        lines += ["테스트 출력 (끝 부분):", clip(suite.run.output)]
     return "\n".join(lines)
 
 
 def render_now(suite: Suite, generated: Sequence[str]) -> str:
     """run_tests(code="now")의 결과 글: 지금 파일 상태로 모든 테스트를 돈 결과."""
     lines = [f"지금 코드 + 모든 테스트: {_run_line(suite.run)}"]
-    for file in generated:
+    for file in generated if suite.outcomes else ():  # 파일마다의 결과를 읽을 수 있을 때만
         lines.append(f"- 만든 테스트 {file}: {suite.outcomes.get(file, 'not_run')}")
     failed = suite.run.report.failed_tests if suite.run.report else ()
     if failed:
         lines += ["실패한 테스트:", *(f"- {n}" for n in failed[:MAX_LISTED])]
     if suite.run.status != "passed" and suite.run.output:
-        lines += ["pytest 출력 (끝 부분):", clip(suite.run.output)]
+        lines += ["테스트 출력 (끝 부분):", clip(suite.run.output)]
     return "\n".join(lines)

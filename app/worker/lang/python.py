@@ -39,7 +39,7 @@ import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Final
 
 from app.worker.core.text_edit_pure import TextEdit
@@ -397,6 +397,16 @@ NO_REPORT_WHY: Final = "결과 파일 없음 (conftest 등 수집 전 오류)"
 def pythonpath_for(worktree: Path) -> str:
     """리포를 설치하지 않으므로 PYTHONPATH로 import 경로를 준다. src 구조면 /work/src도 넣는다."""
     return "/work/src:/work" if (worktree / "src").is_dir() else "/work"
+
+
+def shell_env(worktree: Path) -> dict[str, str]:
+    """모델이 이 방법의 컨테이너에서 명령을 돌릴 때의 환경 변수. python과 pytest가 PATH에 있다."""
+    return {
+        "PATH": f"{VENV_IN_CONTAINER}/bin:{PurePosixPath(PYTHON_IN_CONTAINER).parent}:"
+        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "PYTHONPATH": pythonpath_for(worktree),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
 
 
 def pytest_argv(*, contexts: bool = False) -> list[str]:

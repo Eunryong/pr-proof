@@ -1,7 +1,7 @@
 """워커의 작업 흐름 (LangGraph, docs/DESIGN.md 5.1).
 
-    체크아웃 → 규칙 읽기 → 검사 방법 정하기 → 위반 찾기 → 모델 판단 → PR 단위 확인 → PR 설명 확인
-        → 이슈 확인 → 테스트 → 수정 판단 → 코멘트
+    체크아웃 → 규칙 읽기 → 검사 방법 정하기 → 위반 찾기 → 환경 준비 → 모델 판단 → PR 단위 확인
+        → PR 설명 확인 → 이슈 확인 → 테스트 → 수정 판단 → 코멘트
         ─┬─ (고칠 위반 없음) → 끝
          ├─ (기본: 바로) 기계적 수정 → 수정안 PR ─┬→ 수정 코멘트 ─┬─ (남은 묶음 없음) → 끝
          ├─ (기본: 바로) 모델 수정 → 수정안 PR ───┘              └─ 다른 묶음의 대기·수정
@@ -12,8 +12,8 @@
 진입점을 맡고, 바깥에서 import하던 기호를 그대로 내보낸다.
 """
 
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +24,11 @@ from langgraph.types import Command
 from app.shared.job_pure import PRJob
 from app.worker import flow_nodes, records
 from app.worker.config.access_pure import is_trusted
-from app.worker.env import cache_dir, use
+from app.worker.env import cache_dir, shell, use
 from app.worker.env.recipe_pure import Builtin
+from app.worker.env.shell import ShellBase
 from app.worker.env.use import PlannedRun
-from app.worker.env.use_pure import EnvRef, EnvSkipped
+from app.worker.env.use_pure import EnvPlanned, EnvRef, EnvSkipped
 from app.worker.fix import fix_decision_pure, proposal
 from app.worker.flow_state import (
     _STATE_TYPES,
@@ -69,6 +70,7 @@ from app.worker.flow_state import (
 )
 from app.worker.git import repo
 from app.worker.lang import python
+from app.worker.model.model_backend import PipelineTool
 from app.worker.rules import doc_rules, pr_check_pure
 from app.worker.rules.doc_rules_pure import Found
 from app.worker.sandbox import container, docker_cli, toolcache
@@ -118,10 +120,23 @@ __all__ = [
     "resume_fix",
     "run_flow",
     "run_pr_tests",
+    "shell_for",
     "thread_config",
     "thread_id",
     "timed",
 ]
+
+
+def _python_mounts(
+    worktree: Path, venv_cache: Path, tool_cache: Path, memory_gb: float, names: docker_cli.Names
+) -> tuple[tuple[Path, str], ...]:
+    """파이프라인의 Python 실행 방법이 컨테이너에 붙이는 것: 설치한 .venv와 Python 런타임."""
+    image = docker_cli.ensure_image(names.image)
+    runtime = python.ensure_runtime(tool_cache, names.image)
+    venv_dir = python.ensure_venv(
+        worktree, image, runtime, cache_dir=venv_cache, tag=names.image, memory_gb=memory_gb
+    )
+    return (venv_dir, python.VENV_IN_CONTAINER), (runtime.dir, python.RUNTIME_IN_CONTAINER)
 
 
 def run_pr_tests(
@@ -148,12 +163,7 @@ def run_pr_tests(
         return TestRun(unplanned=env.reason)
     if isinstance(env, PlannedRun):
         return use.run_planned(env, worktree, names=names, job_id=job_id, is_stale=is_stale)
-    image = docker_cli.ensure_image(names.image)
-    runtime = python.ensure_runtime(tool_cache, names.image)
-    venv_dir = python.ensure_venv(
-        worktree, image, runtime, cache_dir=venv_cache, tag=names.image, memory_gb=memory_gb
-    )
-    mounts = [(venv_dir, python.VENV_IN_CONTAINER), (runtime.dir, python.RUNTIME_IN_CONTAINER)]
+    mounts = _python_mounts(worktree, venv_cache, tool_cache, memory_gb, names)
     with container.running(
         worktree, mounts, job_id=job_id, memory_gb=memory_gb, names=names
     ) as name:
@@ -169,28 +179,85 @@ def pr_tests(
     env: EnvRef | None = None,
 ) -> TestRun:
     """ctx의 worktree(또는 worktree)에서 PR의 테스트를 샌드박스로 돌린다. 테스트 node와 수정 단계,
-    코멘트 수정(4.11)이 같이 쓴다. env는 환경 준비가 정한 것이다(수정 단계는 넘기지 않는다).
+    코멘트 수정(4.11)이 같이 쓴다. env는 환경 준비가 정한 것이다.
 
-    처방으로 돌릴 때 의존성 입력을 PR의 것으로 쓸지는 작성자를 믿는지로 정한다. 믿는지는 규칙 문서를
-    PR의 것으로 읽을지와 같은 값이다(가드레일이 GitHub에서 읽은 작성자와 base의 `access.trusted`).
+    처방으로 돌리면 ctx의 worktree를 그대로 옮긴 따로 된 worktree에서 돈다. 빌드가 남긴 파일이
+    수정안의 변경으로 보이지 않게 하려는 것이다.
     """
     kw: dict[str, object] = {"contexts": True} if contexts else {}
     if env is not None:
-        kw["env"] = use.prepare(
-            ctx.store, env, base_sha=job.base_sha, head_sha=job.head_sha,
-            trusted=is_trusted(ctx.author, ctx.base.access),
-            cache=cache_dir(ctx.data_dir, job.repo),
-        )  # fmt: skip
+        kw["env"] = _prepared(ctx, job, env)
+        if worktree is None and isinstance(kw["env"], PlannedRun):
+            with _copied(ctx.worktree, job.head_sha) as side:
+                return _run_tests(ctx, job, side, kw)
+    return _run_tests(ctx, job, worktree or ctx.worktree, kw)
+
+
+def _prepared(ctx: FlowContext, job: PRJob, env: EnvRef) -> PlannedRun | Builtin | EnvSkipped:
+    """환경의 참조를 돌릴 수 있는 값으로. 의존성 입력을 PR의 것으로 쓸지는 작성자를 믿는지로 정한다.
+    믿는지는 규칙 문서를 PR의 것으로 읽을지와 같은 값이다(가드레일이 GitHub에서 읽은 작성자와
+    base의 `access.trusted`)."""
+    return use.prepare(
+        ctx.store, env, base_sha=job.base_sha, head_sha=job.head_sha,
+        trusted=is_trusted(ctx.author, ctx.base.access), cache=cache_dir(ctx.data_dir, job.repo),
+    )  # fmt: skip
+
+
+@contextmanager
+def _copied(worktree: Path, head_sha: str) -> Iterator[Path]:
+    """worktree의 지금 변경(커밋하지 않은 수정)까지 옮긴 따로 된 worktree."""
+    patch = repo.head_diff(worktree)
+    with repo.side_worktree(worktree, head_sha) as side:
+        if patch:
+            repo.apply_patch(side, patch.encode())
+        yield side
+
+
+def _run_tests(
+    ctx: FlowContext, job: PRJob, worktree: Path, options: Mapping[str, object]
+) -> TestRun:
     return (ctx.run_tests or run_pr_tests)(
-        worktree or ctx.worktree,
+        worktree,
         job_id=f"{ctx.run_id}",
         is_stale=is_stale_for(ctx, job),
         venv_cache=ctx.data_dir / "venvs",
         tool_cache=ctx.data_dir / TOOL_DIR,
         memory_gb=ctx.base.memory_gb,
         names=ctx.sandbox_names,
-        **kw,
+        **options,
     )
+
+
+@contextmanager
+def shell_for(ctx: FlowContext, job: PRJob, env: EnvRef | None) -> Iterator[PipelineTool | None]:
+    """위반 판단과 수정 작성의 모델이 ctx의 worktree에 대고 명령을 돌리는 함수 (4.5, 4.7). 테스트와
+    같은 환경에서 돈다. 환경을 정하지 못했으면 None이다. 층을 굽고 컨테이너를 띄우는 일은 모델이 첫
+    명령을 부를 때 한다."""
+    if not isinstance(env, EnvPlanned):
+        yield None
+        return
+    worktree = ctx.worktree
+    with shell.opened(
+        worktree, lambda: _shell_base(ctx, job, worktree, env), names=ctx.sandbox_names,
+        is_stale=is_stale_for(ctx, job),
+    ) as opened:  # fmt: skip
+        yield opened.run
+
+
+def _shell_base(ctx: FlowContext, job: PRJob, worktree: Path, env: EnvRef) -> ShellBase | str:
+    ready = _prepared(ctx, job, env)
+    if isinstance(ready, EnvSkipped):
+        return ready.reason
+    if isinstance(ready, PlannedRun):
+        return use.shell_base(ready, worktree, names=ctx.sandbox_names)
+    memory_gb = ctx.base.memory_gb
+    try:
+        mounts = _python_mounts(
+            worktree, ctx.data_dir / "venvs", ctx.data_dir / TOOL_DIR, memory_gb, ctx.sandbox_names
+        )
+    except python.DependencyInstallError as e:
+        return str(e)
+    return ShellBase(None, mounts, python.shell_env(worktree), memory_gb)
 
 
 def builtin_run(ctx: FlowContext) -> Callable[[Path], TestRun]:
@@ -215,22 +282,31 @@ def environment_for(ctx: FlowContext, state: FlowState) -> EnvRef:
 
 
 def pr_suite(
-    ctx: FlowContext, job: PRJob, generated: Mapping[str, bytes] | None, files: Sequence[str]
-) -> Suite:
+    ctx: FlowContext, job: PRJob, generated: Mapping[str, bytes] | None, files: Sequence[str],
+    env: EnvRef | None = None,
+) -> Suite:  # fmt: skip
     """수정 작성의 테스트 도구와 출구 검사의 테스트 (4.7, 4.8의 6번). generated가 있으면 PR
-    head의 따로 된 worktree에 그 테스트 파일만 얹어 고치기 전 코드로 돌린다."""
+    head의 따로 된 worktree에 그 테스트 파일만 얹어 고치기 전 코드로 돌린다. env는 수정 전 테스트를
+    돌린 환경이다. 처방으로 돌면 파일마다의 결과와 실행한 줄은 비어 있다."""
+
+    def read(run: TestRun, worktree: Path) -> Suite:
+        if run.env is not None:
+            return Suite(run, {}, {}, {})
+        return python.read_suite(run, worktree, files)
+
     if generated is None:
-        return python.read_suite(pr_tests(ctx, job, contexts=True), ctx.worktree, files)
+        return read(pr_tests(ctx, job, contexts=True, env=env), ctx.worktree)
     with repo.side_worktree(ctx.worktree, job.head_sha) as side:
         for rel, data in generated.items():
             (side / rel).parent.mkdir(parents=True, exist_ok=True)
             (side / rel).write_bytes(data)
-        return python.read_suite(pr_tests(ctx, job, side, contexts=True), side, files)
+        return read(pr_tests(ctx, job, side, contexts=True, env=env), side)
 
 
 def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
     tests_for = lambda job, env=None: pr_tests(ctx, job, env=env)  # noqa: E731
-    suite_for = lambda job, generated, files: pr_suite(ctx, job, generated, files)  # noqa: E731
+    suite_for = lambda job, *args: pr_suite(ctx, job, *args)  # noqa: E731
+    open_shell = lambda job, env: shell_for(ctx, job, env)  # noqa: E731
     route = lambda state: flow_nodes.route(ctx, state)  # noqa: E731
     after_doc = lambda state: flow_nodes.after_doc_step(ctx, state)  # noqa: E731
     next_fix = lambda state: flow_nodes.next_fix(ctx, state)  # noqa: E731
@@ -244,7 +320,9 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
         timed(ctx, AUTHOR_CHECKERS, lambda s: flow_nodes.author_checkers(ctx, s)),
     )
     graph.add_node(DETECT, timed(ctx, DETECT, lambda s: flow_nodes.detect_rules(ctx, s)))
-    graph.add_node(JUDGE, timed(ctx, JUDGE, lambda s: flow_nodes.judge_rules(ctx, s)))
+    graph.add_node(
+        JUDGE, timed(ctx, JUDGE, lambda s: flow_nodes.judge_rules(ctx, s, shell_for=open_shell))
+    )
     graph.add_node(PR_CHECK, timed(ctx, PR_CHECK, lambda s: flow_nodes.pr_check_rules(ctx, s)))
     graph.add_node(
         PR_DESCRIPTION,
@@ -274,7 +352,11 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
     )
     graph.add_node(
         FIX_MODEL,
-        timed(ctx, FIX_MODEL, lambda s: flow_nodes.fix_model(ctx, s, suite_for=suite_for)),
+        timed(
+            ctx,
+            FIX_MODEL,
+            lambda s: flow_nodes.fix_model(ctx, s, suite_for=suite_for, shell_for=open_shell),
+        ),  # fmt: skip
     )
     graph.add_node(
         DELIVER_MODEL,
@@ -284,17 +366,17 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
     graph.add_edge(START, "checkout")
     graph.add_conditional_edges("checkout", route, {"next": LOAD_RULES, "stop": END})
     graph.add_conditional_edges(
-        LOAD_RULES, after_doc, {"next": AUTHOR_CHECKERS, "done": PR_DESCRIPTION, "stop": END}
+        LOAD_RULES, after_doc, {"next": AUTHOR_CHECKERS, "done": PLAN_ENV, "stop": END}
     )
     graph.add_conditional_edges(
-        AUTHOR_CHECKERS, after_doc, {"next": DETECT, "done": PR_DESCRIPTION, "stop": END}
+        AUTHOR_CHECKERS, after_doc, {"next": DETECT, "done": PLAN_ENV, "stop": END}
     )
-    graph.add_conditional_edges(DETECT, route, {"next": JUDGE, "stop": END})
+    graph.add_conditional_edges(DETECT, route, {"next": PLAN_ENV, "stop": END})
+    graph.add_conditional_edges(PLAN_ENV, route, {"next": JUDGE, "stop": END})
     graph.add_conditional_edges(JUDGE, route, {"next": PR_CHECK, "stop": END})
     graph.add_conditional_edges(PR_CHECK, route, {"next": PR_DESCRIPTION, "stop": END})
     graph.add_conditional_edges(PR_DESCRIPTION, route, {"next": LINKED_ISSUES, "stop": END})
-    graph.add_conditional_edges(LINKED_ISSUES, route, {"next": PLAN_ENV, "stop": END})
-    graph.add_conditional_edges(PLAN_ENV, route, {"next": TEST, "stop": END})
+    graph.add_conditional_edges(LINKED_ISSUES, route, {"next": TEST, "stop": END})
     graph.add_conditional_edges(TEST, route, {"next": DECIDE, "stop": END})
     graph.add_conditional_edges(DECIDE, route, {"next": "comment", "stop": END})
     graph.add_conditional_edges("comment", next_fix, fix_targets)

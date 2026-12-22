@@ -68,6 +68,8 @@ class Recorder:
                 tools = ["Read", "Grep", "Glob", *tools]
         elif "--mcp-config" in args:
             tools = [*FILE_TOOLS, *mcp_pure.TOOL_NAMES]
+            if mcp_pure.COMMAND_TOOL_NAME in args[args.index("--allowedTools") + 1]:
+                tools.append(mcp_pure.COMMAND_TOOL_NAME)
         else:
             tools = FILE_TOOLS
         result = {
@@ -126,6 +128,18 @@ def test_the_backend_calls_claude_exactly_like_the_direct_calls(wt: Path) -> Non
     timeouts = [c["timeout"] for c in after.calls]
     assert timeouts == [600.0, 600.0, 600.0, 1800.0, 600.0]
     assert after.calls[3]["env"]["MCP_TOOL_TIMEOUT"] == claude_cli.MCP_TOOL_TIMEOUT_MS
+
+
+def test_a_fix_gets_the_sandbox_command_only_when_it_is_given(wt: Path) -> None:
+    seen = Recorder()
+    backend = ClaudeCliBackend(run_claude=partial(claude_cli.run_claude, runner=seen))
+    assert backend.fix(wt, "고칠 것", tools=_tools(), **FIX).ok
+    with_command = {**_tools(), mcp_pure.RUN_COMMAND: lambda a: "명령"}
+    assert backend.fix(wt, "고칠 것", tools=with_command, **FIX).ok
+    allowed = [c["args"][c["args"].index("--allowedTools") + 1].split(",") for c in seen.calls]
+    assert mcp_pure.COMMAND_TOOL_NAME not in allowed[0]
+    assert set(allowed[1]) == {*FILE_TOOLS, *mcp_pure.TOOL_NAMES, mcp_pure.COMMAND_TOOL_NAME}
+    assert all("Bash" not in names for names in allowed)
 
 
 @pytest.mark.parametrize(

@@ -24,7 +24,7 @@ from app.worker.core.violation_pure import Violation
 from app.worker.fix.fix_decision_pure import FixDecision
 from app.worker.fix.proposal_pure import MAX_CHANGED_LINES, MAX_FILES
 from app.worker.fix.scope_pure import GENERATED_TEST_PREFIX
-from app.worker.model.mcp_pure import TOOL_NAMES, ToolUsage
+from app.worker.model.mcp_pure import COMMAND_TOOL_NAME, TOOL_NAMES, ToolUsage
 from app.worker.store.rag_pure import Retrieval
 from app.worker.testing.generated_tests_pure import (
     MAX_TEST_FILES,
@@ -187,6 +187,16 @@ class Target:
 # 검색으로 과거 기록을 넣은 회차에만 시스템 프롬프트 뒤에 붙인다 (6.2). 기록이 없는 회차의
 # 프롬프트와 저장 키는 검색을 켜기 전과 같다
 RECORDS_NOTE: Final = "\n\n" + load(__file__, "model_fix.records")
+# 어느 테스트가 어느 줄을 실행하는지 잴 수 없는 저장소(환경 처방)에서 붙는다
+UNMEASURED_NOTE: Final = "\n\n" + load(__file__, "model_fix.unmeasured")
+# 샌드박스의 명령 실행 도구를 줄 때 붙는다
+COMMAND_NOTE: Final = "\n\n" + load(
+    __file__,
+    "model_fix.command",
+    run_command=COMMAND_TOOL_NAME,
+    check_rules=TOOL_NAMES[0],
+    run_tests=TOOL_NAMES[1],
+)
 RECORDS_VERSION: Final = text_hash(RECORDS_NOTE)[:12]
 
 
@@ -221,16 +231,22 @@ def build_prompt(
     feedback: Sequence[str] = (),
     current_diff: str = "",
     records: str = "",
-    test_dir: str = "tests",
+    test_dir: str | None = "tests",
 ) -> str:
     """표준 입력으로 넘기는 사용자 메시지. 모두 자료다. 경계 줄은 자료 전체의 해시로 표시해, 자료
     안에서 경계 줄을 흉내 내어 블록을 닫을 수 없다. records는 검색이 고른 과거 기록 블록이다.
-    test_dir은 새 테스트 파일을 둘 폴더다."""
+    test_dir은 새 테스트 파일을 둘 폴더다. None이면 자리와 이름을 모델이 저장소를 보고 정한다."""
+    where_tests = (
+        "저장소의 테스트 명령이 고치지 않고도 찾아 돌리는 자리와 이름의 새 파일 (이름에 pipeline과 "
+        "test 또는 spec이 들어가야 한다)"
+        if test_dir is None
+        else f"{test_dir}/{GENERATED_TEST_PREFIX}<이름>.py (이름은 영문 소문자·숫자·밑줄 "
+        "40자까지, 새 파일만)"
+    )
     files = sorted({t.violation.file for t in targets})
     data = [
         f"위반이 있는 파일: {', '.join(files)}",
-        f"새 테스트 파일: {test_dir}/{GENERATED_TEST_PREFIX}<이름>.py (이름은 영문 소문자·숫자·"
-        "밑줄 40자까지, 새 파일만)",
+        f"새 테스트 파일: {where_tests}",
     ]
     by_rule: dict[str, list[Target]] = {}
     for t in targets:

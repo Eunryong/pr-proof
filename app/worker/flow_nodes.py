@@ -6,6 +6,7 @@
 
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import replace
 from pathlib import Path
 
@@ -47,7 +48,7 @@ from app.worker.flow_state import (
     rag_switch,
 )
 from app.worker.lang import python
-from app.worker.model.model_backend import fix_unavailable
+from app.worker.model.model_backend import PipelineTool, fix_unavailable
 from app.worker.report import report
 from app.worker.report.doc_rules_report import FixView
 from app.worker.rules import (
@@ -73,7 +74,9 @@ from app.worker.testing.test_run_pure import TestRun
 
 TestsFn = Callable[[PRJob, EnvRef | None], TestRun]
 BuiltinFn = Callable[[Path], TestRun]  # 폴더를 파이프라인의 Python 실행 방법으로 돌린다
-SuiteFn = Callable[[PRJob, Mapping[str, bytes] | None, Sequence[str]], Suite]
+SuiteFn = Callable[[PRJob, Mapping[str, bytes] | None, Sequence[str], EnvRef | None], Suite]
+# 모델이 샌드박스에서 명령을 돌리는 함수를 여는 것. 돌릴 환경이 없으면 None을 준다
+ShellFn = Callable[[PRJob, EnvRef | None], AbstractContextManager[PipelineTool | None]]
 
 
 def _doc_rules_done(ctx: FlowContext, result: DocRules) -> FlowState:
@@ -139,11 +142,11 @@ def detect_rules(ctx: FlowContext, state: FlowState) -> FlowState:
     return _doc_rules_done(ctx, result)
 
 
-def judge_rules(ctx: FlowContext, state: FlowState) -> FlowState:
+def judge_rules(ctx: FlowContext, state: FlowState, *, shell_for: ShellFn) -> FlowState:
     """검사기를 만들지 못한 규칙을 모델이 바뀐 hunk에 대해 본다 (5.1 detect의 모델 판단, 4.5).
 
     그 뒤 사람이 닫은 수정안이 고친 줄에 표시하고(4.6 표의 첫 줄), 작성자가 고친 이전 위반과
-    이번 위반을 기록한다 (4.10). `/fix`가 남은 모델 판단을 이어 할 때도 이 node부터 돈다.
+    이번 위반을 기록한다 (4.10). 모델은 앞의 환경 준비가 정한 환경에서 명령을 돌려 볼 수 있다.
     """
     job, result = state["job"], state.get("doc_rules")
     if not isinstance(result, Found):
@@ -151,10 +154,11 @@ def judge_rules(ctx: FlowContext, state: FlowState) -> FlowState:
     ensure_checkout(ctx, job)  # `/fix`가 이어 할 때는 새 프로세스다
     if any(isinstance(o, doc_rules_pure.RuleJudged) for o in result.outcomes):
         progress(ctx, job, "모델 판단")
-        result = doc_rules.judge(
-            result, ctx.worktree, ctx.changes_diff, doc_runtime(ctx, state),
-            is_stale=lambda: ctx.store.is_stale(job),
-        )  # fmt: skip
+        with shell_for(job, state.get("env")) as command:
+            result = doc_rules.judge(
+                result, ctx.worktree, ctx.changes_diff, doc_runtime(ctx, state),
+                is_stale=lambda: ctx.store.is_stale(job), command=command,
+            )  # fmt: skip
     result = records.mark_rejected(ctx.store, job, result)
     merged_fix = any(
         p.state == "merged" and p.merge_commit == job.head_sha
@@ -442,7 +446,8 @@ def fix_mechanical(ctx: FlowContext, state: FlowState, *, tests_for: TestsFn) ->
         found, picked, worktree=ctx.worktree, merge_base=ctx.merge_base,
         base_sha=job.base_sha, test_before=state["test_run"],
         checks=doc_rules.saved_checks(found, rt.store), sandbox=rt.sandbox,
-        run_tests=lambda: tests_for(job, None), is_stale=lambda: ctx.store.is_stale(job),
+        run_tests=lambda: tests_for(job, state.get("env")),
+        is_stale=lambda: ctx.store.is_stale(job),
         secrets=proposal.pipeline_secrets(), disabled=rt.disabled,
     )  # fmt: skip
     if outcome is None:
@@ -476,13 +481,16 @@ def deliver_mechanical(ctx: FlowContext, state: FlowState) -> FlowState:
     return {"proposals": {**state.get("proposals", {}), MECHANICAL: result}}
 
 
-def fix_model(ctx: FlowContext, state: FlowState, *, suite_for: SuiteFn) -> FlowState:
+def fix_model(
+    ctx: FlowContext, state: FlowState, *, suite_for: SuiteFn, shell_for: ShellFn
+) -> FlowState:
     """fix·model로 정한 위반을 모델이 도구로 확인하며 고치고 출구 검사를 한다 (5.1)."""
     job, found = state["job"], state["doc_rules"]
     picked = targets(state, MODEL)
     fresh_worktree(ctx, job)
     progress(ctx, job, "모델 수정")
     rt = doc_runtime(ctx, state)
+    env = state.get("env")
     budget = rt.budget.with_targets(open_targets(state["fix_decisions"].decisions))
     checks = doc_rules.saved_checks(found, rt.store)
     tools = model_fix.FixTools(
@@ -497,18 +505,20 @@ def fix_model(ctx: FlowContext, state: FlowState, *, suite_for: SuiteFn) -> Flow
             disabled=rt.disabled,
         ),  # fmt: skip
         rules_rechecked=sum(1 for c in checks if isinstance(c, Checked)),
-        run_suite=lambda generated, files: suite_for(job, generated, files),
+        run_suite=lambda generated, files: suite_for(job, generated, files, env),
         is_stale=lambda: ctx.store.is_stale(job),
         secrets=proposal.pipeline_secrets(),
     )
     notes = model_fix.notes_for(found, picked, ctx.worktree)
-    outcome = model_fix.fix_violations(
-        found, picked, worktree=ctx.worktree, merge_base=ctx.merge_base,
-        test_before=state["test_run"], store=rt.store, budget=budget,
-        models=ctx.base.repo.model, max_attempts=ctx.base.repo.fix.max_retries, tools=tools,
-        generation=ctx.store.call_grants(job.repo, job.pr_number), retriever=rt.retriever,
-        context_of=records.context_of(ctx.worktree),
-    )  # fmt: skip
+    with shell_for(job, env) as command:
+        outcome = model_fix.fix_violations(
+            found, picked, worktree=ctx.worktree, merge_base=ctx.merge_base,
+            test_before=state["test_run"], store=rt.store, budget=budget,
+            models=ctx.base.repo.model, max_attempts=ctx.base.repo.fix.max_retries,
+            tools=replace(tools, command=command),
+            generation=ctx.store.call_grants(job.repo, job.pr_number), retriever=rt.retriever,
+            context_of=records.context_of(ctx.worktree),
+        )  # fmt: skip
     if outcome is None:
         return {"stopped": "cancelled"}
     outcome = model_fix.save_attempt(ctx.store, job, ctx.merge_base, outcome, notes, ctx.worktree)

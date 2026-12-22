@@ -11,6 +11,7 @@ from app.worker.fix.scope_pure import (
     PIPELINE_OUTPUTS,
     StatusEntry,
     generated_test_dir,
+    is_generated_anywhere,
     is_generated_test,
     is_test_file,
     judge_scope,
@@ -57,7 +58,7 @@ def test_parse_ignored_keeps_only_ignored_and_drops_outputs() -> None:
         ("build/conftest.py", True),
         ("src/app.py", False),
         ("src/testing.py", False),
-        ("src/test_data.json", False),  # .py가 아닌 test_ 파일
+        ("src/test_data.json", True),  # 확장자로 가르지 않는다
         ("src/contest.py", False),
         ("tests", False),  # 폴더 이름과 같은 파일
         ("src/latest/app.py", False),
@@ -231,3 +232,42 @@ def test_other_code_files_are_accepted_only_as_edits_of_the_same_kind() -> None:
     assert not judge_scope(
         [StatusEntry(" M", "orders/api/cart_handlers.py")], allowed, MECHANICAL_POLICY
     ).ok
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("web/src/cart.pipeline.test.ts", True),
+        ("src/test/java/a/PipelineCartTest.java", True),
+        ("pkg/pipeline_cart_test.go", True),
+        ("tests/test_pipeline_cart.cpp", True),
+        ("spec/pipeline_cart_spec.rb", True),
+        ("src/cart.test.ts", False),  # 파이프라인이 만든 것임이 보이지 않는다
+        ("src/pipeline.ts", False),  # 테스트가 아니다
+        (".github/workflows/pipeline-test.yml", False),
+        ("web/.storybook/pipeline.test.ts", False),
+        ("pipeline.test.config.js", False),
+        ("src/pipeline test.ts", False),
+        ("src/pipeline_test", False),
+    ],
+)
+def test_generated_tests_of_any_language(path: str, expected: bool) -> None:
+    assert is_generated_anywhere(path) is expected
+    policy = replace(AI_POLICY, generated_test_dir="tests", generated_anywhere=True)
+    new = judge_scope([StatusEntry("??", path)], {"src/cart.ts"}, policy)
+    assert new.ok is expected
+    assert not judge_scope([StatusEntry(" M", path)], {"src/cart.ts"}, policy).ok or not expected
+    assert not judge_scope([StatusEntry("??", path)], {"src/cart.ts"}, AI_POLICY).ok
+
+
+@pytest.mark.parametrize(
+    "path", ["src/cart.test.ts", "pkg/cart_test.go", "src/CartTest.java", "src/__tests__/cart.ts",
+             "jest.config.js", "vite.config.ts"],
+)  # fmt: skip
+def test_existing_tests_and_tool_settings_of_other_languages_are_protected(path: str) -> None:
+    suffix = path.rsplit(".", 1)[1]
+    assert not judge_scope([StatusEntry(" M", path)], {f"src/cart.{suffix}"}, AI_POLICY).ok
+
+
+def test_names_that_only_contain_the_word_are_not_tests() -> None:
+    assert not any(is_test_file(p) for p in ("src/latest.ts", "src/Contest.java", "a/config.py"))

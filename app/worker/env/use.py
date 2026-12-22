@@ -11,12 +11,13 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from app.worker.env.install import Limits, default_limits, ensure_layers
+from app.worker.env.install import Layers, Limits, default_limits, ensure_layers
 from app.worker.env.install_pure import BakeFailed
 from app.worker.env.plan import EnvPlan, EnvReady, EnvUnplanned
 from app.worker.env.plan_pure import BaseRun, base_run_from_json
 from app.worker.env.recipe_pure import Builtin, EnvRecipe, Recipe, validate
 from app.worker.env.run import run_recipe
+from app.worker.env.shell import ShellBase
 from app.worker.env.use_pure import (
     EnvPlanned,
     EnvRef,
@@ -103,6 +104,36 @@ def view(store: Store, use: EnvUse | None) -> EnvView | None:
     return EnvView(found[0], found[1], use)
 
 
+def layers_for(
+    planned: PlannedRun, worktree: Path, *, names: docker_cli.Names = docker_cli.DEFAULT_NAMES
+) -> tuple[Layers | BakeFailed, EnvUse]:
+    """처방의 층을 갖춘다(없는 것만 굽는다). 의존성 입력은 믿는 작성자의 PR이 바꿨을 때만 PR의
+    것이다."""
+    recipe = planned.recipe
+    inputs = recipe.deps.inputs if recipe.deps is not None else ()
+    changed = changed_paths(worktree, planned.base_sha, planned.head_sha, inputs)
+    choice = choose_inputs(changed, inputs, trusted=planned.trusted)
+    use = EnvUse(planned.plan_id, inputs=choice.source, changed_inputs=choice.changed)
+    sha = planned.head_sha if choice.source == "head" else planned.base_sha
+    with repo.side_worktree(worktree, sha) as source:
+        layers = ensure_layers(recipe, source, planned.limits, names=names, cache=planned.cache)
+    if isinstance(layers, BakeFailed):
+        return layers, use
+    reused = tuple((layer.name, layer.reused) for layer in layers.layers)
+    return layers, replace(use, layers=reused)
+
+
+def shell_base(
+    planned: PlannedRun, worktree: Path, *, names: docker_cli.Names = docker_cli.DEFAULT_NAMES
+) -> ShellBase | str:
+    """모델의 명령을 돌릴 처방의 환경. 층을 굽지 못하면 그 까닭이다."""
+    layers, _ = layers_for(planned, worktree, names=names)
+    if isinstance(layers, BakeFailed):
+        return f"{layers.step}\n{layers.output_tail}"
+    limits = planned.limits
+    return ShellBase(layers.top, (), dict(planned.recipe.env), limits.memory_gb, limits.cpus)
+
+
 def run_planned(
     planned: PlannedRun,
     worktree: Path,
@@ -116,20 +147,13 @@ def run_planned(
     층을 굽지 못하면 실행 불가다. docker나 네트워크가 실패하면 SandboxError, git이 실패하면
     GitError가 올라간다.
     """
-    recipe = planned.recipe
-    inputs = recipe.deps.inputs if recipe.deps is not None else ()
-    changed = changed_paths(worktree, planned.base_sha, planned.head_sha, inputs)
-    choice = choose_inputs(changed, inputs, trusted=planned.trusted)
-    use = EnvUse(planned.plan_id, inputs=choice.source, changed_inputs=choice.changed)
-    sha = planned.head_sha if choice.source == "head" else planned.base_sha
-    with repo.side_worktree(worktree, sha) as source:
-        layers = ensure_layers(recipe, source, planned.limits, names=names, cache=planned.cache)
+    layers, use = layers_for(planned, worktree, names=names)
     if isinstance(layers, BakeFailed):
         return bake_failed_run(layers, use)
-    use = replace(use, layers=tuple((layer.name, layer.reused) for layer in layers.layers))
     run = run_recipe(
-        layers, recipe, worktree, planned.limits, names=names, job_id=job_id, is_stale=is_stale
-    )
+        layers, planned.recipe, worktree, planned.limits, names=names, job_id=job_id,
+        is_stale=is_stale,
+    )  # fmt: skip
     return replace(run, env=use)
 
 

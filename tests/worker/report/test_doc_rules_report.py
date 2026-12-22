@@ -365,7 +365,7 @@ def test_fixed_line_shows_the_fix_pr_that_fixed_it() -> None:
     assert "  - `orders/a.py:2` · 고칠 대상 (모델 수정) · 수정안 #31\n" in text
     assert "  - `orders/a.py:3` · 고칠 대상 (모델 수정)\n" in text
     # 고친 위반의 표시는 상태와 파일마다 한 줄로 묶는다. 크기 상한으로 빠진 3줄은 넣지 않는다
-    assert "테스트:\n- 테스트가 이 줄을 실행하는지 알 수 없음 (1건): `orders/a.py` 줄 2" in text
+    assert "테스트:\n- 테스트가 이 줄을 실행하는지 확인 못 함 (1건): `orders/a.py` 줄 2" in text
 
 
 def test_left_lines_are_folded_even_when_few_and_count_toward_the_fold_cap() -> None:
@@ -613,8 +613,8 @@ def _fix_text(view: FixView, bundle: str = "model") -> str:
 def test_fix_result_names_the_pull_request_and_the_verification() -> None:
     """수정안 PR 번호와 파이프라인이 확인한 검증 결과가 보인다 (4.9). 아직 안 만든다는 글은 없다."""
     text = _fix_text(FixView(2, 0, "done", fix=READY, proposal=ProposalResult(number=901)))
-    assert ("**모델 수정안:** 위반 2건을 고쳤습니다. 검증: 테스트 9개가 수정 전과 같은 결과로 "
-            "통과, 대상 위반 2건 해소, 새 위반 없음. 수정안 PR #901을 열었습니다."
+    assert ("**모델 수정안:** 위반 2건을 고쳤습니다. 검증: 있던 테스트 9개가 수정 전후 같은 "
+            "결과로 통과, 대상 위반 2건 해소, 새 위반 없음. 수정안 PR #901을 열었습니다."
             ) in text  # fmt: skip
     assert text.startswith("**규칙:** ⚠️ 위반 1건 (규칙 1개) · 수정안 #901")
     assert ("수정 작성: 모델 호출 1회, 회차 1 · `claude-haiku-5-5` · 저장된 결과 0건 사용 · "

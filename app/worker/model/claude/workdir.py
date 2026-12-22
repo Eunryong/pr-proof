@@ -315,7 +315,8 @@ def run_in_model_folder(
     """모델 전용 폴더에서 claude를 한 번 실행하고, 바뀐 것을 worktree에 diff로 적용한다.
     claude 구현의 `fix`다.
 
-    tools(이름 → 파이프라인 도구)가 있으면 도구 서버를 열어 `fix_tools` 모양으로 부른다. 도구는
+    tools(이름 → 파이프라인 도구)가 있으면 도구 서버를 열어 `fix_tools` 모양으로(명령 실행 도구도
+    있으면 `fix_command_tools` 모양으로) 부른다. 도구는
     돌기 직전에 폴더의 지금 상태를 worktree에 맞춘다. 도구 호출 수와 시간은 결과의 `tool_usage`다.
     훅이 돌지 않았으면(도구 호출 수보다 기록이 적으면) 적용한 것까지 되돌리고 TOOLS 오류로 돌려준다.
     적용에 실패하면 APPLY 오류다. 적용한 diff 전체는 결과의 `applied`에 담는다(수정 작성이 저장해
@@ -326,6 +327,8 @@ def run_in_model_folder(
         if tools:
             wrapped = {name: _synced_first(folder, worktree, h) for name, h in tools.items()}
             with tool_server.serving(wrapped) as server:
+                if RUN_COMMAND in tools:
+                    kwargs = {**kwargs, "command": True}
                 result = run(folder.work, prompt, settings=folder.settings,
                              mcp_config=server.config, **kwargs)  # fmt: skip
                 result = replace(result, tool_usage=server.usage())

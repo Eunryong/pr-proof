@@ -1,8 +1,9 @@
 """문서 규칙 위반의 모델 수정: 공용 틀(app/worker/model/loop.py)의 작성과 출구 검사 (docs/DESIGN.md
 4.7, 4.8, 5.3 (b)).
 
-write는 모델 전용 폴더에서 고치는 호출(`ModelBackend.fix`)에 파이프라인 도구 둘(규칙 검사, 테스트)을
-준다. 모델이 한 호출 안에서 테스트를 쓰고, 돌려 보고, 고치고, 다시 돌려 본다.
+write는 모델 전용 폴더에서 고치는 호출(`ModelBackend.fix`)에 파이프라인 도구 둘(규칙 검사, 테스트)과
+샌드박스의 명령 실행(`FixTools.command`, 환경 준비가 정한 환경)을 준다. 모델이 한 호출
+안에서 테스트를 쓰고, 돌려 보고, 고치고, 다시 돌려 본다.
 도구의 구현은 아래 verify가 쓰는 것과 같은 함수다(`check_now`, `judge_before`, `tools.run_suite`).
 지시는 시스템 프롬프트로, 규칙 원문과 위반 목록은 사용자 메시지의 자료로 넘긴다. 회차가 적용한
 diff와 마지막 답(설명 JSON)은 `model_cache`에 저장하고, 같은 입력이면 모델을 다시 부르지 않고
@@ -47,6 +48,7 @@ from app.worker.fix.proposal_pure import SECRET_BLOCKED, changed_line_count
 from app.worker.fix.scope_pure import (
     AI_POLICY,
     generated_test_dir,
+    is_generated_anywhere,
     is_generated_test,
     is_pipeline_output,
     parse_porcelain,
@@ -64,7 +66,12 @@ from app.worker.model.loop import (
     build_loop,
 )
 from app.worker.model.mcp_pure import ToolUsage
-from app.worker.model.model_backend import FIX_TOOLS_TIMEOUT_S, AIEnvironmentError, EditCode
+from app.worker.model.model_backend import (
+    FIX_TOOLS_TIMEOUT_S,
+    AIEnvironmentError,
+    EditCode,
+    PipelineTool,
+)
 from app.worker.rules.detect import Detection, source_lines
 from app.worker.rules.doc_rules_pure import Found, outcomes_by_rule
 from app.worker.sandbox.safe_read import read_regular_file
@@ -86,8 +93,11 @@ from app.worker.testing.generated_tests_pure import (
     GeneratedTest,
     Suite,
     after_check,
+    after_unmeasured,
     judge_tests,
+    judge_unmeasured,
     line_runs,
+    refused_unmeasured,
     render_before,
     render_check,
     render_now,
@@ -199,6 +209,9 @@ class FixTools:
     # 모델 구현이 수정 작성을 할 수 없는 까닭(`model_backend.fix_unavailable`). 있으면 모델을 부르지
     # 않고 그 까닭으로 끝낸다
     unavailable: str = ""
+    # 샌드박스에서 명령을 돌리는 함수(`env/shell.py`). 돌릴 환경이 없으면 None이고 모델에게 그
+    # 도구가 없다
+    command: PipelineTool | None = None
 
 
 class _Cancelled(Exception):
@@ -349,8 +362,10 @@ def fix_violations(
     found는 수정 전 위반 전체, picked는 `model_fix.pick_targets`의 결과다(대상이 하나 이상).
     generation은 시도 세대다. `/fix`가 다시 돌릴 때마다 올라 저장된 수정 작성을 쓰지 않는다 (4.9).
     retriever가 있으면(검색을 켬) 첫 회차에는 비슷한 채택 기록을, 재시도에는 비슷한 실패 기록을
-    참고 자료로 넣는다 (6.2). context_of(위반)는 위반 줄과 앞뒤 5줄이다. note는 시스템 프롬프트
-    뒤에 붙이는 글이다(코멘트 수정의 안내, 4.11). 저장 키에도 들어간다.
+    참고 자료로 넣는다 (6.2). test_before가 환경 처방으로 돈 것이면 어느 테스트가 어느 줄을
+    실행하는지 재지 못하므로, 만든 테스트는 고치기 전과 고친 뒤에 모두 통과하면 받는다.
+    context_of(위반)는 위반 줄과 앞뒤 5줄이다. note는 시스템 프롬프트 뒤에 붙이는 글이다(코멘트
+    수정의 안내, 4.11). 저장 키에도 들어간다.
     """
     by_rule = {rule_id: o.rule for rule_id, o in outcomes_by_rule(found).items()}
     targets = picked.targets
@@ -396,7 +411,13 @@ def fix_violations(
     # 모델을 처음 실행하기 직전에 한 번만 찍는다. 재시도 사이에 다시 찍지 않는다 (4.8의 1번)
     ignored_before = scope.snapshot_ignored(worktree)
     test_dir = generated_test_dir(_top_dirs(worktree))
-    policy = replace(AI_POLICY, generated_test_dir=test_dir)
+    measured = test_before.env is None
+    policy = replace(AI_POLICY, generated_test_dir=test_dir, generated_anywhere=not measured)
+    note = (
+        ("" if measured else model_fix_pure.UNMEASURED_NOTE)
+        + ("" if tools.command is None else model_fix_pure.COMMAND_NOTE)
+        + note
+    )
     constants = module_constants(worktree, allowed)
     helpers = sibling_helpers(worktree, allowed)
     start = file_hashes(worktree, allowed)
@@ -414,7 +435,7 @@ def fix_violations(
         paths = sorted(
             e.path for e in parse_porcelain(repo.status(worktree))
             if e.orig_path is None and e.code in _NEW_FILE_CODES
-            and is_generated_test(e.path, test_dir)
+            and (is_generated_test(e.path, test_dir) if measured else is_generated_anywhere(e.path))
         )  # fmt: skip
         repo.track_new(worktree, paths)
         return paths
@@ -436,9 +457,16 @@ def fix_violations(
     def judge_before() -> tuple[tuple[GeneratedTest, ...], Suite]:
         """만든 테스트를 고치기 전 코드에 얹어 돌리고 받아들일지 정한다 (4.8의 6번)."""
         contents = _read_generated(worktree, generated_now())
-        suite = tools.run_suite(contents, allowed)
         candidates = [Candidate(f, d.decode("utf-8", errors="replace"))
                       for f, d in contents.items()]  # fmt: skip
+        if not measured:
+            refused = refused_unmeasured(candidates, kept=kept)
+            runnable = {f: d for f, d in contents.items() if f not in refused}
+            suite = (
+                tools.run_suite(runnable, allowed) if runnable else Suite(test_before, {}, {}, {})
+            )
+            return judge_unmeasured(candidates, refused, test_before, suite.run), suite
+        suite = tools.run_suite(contents, allowed)
         return judge_tests(candidates, targets, suite, sources_before, kept=kept), suite
 
     def check_tool(args: Mapping[str, str]) -> str:
@@ -449,9 +477,12 @@ def fix_violations(
         if args.get("code") == "before":
             judged, suite = judge_before()
             return render_before(judged, suite, targets)
-        return render_now(tools.run_suite(None, allowed), generated_now())
+        generated = generated_now()
+        return render_now(tools.run_suite(None, allowed), generated)
 
     pipeline_tools = {mcp_pure.CHECK_RULES: check_tool, mcp_pure.RUN_TESTS: test_tool}
+    if tools.command is not None:
+        pipeline_tools[mcp_pure.RUN_COMMAND] = tools.command
 
     def write(state: LoopState) -> WriteResult:
         attempt, tier = state["attempt"], state["tier"]
@@ -480,7 +511,7 @@ def fix_violations(
         prompt = model_fix_pure.build_prompt(
             asked, constants=constants, helpers=helpers, feedback=feedback,
             current_diff=repo.head_diff(worktree) if attempt > 1 else "", records=records,
-            test_dir=test_dir,
+            test_dir=test_dir if measured else None,
         )  # fmt: skip
         system_prompt = (
             model_fix_pure.SYSTEM_PROMPT + (model_fix_pure.RECORDS_NOTE if records else "") + note
@@ -502,9 +533,9 @@ def fix_violations(
         tally.models.append(result.model_id or model)
         usage.append(result.tool_usage)
         if result.tool_usage.calls:
-            log.info("수정 모델의 도구 호출: 규칙 검사 %d회, 테스트 %d회, %.0f초%s",
+            log.info("수정 모델의 도구 호출: 규칙 검사 %d회, 테스트 %d회, 명령 %d회, %.0f초%s",
                      result.tool_usage.check_rules, result.tool_usage.run_tests,
-                     result.tool_usage.seconds,
+                     result.tool_usage.run_command, result.tool_usage.seconds,
                      " (상한에 닿음)" if result.tool_usage.limited else "")  # fmt: skip
         if result.permission_denials:
             log.warning("수정 모델이 허용 범위 밖 도구 호출을 시도함 (%d건): %s",
@@ -566,10 +597,13 @@ def fix_violations(
             return Verdict("retry", detail, tuple(feedback))
 
         judged: tuple[GeneratedTest, ...] = ()
+        expected = test_before  # 잴 수 없는 저장소에서 고친 뒤와 견줄 결과
         if generated:
             judged, before_run = judge_before()
             if before_run.run.cancelled:
                 raise _Cancelled
+            if any(t.accepted for t in judged):
+                expected = before_run.run
             for t in judged:
                 if not t.accepted:  # 조건에 맞지 않는 테스트는 그 파일만 뺀다
                     (worktree / t.file).unlink(missing_ok=True)
@@ -577,7 +611,11 @@ def fix_violations(
         after = tools.run_suite(None, allowed)
         if after.run.cancelled:
             raise _Cancelled
-        check = after_check(judged, test_before, after)
+        check = (
+            after_check(judged, test_before, after)
+            if measured
+            else after_unmeasured(judged, expected, after.run)
+        )
         if check.broken:
             failed = [n for n in (after.run.report.failed_tests if after.run.report else ())]
             detail = f"만든 테스트 {len(check.broken)}개가 고치기 전에는 통과했는데 고친 뒤 실패함"

@@ -70,6 +70,13 @@ def push_blocker(
     return None
 
 
+def tests_line(count: int) -> str:
+    """있던 테스트를 확인한 한 줄. 종료 코드만 보는 테스트 명령이면 수를 모른다(0)."""
+    if not count:
+        return "테스트 명령이 수정 전후 모두 성공 (테스트 수는 알 수 없음)"
+    return f"있던 테스트 {count}개가 수정 전후 같은 결과로 통과"
+
+
 @dataclass(frozen=True)
 class ProposalResult:
     """제안 PR을 열었으면 number, 못 열었으면 reason."""

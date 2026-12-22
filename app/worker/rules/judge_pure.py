@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict
 from app.worker.core.cache_key_pure import model_cache_key, prompt_version, text_hash
 from app.worker.core.prompt_text_pure import load
 from app.worker.core.rule_pure import CheckMethod, Rule, RuleSource
+from app.worker.model.mcp_pure import COMMAND_TOOL_NAME, MAX_TOOL_CALLS
 
 # 바뀐 줄 앞뒤로 보이는 줄 수 (4.5)
 HUNK_RADIUS: Final = 20
@@ -44,6 +45,8 @@ MAX_PATH_CHARS: Final = 300
 CALL_BUDGET_USD: Final = 1.00
 # 호출 하나에서 읽기 도구를 부를 수 있는 횟수. 넘으면 호출을 멈추고 그 묶음은 "판단하지 못함"이다
 MAX_TOOL_USES: Final = 20
+# 명령 실행 도구도 준 호출의 횟수. 읽기의 상한에 명령의 상한(`mcp_pure.MAX_TOOL_CALLS`)을 더한다
+MAX_COMMAND_TOOL_USES: Final = MAX_TOOL_USES + MAX_TOOL_CALLS
 
 
 @dataclass(frozen=True)
@@ -134,6 +137,8 @@ class Asked:
 
 
 SYSTEM_PROMPT: Final = load(__file__, "judge")
+# 샌드박스의 명령 실행 도구를 줄 때 뒤에 붙는다
+COMMAND_NOTE: Final = "\n\n" + load(__file__, "judge.command", run_command=COMMAND_TOOL_NAME)
 
 ANSWER_SCHEMA: Final[Mapping[str, object]] = {
     "type": "object",
@@ -325,8 +330,11 @@ _FRAME: Final = (
     )}),
     Asked(_FRAME_HUNK, (_FRAME_RULE,), {"R": Prior((), "u", "", "")}),
 )  # fmt: skip
-# 캐시 키에 들어간다. 프롬프트나 스키마를 한 글자라도 바꾸면 달라져 다시 묻는다
-PROMPT_VERSION: Final = prompt_version(SYSTEM_PROMPT, ANSWER_SCHEMA, build_prompt(_FRAME))
+# 캐시 키에 들어간다. 프롬프트나 스키마를 한 글자라도 바꾸면 달라져 다시 묻는다. 명령을 돌릴 수
+# 있었는지는 키를 나누지 않는다
+PROMPT_VERSION: Final = prompt_version(
+    SYSTEM_PROMPT + COMMAND_NOTE, ANSWER_SCHEMA, build_prompt(_FRAME)
+)
 
 
 def judge_key(rule: Rule, hunk: Hunk, model: str) -> str:

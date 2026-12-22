@@ -2,9 +2,10 @@
 본다.
 
 모델은 worktree의 일반 파일을 복사한 모델 폴더를 읽을 수 있게 하고 부른다(`ModelBackend.reading`,
-claude 구현은 읽기 도구 Read, Grep, Glob만 준다, 8.4). hunk 밖을 봐야 판단할 수 있으면 모델이 그곳을
-찾아 읽는다. 폴더는 판단 한 번에 하나를 열고(묻는 호출이 있을 때만) 모델이 무엇을 써도 worktree에
-반영하지 않는다. 호출은 여러 파일의 hunk를 `MAX_HUNKS_PER_CALL`개씩 묶고 답은 (규칙, hunk)
+claude 구현은 읽기 도구 Read, Grep, Glob을 준다, 8.4). hunk 밖을 봐야 판단할 수 있으면 모델이 그곳을
+찾아 읽고, 돌려 봐야 알 수 있으면 환경 준비가 정한 샌드박스에서 명령을 돌린다(`env/shell.py`).
+폴더는 판단 한 번에 하나를 열고(묻는 호출이 있을 때만) 모델이 무엇을 써도 worktree에 반영하지
+않는다. 호출은 여러 파일의 hunk를 `MAX_HUNKS_PER_CALL`개씩 묶고 답은 (규칙, hunk)
 쌍마다 `model_cache`에 모델이 읽은 경로들의 해시와 함께 저장한다. 저장된 쌍은 읽은 경로가 모두
 그대로일 때만 다시 쓴다. 답은 결정적으로 확인해 PR이 바꾼 줄을 그 줄의 내용 그대로 인용한 것만
 위반으로 남긴다.
@@ -34,13 +35,21 @@ from app.worker.core.rule_pure import Rule, applies_to
 from app.worker.core.violation_pure import Violation, violation_id
 from app.worker.git import repo
 from app.worker.model.claude import workdir
-from app.worker.model.model_backend import AskModel, ReadCode, StructuredResult
+from app.worker.model.model_backend import (
+    FIX_TOOLS_TIMEOUT_S,
+    AskModel,
+    PipelineTool,
+    ReadCode,
+    StructuredResult,
+)
 from app.worker.rules.checkers import STALE
 from app.worker.rules.detect import source_lines
 from app.worker.rules.doc_rules_pure import JudgeGap
 from app.worker.rules.judge_pure import (
     ANSWER_SCHEMA,
     CALL_BUDGET_USD,
+    COMMAND_NOTE,
+    MAX_COMMAND_TOOL_USES,
     MAX_TOOL_USES,
     PROMPT_VERSION,
     SYSTEM_PROMPT,
@@ -146,8 +155,12 @@ class CodeReader:
     """판단 한 번이 보는 PR의 코드: 읽기 도구를 주는 모델 폴더(처음 물을 때 연다)와 경로의 해시,
     앞 커밋과 지금 커밋 사이에 바뀐 파일."""
 
-    def __init__(self, worktree: Path, read_code: ReadCode, stack: ExitStack) -> None:
+    def __init__(
+        self, worktree: Path, read_code: ReadCode, stack: ExitStack,
+        command: PipelineTool | None = None,
+    ) -> None:  # fmt: skip
         self.worktree, self._read_code, self._stack = worktree, read_code, stack
+        self._command = command
         self._asker: AskModel | None = None
         self._files: list[str] | None = None
         self._digests: dict[str, str] = {}
@@ -155,8 +168,16 @@ class CodeReader:
 
     def ask(self, prompt: str, **kwargs: object) -> StructuredResult:
         if self._asker is None:
-            self._asker = self._stack.enter_context(self._read_code(self.worktree))
-        return self._asker(prompt, **kwargs)
+            options = {} if self._command is None else {"command": self._command}
+            self._asker = self._stack.enter_context(self._read_code(self.worktree, **options))
+        if self._command is None:
+            return self._asker(
+                prompt, system_prompt=SYSTEM_PROMPT, max_tool_uses=MAX_TOOL_USES, **kwargs
+            )
+        return self._asker(
+            prompt, system_prompt=SYSTEM_PROMPT + COMMAND_NOTE,
+            max_tool_uses=MAX_COMMAND_TOOL_USES, timeout=FIX_TOOLS_TIMEOUT_S, **kwargs,
+        )  # fmt: skip
 
     def digests(self, paths: Sequence[str]) -> dict[str, str]:
         """경로(worktree 기준) → 지금의 해시 (`workdir.path_digest`). git이 실패하면 GitError."""
@@ -214,15 +235,18 @@ def judge(
     read_code: ReadCode,
     known: int = 0,
     is_stale: Callable[[], bool] = lambda: False,
+    command: PipelineTool | None = None,
 ) -> Judged:
     """rules를 PR이 바꾼 파일의 hunk에 대해 판단한다. model은 `model.judge`다. read_code는
     worktree의 코드를 읽을 수 있게 하고 묻는 폴더를 연다(`ModelBackend.reading`).
 
     known은 이 검사에서 도구·검사기가 이미 찾은 위반 수다. PR 상한의 대상 위반 수에 더한다 (9.2).
-    새 커밋이 와서 낡았으면 남은 파일은 묻지 않는다 (결과는 쓰이지 않는다).
+    새 커밋이 와서 낡았으면 남은 파일은 묻지 않는다 (결과는 쓰이지 않는다). command는 샌드박스에서
+    명령을 돌리는 함수다. 돌릴 환경이 없으면 None이고 모델은 읽기만 한다. 명령을 돌린 답은 무엇을
+    읽었는지 알 수 없어 저장소 전체가 그대로일 때만 다시 쓴다.
     """
     with ExitStack() as stack:
-        code = CodeReader(worktree, read_code, stack)
+        code = CodeReader(worktree, read_code, stack, command)
         return _judge(rules, worktree, changes_diff, store=store, budget=budget, model=model,
                       code=code, known=known, is_stale=is_stale)  # fmt: skip
 
@@ -344,11 +368,9 @@ def _ask(
         return
     answer = code.ask(
         build_prompt(chunk),
-        system_prompt=SYSTEM_PROMPT,
         schema=ANSWER_SCHEMA,
         model=model,
         max_budget_usd=CALL_BUDGET_USD,
-        max_tool_uses=MAX_TOOL_USES,
     )
     reasked = sum(len(a.priors) for a in chunk)
     run.reasked += reasked

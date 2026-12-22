@@ -354,9 +354,11 @@ class VertexBackend:
         timeout: float | None = None,
     ) -> EditResult:
         del max_budget_usd
-        limit = _effective_timeout(timeout)
-        deadline = time.monotonic() + limit
         pipeline_names = tuple(tools.keys()) if tools else ()
+        # 명령을 돌리는 호출은 빌드와 테스트를 기다리므로 부르는 쪽이 준 시간을 다 쓴다
+        waits = mcp_pure.RUN_COMMAND in pipeline_names and timeout is not None
+        limit = timeout if waits else _effective_timeout(timeout)
+        deadline = time.monotonic() + limit
         tool_schemas = chat_pure.fix_tools(pipeline_names)
         counter = _PipelineCounter(limits=self._tool_limits)
 
