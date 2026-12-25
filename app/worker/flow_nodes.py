@@ -18,7 +18,7 @@ from app.worker import records
 from app.worker.config.access_pure import is_trusted
 from app.worker.env import cache_dir, default_limits, use
 from app.worker.env.plan import plan_environment
-from app.worker.env.use_pure import EnvPlanned, EnvRef, EnvSkipped
+from app.worker.env.use_pure import EnvPlanned, EnvRef
 from app.worker.fix import (
     conflict,
     decide,
@@ -35,7 +35,10 @@ from app.worker.flow_state import (
     AWAIT_FIX,
     BUNDLES,
     CONFLICT,
+    FIX_COMMENT,
+    FIX_CONFLICT,
     FIX_NODES,
+    LOAD_RULES,
     MECHANICAL,
     MODEL,
     STATE_KEYS,
@@ -76,12 +79,12 @@ from app.worker.testing.generated_tests_pure import Suite
 from app.worker.testing.test_run_pure import TestRun
 
 TestsFn = Callable[[PRJob, EnvRef | None], TestRun]
+# (작업, 합친 worktree, 그 임시 커밋, 환경) → 합친 코드의 테스트 결과
+MergedTestsFn = Callable[[PRJob, Path, str, EnvRef], TestRun]
 BuiltinFn = Callable[[Path], TestRun]  # 폴더를 파이프라인의 Python 실행 방법으로 돌린다
 SuiteFn = Callable[[PRJob, Mapping[str, bytes] | None, Sequence[str], EnvRef | None], Suite]
 # 모델이 샌드박스에서 명령을 돌리는 함수를 여는 것. 돌릴 환경이 없으면 None을 준다
 ShellFn = Callable[..., AbstractContextManager[PipelineTool | None]]
-# (작업, 합친 worktree, 그 임시 커밋, 환경) → 합친 코드의 테스트 결과
-MergedTestsFn = Callable[[PRJob, Path, str, EnvRef], TestRun]
 
 
 log = logging.getLogger(__name__)
@@ -425,9 +428,6 @@ def next_fix(ctx: FlowContext, state: FlowState) -> str:
     """코멘트 뒤: 바로 고칠 묶음이 있으면 그 수정, 승인을 기다릴 묶음이 있으면 대기."""
     if ctx.store.is_stale(state["job"]):
         return END
-    pushed = state.get("proposals", {}).get(CONFLICT)
-    if pushed is not None and pushed.commit:  # 나머지는 올린 커밋의 검사가 한다
-        return END
     for bundle in BUNDLES:
         view = fix_view(ctx, state, bundle)
         if view is not None and view.state == "running":
@@ -499,45 +499,52 @@ def find_conflict(ctx: FlowContext, state: FlowState) -> FlowState:
 
 
 def fix_conflict(
-    ctx: FlowContext, state: FlowState, *, tests_for: MergedTestsFn, shell_for: ShellFn,
-    builtin: BuiltinFn,
+    ctx: FlowContext, state: FlowState, *, tests_for: TestsFn, merged_for: MergedTestsFn,
+    shell_for: ShellFn, builtin: BuiltinFn,
 ) -> FlowState:  # fmt: skip
-    """대상 브랜치와의 충돌을 모델이 풀고 합친 코드의 빌드·테스트로 확인한다 (4.12). 돌릴 환경이
-    없으면 푼 것을 확인할 수 없어 모델을 부르지 않는다."""
+    """대상 브랜치와의 충돌을 모델이 풀고, 합친 코드에서 새로 실패한 것도 고친다 (4.12). 돌릴 환경이
+    없으면 충돌만 푼다."""
     job, found = state["job"], state["conflict"]
     fresh_worktree(ctx, job)
-    # 수정안을 머지한 커밋(`carry_flow`)에는 정해 둔 환경이 없다
     env = state.get("env") or environment_for(ctx, state, builtin=builtin)
-    if isinstance(env, EnvSkipped):
-        why = f"합친 코드를 돌릴 환경이 없음: {env.reason}"
-        return {"conflict_fix": ConflictFix("refused", found.files, why)}
     progress(ctx, job, "충돌 해결")
     rt = doc_runtime(ctx, state)
     with conflict.merged_worktree(ctx.worktree, job.head_sha, found.base_sha) as (merged, sha):
         with shell_for(job, env, (merged, sha)) as command:
             outcome = conflict.resolve(
-                found, merged=merged, head_sha=job.head_sha,
-                known_failures=_known_failures(ctx, state["test_run"], env), store=rt.store,
+                found, merged=merged, head_sha=job.head_sha, store=rt.store,
                 budget=rt.budget, models=ctx.base.repo.model,
                 max_attempts=ctx.base.repo.fix.max_retries,
                 generation=ctx.store.call_grants(job.repo, job.pr_number),
                 tools=conflict.ConflictTools(
-                    run_model=ctx.backend.fix, run_tests=lambda: tests_for(job, merged, sha, env),
+                    run_model=ctx.backend.fix,
+                    run_tests=lambda: merged_for(job, merged, sha, env),
+                    run_before=lambda: tests_for(job, env),
                     max_diff_chars=ctx.backend.capabilities.max_diff_chars, command=command,
                     is_stale=lambda: ctx.store.is_stale(job), secrets=proposal.pipeline_secrets(),
                 ),
             )  # fmt: skip
         if outcome is None:
             return {"stopped": "cancelled"}
-        return {"conflict_fix": conflict.save_attempt(ctx.store, job, found, outcome, merged)}
+        saved = conflict.save_attempt(ctx.store, job, found, outcome, merged)
+        return {"conflict_fix": saved, "env": env}
 
 
-def _known_failures(ctx: FlowContext, run: TestRun, env: EnvRef) -> frozenset[str]:
-    """합치기 전의 PR head와, 환경을 확인할 때의 base에서 이미 실패하던 테스트."""
-    reports = [run.report]
-    if isinstance(env, EnvPlanned) and (saved := use.stored(ctx.store, env.plan_id)) is not None:
-        reports.append(saved[1].report)
-    return frozenset(name for r in reports if r is not None for name in r.failed_tests)
+def after_find(ctx: FlowContext, state: FlowState) -> str:
+    """풀 충돌이 있으면 규칙과 테스트보다 먼저 푼다. 풀지 못하는 충돌이나 승인을 기다리는 저장소면
+    PR의 커밋을 그대로 검사한다."""
+    if route(ctx, state) == "stop":
+        return END
+    view = fix_view(ctx, state, CONFLICT)
+    return FIX_CONFLICT if view is not None and view.state == "running" else LOAD_RULES
+
+
+def after_conflict(ctx: FlowContext, state: FlowState) -> str:
+    """커밋을 올렸으면 끝낸다. 올리지 못했으면 검사로 가고, 이미 검사한 커밋(`/fix`)이면 결과를
+    고쳐 쓴다."""
+    if route(ctx, state) == "stop":
+        return END
+    return FIX_COMMENT if state.get("commented") else LOAD_RULES
 
 
 def deliver_conflict(ctx: FlowContext, state: FlowState) -> FlowState:
@@ -557,7 +564,11 @@ def deliver_conflict(ctx: FlowContext, state: FlowState) -> FlowState:
             result = proposal.push_conflict_commit(
                 job, merged, ctx.github, found, fix, patch=stored.patch or ""
             )
-    return {"proposals": {**state.get("proposals", {}), CONFLICT: result}}
+    out: FlowState = {"proposals": {**state.get("proposals", {}), CONFLICT: result}}
+    if result.commit:  # 나머지 검사는 올린 커밋에서 한다
+        progress(ctx, job, f"충돌을 푼 커밋 {result.commit}을 올림. 그 커밋을 검사합니다")
+        out["stopped"] = "pushed"
+    return out
 
 
 def deliver_mechanical(ctx: FlowContext, state: FlowState) -> FlowState:

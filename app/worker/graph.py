@@ -371,7 +371,12 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
             ctx,
             FIX_CONFLICT,
             lambda s: flow_nodes.fix_conflict(
-                ctx, s, tests_for=merged_for, shell_for=open_shell, builtin=builtin_run(ctx)
+                ctx,
+                s,
+                tests_for=tests_for,
+                merged_for=merged_for,
+                shell_for=open_shell,
+                builtin=builtin_run(ctx),
             ),
         ),  # fmt: skip
     )
@@ -403,7 +408,10 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
     )
     graph.add_node(FIX_COMMENT, timed(ctx, FIX_COMMENT, lambda s: flow_nodes.fix_comment(ctx, s)))
     graph.add_edge(START, "checkout")
-    graph.add_conditional_edges("checkout", route, {"next": LOAD_RULES, "stop": END})
+    graph.add_conditional_edges("checkout", route, {"next": FIND_CONFLICT, "stop": END})
+    graph.add_conditional_edges(
+        FIND_CONFLICT, lambda s: flow_nodes.after_find(ctx, s), [FIX_CONFLICT, LOAD_RULES, END]
+    )
     graph.add_conditional_edges(
         LOAD_RULES, after_doc, {"next": AUTHOR_CHECKERS, "done": PLAN_ENV, "stop": END}
     )
@@ -417,14 +425,17 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
     graph.add_conditional_edges(PR_DESCRIPTION, route, {"next": LINKED_ISSUES, "stop": END})
     graph.add_conditional_edges(LINKED_ISSUES, route, {"next": TEST, "stop": END})
     graph.add_conditional_edges(TEST, route, {"next": DECIDE, "stop": END})
-    graph.add_conditional_edges(DECIDE, route, {"next": FIND_CONFLICT, "stop": END})
-    graph.add_conditional_edges(FIND_CONFLICT, route, {"next": "comment", "stop": END})
+    graph.add_conditional_edges(DECIDE, route, {"next": "comment", "stop": END})
     graph.add_conditional_edges("comment", next_fix, fix_targets)
     graph.add_conditional_edges(
         AWAIT_FIX, flow_nodes.after_await, [FIX_CONFLICT, FIX_MECHANICAL, FIX_MODEL, END]
     )
     graph.add_conditional_edges(FIX_CONFLICT, route, {"next": DELIVER_CONFLICT, "stop": END})
-    graph.add_conditional_edges(DELIVER_CONFLICT, route, {"next": FIX_COMMENT, "stop": END})
+    graph.add_conditional_edges(
+        DELIVER_CONFLICT,
+        lambda s: flow_nodes.after_conflict(ctx, s),
+        [FIX_COMMENT, LOAD_RULES, END],
+    )
     graph.add_conditional_edges(FIX_MECHANICAL, route, {"next": DELIVER_MECHANICAL, "stop": END})
     graph.add_conditional_edges(DELIVER_MECHANICAL, route, {"next": FIX_COMMENT, "stop": END})
     graph.add_conditional_edges(FIX_MODEL, route, {"next": DELIVER_MODEL, "stop": END})
@@ -482,7 +493,7 @@ def carry_flow(job: PRJob, ctx: FlowContext, values: FlowState) -> FlowState:
     """수정안을 머지한 커밋에 검증한 결과(values)를 옮겨 적는다. 규칙 검사, 테스트, 수정, 모델
     호출은 하지 않는다 (4.9 "수정안 PR 상태 관리").
 
-    이 커밋의 체크포인트를 values로 채워 수정 판단이 끝난 것처럼 두고 충돌 찾기부터 돌린다. 그래서
+    이 커밋의 체크포인트를 values로 채워 수정 판단이 끝난 것처럼 두고 코멘트부터 돌린다. 그래서
     결과 코멘트는 보통의 검사와 같은 길로 그려지고, 이 커밋의 체크포인트(코멘트 수정이 읽는다)와
     위반 기록(다음 커밋의 "작성자가 고친 위반"이 읽는다)도 보통의 검사처럼 남는다. 체크아웃은 base
     설정과 위반 기록의 앞뒤 줄을 읽으려고 한다.

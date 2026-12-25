@@ -3,7 +3,7 @@
 
 import re
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
@@ -57,11 +57,13 @@ class ConflictFix:
     files: tuple[str, ...]
     detail: str = ""
     explanation: str = ""  # 모델의 마지막 답 (믿지 않는 글)
-    tests: int = 0  # 합친 코드에서 통과한 테스트 수
-    known_failures: int = 0  # 합치기 전에도 실패하던 테스트 수
     models: tuple[str, ...] = ()
     attempts: int = 0
     reused: int = 0  # 앞서 푼 같은 충돌의 답을 쓴 곳의 수
+    extra: tuple[str, ...] = ()  # 합친 뒤 실패한 것을 고치려고 바꾼 충돌하지 않은 파일
+    tests: int = 0  # 합친 코드에서 통과한 테스트 수
+    broken: tuple[str, ...] = ()  # 합친 뒤 새로 실패했고 고치지 못한 것
+    untested: str = ""  # 합친 코드의 테스트를 돌리지 못한 까닭
     attempt_id: int | None = None
 
     @property
@@ -174,14 +176,22 @@ def leftover(text: str, sides: Sequence[str]) -> int:
     return (marks(text) - original).total()
 
 
-def new_failures(run: TestRun, known: Collection[str]) -> tuple[str, ...] | None:
-    """합친 코드에서 새로 실패한 테스트. 모두 통과했으면 빈 튜플, 테스트의 결과로 가를 수 없는
-    실패(빌드 실패, 실행 불가, 테스트 없음)면 None."""
+def broken_by_merge(run: TestRun, before: TestRun | None, line: str) -> tuple[str, ...]:
+    """합친 코드(run)에서 새로 실패한 것. before는 합치기 전 PR의 실행이고, 거기서도 실패한 것은
+    뺀다. 실패한 테스트의 이름이 없으면(빌드 실패 등) line이 그 실패의 이름이다."""
     if run.ok:
         return ()
-    if run.status != "failed" or run.report is None or not run.report.failed_tests:
-        return None
+    if run.report is None or not run.report.failed_tests:
+        same = before is not None and before.status == run.status
+        return () if same else (line,)
+    known = before.report.failed_tests if before is not None and before.report is not None else ()
     return tuple(t for t in run.report.failed_tests if t not in known)
+
+
+def tests_lost(first: TestRun, now: TestRun) -> bool:
+    """실패한 것을 고친다면서 테스트를 없애거나 건너뛰게 했는지."""
+    a, b = first.report, now.report
+    return a is not None and (b is None or b.total < a.total or b.skipped > a.skipped)
 
 
 def build_prompt(
@@ -212,13 +222,13 @@ PROMPT_VERSION: Final = prompt_version(
 
 
 def write_key(
-    head_sha: str, base_sha: str, now: Mapping[str, str], feedback: Sequence[str], model: str,
+    head_sha: str, base_sha: str, now: str, feedback: Sequence[str], model: str,
     generation: int,
 ) -> str:  # fmt: skip
-    """작성 한 회차의 저장 키: 합친 두 커밋, 지금 파일의 해시, 이전 회차의 이유, 모델, 세대."""
+    """작성 한 회차의 저장 키: 합친 두 커밋, 지금까지 고친 diff, 이전 회차의 이유, 모델, 세대."""
     return model_cache_key("fix", model, PROMPT_VERSION, {
         "conflict": [head_sha, base_sha],
-        "now": sorted([f, h] for f, h in now.items()),
+        "now": text_hash(now),
         "feedback": list(feedback),
         "generation": generation,
     })  # fmt: skip

@@ -89,13 +89,11 @@ def test_a_deleted_file_is_found_but_not_supported(pr) -> None:
     assert found is not None and "modify/delete" in found.unsupported
 
 
-def _resolve(pr, side: Path, text: str, runs: list[TestRun], known=(), extra: str = ""):
+def _resolve(pr, side: Path, text: str, runs: list[TestRun], known=None, extra: str = ""):
     """app.py를 text로 바꾼 회차를 저장해 두고 한 회차만 돌린다."""
     found = conflict.find(pr.worktree, pr.head, "main")
     models = ModelSettings()
-    key = conflict_pure.write_key(
-        pr.head, pr.tip, model_fix.file_hashes(side, found.files), [], models.light, 0
-    )
+    key = conflict_pure.write_key(pr.head, pr.tip, repo.head_diff(side), [], models.light, 0)
     (side / "app.py").write_text(text)
     if extra:
         (side / extra).write_text("changed\n")
@@ -110,10 +108,12 @@ def _resolve(pr, side: Path, text: str, runs: list[TestRun], known=(), extra: st
         raise AssertionError("저장한 회차가 있어 모델을 부르지 않는다")
 
     fix = conflict.resolve(
-        found, merged=side, head_sha=pr.head, known_failures=known, store=pr.store,
+        found, merged=side, head_sha=pr.head, store=pr.store,
         budget=CallBudget(pr.store, "o/r", 1, pr.head, CallSettings()), models=models,
         max_attempts=1, generation=0,
-        tools=conflict.ConflictTools(no_model, lambda: runs.pop(0), max_diff_chars=1000),
+        tools=conflict.ConflictTools(
+            no_model, lambda: runs.pop(0), lambda: known or OK, max_diff_chars=1000
+        ),
     )  # fmt: skip
     return found, fix
 
@@ -137,15 +137,16 @@ def test_changing_another_file_is_dropped(pr) -> None:
     assert fix.status == "dropped" and "other.py" in fix.detail
 
 
-def test_only_tests_that_failed_before_the_merge_may_fail(pr) -> None:
+def test_a_failure_that_stays_keeps_the_solved_conflict_and_is_named(pr) -> None:
     report = TestReport(passed=4, failed=1, total=5, failed_tests=("t1",))
     failed = TestRun(test=StepRun("t", 1), verdict="failed", report=report)
     with conflict.merged_worktree(pr.worktree, pr.head, pr.tip) as (side, _):
-        _, bad = _resolve(pr, side, SOLVED, [failed])
+        _, new = _resolve(pr, side, SOLVED, [failed])
+        assert (side / "app.py").read_text() == SOLVED
         repo.reset_worktree(side)
-        _, known = _resolve(pr, side, SOLVED, [failed], known={"t1"})
-    assert bad.status == "failed" and "t1" in bad.detail
-    assert known.ready and known.known_failures == 1
+        _, known = _resolve(pr, side, SOLVED, [failed], known=failed)
+    assert new.ready and new.broken == ("t1",)
+    assert known.ready and known.broken == ()
 
 
 def test_a_stopped_run_returns_nothing(pr) -> None:

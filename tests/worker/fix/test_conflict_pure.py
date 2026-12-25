@@ -7,11 +7,9 @@ from app.worker.fix.conflict_pure import (
     build_prompt,
     count_places,
     leftover,
-    new_failures,
     unsupported,
 )
 from app.worker.git.git_pure import MergedTree, parse_merge_tree
-from app.worker.testing.test_run_pure import StepRun, TestReport, TestRun
 
 MARKED = "a\n<<<<<<< x\nb\n||||||| o\nc\n=======\nd\n>>>>>>> y\ne\n"
 CONTENTS = "CONFLICT (contents)"
@@ -61,31 +59,6 @@ def test_leftover_counts_every_marker() -> None:
 def test_a_line_that_was_already_in_a_side_is_not_leftover() -> None:
     assert leftover("Title\n=======\n", ["Title\n=======\n", ""]) == 0
     assert leftover("Title\n=======\n=======\n", ["Title\n=======\n", "=======\n"]) == 1
-
-
-def _run(verdict, report=None, exit_code=1) -> TestRun:
-    return TestRun(test=StepRun("t", exit_code), verdict=verdict, report=report)
-
-
-def test_new_failures() -> None:
-    failed = TestReport(passed=3, failed=2, total=5, failed_tests=("a", "b"))
-    assert new_failures(_run("passed", exit_code=0), ()) == ()
-    assert new_failures(_run("failed", failed), {"a"}) == ("b",)
-    assert new_failures(_run("failed", failed), {"a", "b"}) == ()
-
-
-@pytest.mark.parametrize(
-    "run",
-    [
-        _run("no_tests"),
-        _run("unrunnable"),
-        _run("failed"),
-        TestRun(unplanned="환경 없음"),
-        TestRun(build=(StepRun("build", 1),)),
-    ],
-)
-def test_a_run_without_a_test_result_is_not_accepted(run: TestRun) -> None:
-    assert new_failures(run, {"a"}) is None
 
 
 def test_prompt_drops_diffs_that_do_not_fit() -> None:

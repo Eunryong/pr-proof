@@ -5,7 +5,12 @@
 ```mermaid
 flowchart TD
     S([START]) --> checkout["checkout<br/>worktree, merge-base, base 설정"]
-    checkout --> load_rules["load_rules<br/>규칙 읽기 (모델, 캐시)"]
+    checkout --> findc{"find_conflict<br/>대상 브랜치와 충돌?"}
+    findc -->|"있음"| conf[["fix_conflict<br/>충돌 해결 (모델 + 도구: 명령),<br/>합친 코드의 테스트 한 번"]]
+    findc -->|"없음 · 승인 필요"| load_rules
+    conf -->|"커밋을 올림"| E
+    conf -->|"풀지 못함"| load_rules
+    load_rules["load_rules<br/>규칙 읽기 (모델, 캐시)"]
     load_rules --> plan{"plan_checks<br/>규칙마다 확인 방법"}
     plan -->|"기존 도구<br/>(예시 통과)"| detect
     plan -->|"도구 없음 · 예시 실패"| author[["author_checker<br/>검사기 작성 서브그래프"]]
@@ -17,16 +22,12 @@ flowchart TD
     plan_env --> judge["judge<br/>모델 판단 (읽기, 샌드박스의 명령)"]
     judge --> baseline["baseline<br/>테스트 기준선, 커버리지 (샌드박스)"]
     baseline --> decide["decide<br/>수정 판단: 파이프라인 먼저, 나머지는 모델"]
-    decide --> findc["find_conflict<br/>대상 브랜치와 합쳐 봄"]
-    findc --> report["report<br/>결과 코멘트 갱신"]
+    decide --> report["report<br/>결과 코멘트 갱신"]
     report --> gate{"route_fix"}
     gate -->|"fix 없음"| final
     gate -->|"require_approval: true"| wait[/"await_approval<br/>interrupt"/]
-    gate -->|"기본: 바로"| fixc
-    wait -->|"/fix"| fixc
-    fixc{"충돌?"} -->|"있음"| conf[["fix_conflict<br/>충돌 해결 (모델 + 도구: 명령, 테스트)"]]
-    fixc -->|"없음"| fixm
-    conf --> fixm
+    gate -->|"기본: 바로"| fixm
+    wait -->|"/fix"| fixm
     fixm{"기계적 수정 대상?"} -->|"있음"| mech["fix_mechanical<br/>적용, 검증"]
     fixm -->|"없음"| fixa
     mech --> fixa{"모델 수정 대상?<br/>테스트 상태 충족, 호출 상한 남음"}
@@ -144,7 +145,7 @@ class FlowState(TypedDict, total=False):
 - 새 검사(새 커밋의 첫 검사, `/recheck`)는 같은 thread의 이전 체크포인트를 지우고 시작한다.
 - 도중에 실패하면 RQ의 재시도가 같은 thread를 실패한 노드부터 이어 간다(`invoke(None, config)`). 끝난 노드는 다시 돌지 않는다.
 - 새 커밋이 오면 SHA가 달라져, 멈춰 있던 그래프는 따로 지우지 않아도 쓰이지 않는다.
-- 수정안의 머지 커밋에 검증한 결과를 옮겨 적을 때(4.9 "수정안 PR 상태 관리")는 검증한 커밋의 thread에서 끝난 상태를 읽어, 고친 위반을 빼고 남은 위반의 줄 번호를 머지 커밋에 맞춘 값으로 이 커밋의 thread를 채운다(`update_state`, 수정 판단이 끝난 것처럼). 그 뒤 충돌 찾기와 코멘트 node부터 돌린다(`graph.carry_flow`). 그래서 이 커밋의 체크포인트와 위반 기록(`violations`)도 보통의 검사처럼 남고, 코멘트 수정(4.11)과 다음 커밋이 그것을 읽는다.
+- 수정안의 머지 커밋에 검증한 결과를 옮겨 적을 때(4.9 "수정안 PR 상태 관리")는 검증한 커밋의 thread에서 끝난 상태를 읽어, 고친 위반을 빼고 남은 위반의 줄 번호를 머지 커밋에 맞춘 값으로 이 커밋의 thread를 채운다(`update_state`, 수정 판단이 끝난 것처럼). 그 뒤 코멘트 node부터 돌린다(`graph.carry_flow`). 그래서 이 커밋의 체크포인트와 위반 기록(`violations`)도 보통의 검사처럼 남고, 코멘트 수정(4.11)과 다음 커밋이 그것을 읽는다.
 
 **모델 호출 결과는 그래프 상태가 아니라 해시 키 캐시 테이블에 둔다.**
 

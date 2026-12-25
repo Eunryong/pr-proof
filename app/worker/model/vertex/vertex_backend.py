@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
+from rq.timeouts import BaseTimeoutException
+
 from app.shared.config import VertexSettings
 from app.shared.model_names_pure import VERTEX_BACKEND
 from app.worker.git import repo
@@ -498,6 +500,8 @@ def _run_pipeline_tool(
     started = time.monotonic()
     try:
         return handler(narrowed)
+    except BaseTimeoutException:  # 작업의 시간 상한. 도구의 실패로 삼키면 작업이 끝없이 돈다
+        raise
     except Exception as e:
         log.warning("파이프라인 도구 %s 실패: %s", name, e)
         return f"도구를 돌리지 못함: {type(e).__name__}"

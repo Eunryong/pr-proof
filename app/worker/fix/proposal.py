@@ -506,17 +506,23 @@ def open_feedback_proposal(
 
 def conflict_comment(conflict: Conflict, fix: ConflictFix, commit: str) -> str:
     """충돌 해결 커밋을 올린 뒤 원래 PR에 다는 코멘트 (4.12). 모델의 글은 코드 울타리 안에 둔다."""
-    known = (
-        f" (합치기 전부터 실패하던 {fix.known_failures}개는 그대로)" if fix.known_failures else ""
-    )
     files = ", ".join(inline_code(f, 200) for f in fix.files)
     lines = [
         f"✅ {inline_code(conflict.base_ref, 200)}와의 충돌 {conflict.places}곳 해결: "
         f"커밋 {commit}",
         "",
         f"- 고친 파일: {files}",
-        f"- 합친 코드의 빌드·테스트: 통과 {fix.tests}개{known}",
     ]
+    if fix.extra:
+        extra = ", ".join(inline_code(f, 200) for f in fix.extra)
+        lines.append(f"- 합친 뒤 실패한 테스트를 고치려고 바꾼 파일: {extra}")
+    if fix.untested:
+        lines.append(f"- 합친 코드의 테스트를 돌리지 못함: {inline_code(fix.untested, 300)}")
+    elif fix.broken:
+        lines.append(f"- ❌ 합친 뒤 새로 실패한 것 {len(fix.broken)}개 (고치지 못함)")
+        lines += [f"  - {inline_code(t, 300)}" for t in fix.broken[:MAX_LISTED_TARGETS]]
+    else:
+        lines.append(f"- ✅ 합친 코드의 빌드·테스트: 통과 {fix.tests}개")
     if fix.reused:
         lines.append(f"- 앞서 푼 같은 충돌의 답을 씀: {fix.reused}곳")
     if fix.explanation:
@@ -544,14 +550,15 @@ def push_conflict_commit(
     if refs.head_sha != job.head_sha:
         return ProposalResult(reason="그 사이 새 커밋이 올라옴")
     secrets = list(pipeline_secrets() if secrets is None else secrets)
-    blocker = proposal_pure.push_blocker(patch, fix.files, secrets)
+    blocker = proposal_pure.push_blocker(patch, (*fix.files, *fix.extra), secrets)
     if blocker is None and find_secret_in_text(fix.explanation, secrets) is not None:
         blocker = f"{proposal_pure.SECRET_BLOCKED} (모델의 설명)"
     if blocker is not None:
         log.warning("충돌 해결을 올리지 않음 %s#%s: %s", job.repo, job.pr_number, blocker)
         return ProposalResult(reason=blocker)
     commit = repo.commit_tree(
-        merged, repo.staged_tree(merged, fix.files), (refs.head_sha, conflict.base_sha),
+        merged, repo.staged_tree(merged, (*fix.files, *fix.extra)),
+        (refs.head_sha, conflict.base_sha),
         f"{conflict.base_ref}를 합치고 충돌 {conflict.places}곳 해결 (pr-proof)",
         github.identity(),
     )  # fmt: skip

@@ -168,7 +168,7 @@ class FlowState(TypedDict, total=False):
     proposals: dict[str, ProposalResult]  # 묶음 → 수정안 PR
     # 수정안을 머지한 커밋이라 검사하지 않고 검증한 결과를 옮겨 적었다 (`carry_flow`)
     carried: CarriedFrom
-    stopped: Literal["stale", "cancelled"]
+    stopped: Literal["stale", "cancelled", "pushed"]
 
 
 @dataclass
