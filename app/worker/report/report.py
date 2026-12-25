@@ -583,7 +583,9 @@ def render_progress(head_sha: str, step: str) -> str:
 
 def render_waiting(head_sha: str, first: int) -> str:
     """같은 갈래의 앞 PR을 기다린다 (4.15)."""
-    return _comment(head_sha, [f"대기 중: 서로 겹치는 #{first}가 머지되거나 닫히면 검사합니다"])
+    return _comment(
+        head_sha, [f"대기 중: 서로 겹치는 #{first}의 검사가 끝나면 그 위에서 이어 검사합니다"]
+    )
 
 
 def render_environment_wait(head_sha: str, *, final: bool) -> str:

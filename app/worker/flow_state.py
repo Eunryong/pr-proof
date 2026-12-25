@@ -232,6 +232,8 @@ class FlowContext:
     together: bool = False
     ahead: dict[str, Future[Any]] = field(default_factory=dict)
     quiet: bool = False  # 진행 글을 고치지 않는다
+    # 앞 PR이 머지된 것으로 보고 미리 하는 검사. 충돌과 테스트만 고치고 수정안 PR은 만들지 않는다
+    predicted: bool = False
 
 
 def timed(

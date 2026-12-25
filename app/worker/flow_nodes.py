@@ -414,7 +414,7 @@ def _counts(state: FlowState, bundle: str) -> dict[str, int] | None:
 
 def fix_view(ctx: FlowContext, state: FlowState, bundle: str) -> FixView | None:
     counts = _counts(state, bundle)
-    if counts is None:
+    if counts is None or (ctx.predicted and bundle not in (CONFLICT, TESTS)):
         return None
     result_key, requested_key = STATE_KEYS[bundle]
     done = state.get(result_key)
@@ -607,7 +607,8 @@ def deliver_conflict(ctx: FlowContext, state: FlowState) -> FlowState:
             )
     out: FlowState = {"proposals": {**state.get("proposals", {}), CONFLICT: result}}
     if result.commit:  # 나머지 검사는 올린 커밋에서 한다
-        progress(ctx, job, f"충돌을 푼 커밋 {result.commit}을 올림. 그 커밋을 검사합니다")
+        if not ctx.predicted:
+            progress(ctx, job, f"충돌을 푼 커밋 {result.commit}을 올림. 그 커밋을 검사합니다")
         out["stopped"] = "pushed"
     return out
 
@@ -661,9 +662,10 @@ def deliver_tests(ctx: FlowContext, state: FlowState) -> FlowState:
         )
     out: FlowState = {"proposals": {**state.get("proposals", {}), TESTS: result}}
     if result.commit:  # 나머지 검사는 올린 커밋에서 한다
-        progress(
-            ctx, job, f"실패한 테스트를 고친 커밋 {result.commit}을 올림. 그 커밋을 검사합니다"
-        )
+        if not ctx.predicted:
+            progress(
+                ctx, job, f"실패한 테스트를 고친 커밋 {result.commit}을 올림. 그 커밋을 검사합니다"
+            )
         out["stopped"] = "pushed"
     return out
 

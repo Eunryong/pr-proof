@@ -147,12 +147,22 @@ def ensure_bare(data_dir: Path, repo: str, url: str | None = None) -> Path:
     return path
 
 
+def _has(bare: Path, sha: str) -> bool:
+    try:
+        _git("cat-file", "-e", f"{sha}^{{commit}}", cwd=bare)
+    except GitError:
+        return False
+    return True
+
+
 def fetch_pr(bare: Path, pr_number: int, base_sha: str) -> None:
-    """PR head와 base 커밋을 가져온다. base는 SHA로 가져온다 (GitHub은 도달 가능한 SHA를 허용)."""
+    """PR head와 base 커밋을 가져온다. base는 SHA로 가져온다 (GitHub은 도달 가능한 SHA를 허용).
+    base가 이미 있으면 받지 않는다(미리 하는 검사의 base는 원격에 없다, 4.15)."""
+    wanted = [] if _has(bare, base_sha) else [base_sha]
     _git(
         "fetch", "--quiet", "--no-tags", "origin",
         f"+refs/pull/{pr_number}/head:refs/pipeline/pr/{pr_number}",
-        base_sha,
+        *wanted,
         cwd=bare,
         network=True,
     )  # fmt: skip
@@ -170,6 +180,43 @@ def fetch_heads(bare: Path, numbers: Sequence[int], branches: Sequence[str]) -> 
     return {
         name: _git("rev-parse", f"refs/pipeline/lanes/{name}", cwd=bare).strip() for name in refs
     }
+
+
+AHEAD_REFS: Final = "refs/pipeline/ahead/"  # 원격에 없는, 미리 만든 커밋의 참조 (4.15)
+
+
+def ahead_ref(number: int, name: str) -> str:
+    return f"{AHEAD_REFS}{number}/{name}"
+
+
+def set_ref(bare: Path, ref: str, sha: str) -> None:
+    _git("update-ref", ref, sha, cwd=bare)
+
+
+def bare_commit(
+    bare: Path, tree: str, parents: Sequence[str], message: str, author: tuple[str, str]
+) -> str:
+    """worktree 없이 커밋 하나를 만든다. 어느 브랜치도 옮기지 않는다."""
+    name, email = author
+    linked = [arg for p in parents for arg in ("-p", p)]
+    return _git(
+        *_COMMIT_SAFETY, "-c", f"user.name={name}", "-c", f"user.email={email}", "commit-tree",
+        tree, *linked, "-m", message, cwd=bare,
+    ).strip()  # fmt: skip
+
+
+def clean_merge(bare: Path, ours: str, theirs: str) -> str | None:
+    """두 커밋을 합친 트리. 충돌하면 None."""
+    out = _git("merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", ours, theirs,
+               cwd=bare, ok=(0, 1))  # fmt: skip
+    tree, *files = out.split("\0")
+    return None if any(files) else tree
+
+
+def push_bare(bare: Path, sha: str, branch: str) -> None:
+    """커밋을 원격 브랜치의 끝에 잇는다. 강제로 올리지 않는다."""
+    _git(*_COMMIT_SAFETY, "push", "--quiet", "origin", f"{sha}:refs/heads/{branch}", cwd=bare,
+         network=True)  # fmt: skip
 
 
 def own_commits(bare: Path, base: str, head: str, ignored: str) -> frozenset[str]:
@@ -588,6 +635,8 @@ def commit_and_push(
 def fetch_branch(worktree: Path, branch: str) -> str:
     """원격 브랜치의 지금 끝 커밋을 받아 그 해시를 돌려준다. GitHub이 PR에 적어 주는 base 커밋은
     PR이 마지막으로 바뀐 때의 것이라 브랜치의 지금과 다를 수 있다."""
+    if branch.startswith(AHEAD_REFS):
+        return _tree_git(worktree, "rev-parse", "--verify", branch).strip()
     ref = f"refs/heads/{branch}"
     listed = _tree_git(worktree, "ls-remote", "origin", ref, network=True)
     for line in listed.splitlines():
@@ -627,7 +676,11 @@ def staged_tree(worktree: Path, paths: Sequence[str]) -> str:
 
 
 def push_commit(worktree: Path, sha: str, branch: str) -> None:
-    """커밋을 원격 브랜치의 끝에 잇는다. 강제로 올리지 않아, 원격이 나아갔으면 GitError다."""
+    """커밋을 원격 브랜치의 끝에 잇는다. 강제로 올리지 않아, 원격이 나아갔으면 GitError다.
+    미리 만든 커밋은 원격에 올리지 않고 참조만 옮긴다."""
+    if branch.startswith(AHEAD_REFS):
+        _tree_git(worktree, "update-ref", branch, sha)
+        return
     _tree_git(worktree, *_COMMIT_SAFETY, "push", "--quiet", "origin",
               f"{sha}:refs/heads/{branch}", network=True)  # fmt: skip
 

@@ -102,13 +102,16 @@ class Store:
     def __init__(self, db_path: Path, redis: Keys) -> None:
         self.engine = open_engine(db_path)
         self.redis = redis
+        # 미리 하는 검사의 로컬 커밋 → 그것이 대신하는 PR의 커밋 (4.15)
+        self.stands_for: dict[str, str] = {}
 
     # --- Redis ---
 
     def is_stale(self, job: PRJob) -> bool:
         """이 작업의 커밋이 PR의 최신 head가 아니면 True. 기록이 없으면 낡지 않은 것으로 본다."""
         latest = self.redis.get(state_keys_pure.latest_head(job.repo, job.pr_number))
-        return latest is not None and latest.decode() != job.head_sha
+        head = self.stands_for.get(job.head_sha or "", job.head_sha)
+        return latest is not None and latest.decode() != head
 
     def set_latest_head(self, repo: str, pr_number: int, head_sha: str) -> None:
         """웹훅 순서가 뒤집혀 낡은 head가 기록됐을 때 GitHub에서 확인한 값으로 바로잡는다."""

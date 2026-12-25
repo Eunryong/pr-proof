@@ -2,6 +2,7 @@
 코드는 실행하지 않고 커밋만 받는다."""
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import combinations
 from pathlib import Path
@@ -13,22 +14,30 @@ from app.worker.git.lanes_pure import OpenPull, lanes, waits
 PIPELINE_COMMIT: Final = "(pr-proof)"  # 파이프라인이 PR에 올리는 커밋 제목의 끝
 
 
-def divide(
-    data_dir: Path, repo_name: str, prs: Sequence[OpenPull]
-) -> tuple[list[list[int]], Mapping[int, int]]:
-    """갈래와, 기다려야 하는 PR이 기다릴 PR. 대상 브랜치가 같은 PR끼리만 견준다. 부르는 쪽이
+@dataclass(frozen=True)
+class Divided:
+    """열린 PR과 그 갈래. waiting은 기다려야 하는 PR → 기다릴 PR, heads는 방금 받은 PR의 커밋, tip은
+    대상 브랜치의 끝이다."""
+
+    prs: tuple[OpenPull, ...] = ()
+    lanes: tuple[tuple[int, ...], ...] = ()
+    waiting: Mapping[int, int] = field(default_factory=dict)
+    heads: Mapping[int, str] = field(default_factory=dict)
+    tip: str = ""
+
+
+def divide(data_dir: Path, repo_name: str, prs: Sequence[OpenPull], base_ref: str) -> Divided:
+    """갈래와, 기다려야 하는 PR이 기다릴 PR. prs의 대상 브랜치는 모두 base_ref다. 부르는 쪽이
     저장소마다 한 번에 하나만 돌린다."""
     prs = sorted(prs, key=lambda p: p.number)
     bare = repo.ensure_bare(data_dir, repo_name)
     if not prs:
-        return [], {}
-    heads = repo.fetch_heads(bare, [p.number for p in prs], sorted({p.base_ref for p in prs}))
+        return Divided()
+    heads = repo.fetch_heads(bare, [p.number for p in prs], [base_ref])
+    tip = heads[f"branch/{base_ref}"]
     conflicts, contains = [], []
     for a, b in combinations(prs, 2):
-        if a.base_ref != b.base_ref:
-            continue
-        base = heads[f"branch/{a.base_ref}"]
-        related = _relation(bare, heads[f"pr/{a.number}"], heads[f"pr/{b.number}"], base)
+        related = _relation(bare, heads[f"pr/{a.number}"], heads[f"pr/{b.number}"], tip)
         if related == "conflict":
             conflicts.append((a.number, b.number))
         elif related == "first_inside":
@@ -36,7 +45,10 @@ def divide(
         elif related == "second_inside":
             contains.append((b.number, a.number))
     divided = lanes([p.number for p in prs], conflicts, contains)
-    return divided, waits(divided, (*conflicts, *contains))
+    return Divided(
+        tuple(prs), tuple(map(tuple, divided)), waits(divided, (*conflicts, *contains)),
+        {p.number: heads[f"pr/{p.number}"] for p in prs}, tip,
+    )  # fmt: skip
 
 
 @lru_cache(maxsize=4096)

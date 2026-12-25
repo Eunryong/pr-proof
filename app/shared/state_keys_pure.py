@@ -33,6 +33,11 @@ def pr_turn(repo: str, pr_number: int) -> str:
     return f"{PREFIX}:turn:{repo}#{pr_number}"
 
 
+def ahead(repo: str, pr_number: int) -> str:
+    """앞 PR이 머지된 것으로 보고 미리 처리한 상태의 JSON (DESIGN 4.15)."""
+    return f"{PREFIX}:ahead:{repo}#{pr_number}"
+
+
 def open_prs(repo: str) -> str:
     """지난 동기화가 본 열린 PR 번호의 JSON. 다음 동기화가 사라진 PR을 알아낸다."""
     return f"{PREFIX}:open_prs:{repo}"
