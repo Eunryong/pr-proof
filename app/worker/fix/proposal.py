@@ -517,6 +517,8 @@ def conflict_comment(conflict: Conflict, fix: ConflictFix, commit: str) -> str:
         f"- 고친 파일: {files}",
         f"- 합친 코드의 빌드·테스트: 통과 {fix.tests}개{known}",
     ]
+    if fix.reused:
+        lines.append(f"- 앞서 푼 같은 충돌의 답을 씀: {fix.reused}곳")
     if fix.explanation:
         fence = code_fence(fix.explanation)
         lines += ["", f"{fence}text", fix.explanation, fence]

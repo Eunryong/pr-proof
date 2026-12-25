@@ -24,6 +24,11 @@ STATE_TYPES: Final = (
 CONFLICT_POLICY: Final = ScopePolicy(modify_only=True, protect_tests=False, protect_github=True)
 _TEXT_CONFLICT: Final = "CONFLICT (contents)"
 _START: Final = re.compile(r"^<{7}(?: |$)", re.MULTILINE)
+_PLACE: Final = re.compile(
+    r"^<{7}(?: [^\n]*)?\n(.*?)^\|{7}(?: [^\n]*)?\n(.*?)^={7}\n(.*?)^>{7}(?: [^\n]*)?(?:\n|\Z)",
+    re.MULTILINE | re.DOTALL,
+)
+_AROUND: Final = 3  # 같은 충돌인지 볼 때 같이 견주는 앞뒤 줄 수
 _MARKER: Final = re.compile(r"^(?:<{7}|\|{7}|>{7})(?: .*)?$|^={7}$")
 
 SYSTEM_PROMPT: Final = load(
@@ -56,6 +61,7 @@ class ConflictFix:
     known_failures: int = 0  # 합치기 전에도 실패하던 테스트 수
     models: tuple[str, ...] = ()
     attempts: int = 0
+    reused: int = 0  # 앞서 푼 같은 충돌의 답을 쓴 곳의 수
     attempt_id: int | None = None
 
     @property
@@ -88,6 +94,72 @@ def unsupported(merged: MergedTree) -> str:
 
 def count_places(text: str) -> int:
     return len(_START.findall(text))
+
+
+@dataclass(frozen=True)
+class Place:
+    """충돌한 곳 하나: 두 쪽과 갈라지기 전의 줄, 앞뒤 줄. 커밋 해시는 들지 않아, 다른 PR이나 대상
+    브랜치가 나아간 뒤의 같은 충돌이 같은 값이 된다."""
+
+    ours: str
+    fork: str
+    theirs: str
+    before: str
+    after: str
+
+
+@dataclass(frozen=True)
+class Places:
+    """충돌한 파일을 충돌한 곳과 그 사이의 글로 나눈 것. between은 places보다 하나 많다."""
+
+    places: tuple[Place, ...]
+    marked: tuple[str, ...]  # 곳마다 충돌 표시가 든 원래 글
+    between: tuple[str, ...]
+
+    def fill(self, answers: Sequence[str]) -> str:
+        """충돌한 곳마다 답을 넣은 파일."""
+        pairs = zip(self.between, answers, strict=False)
+        return "".join(b + a for b, a in pairs) + self.between[-1]
+
+    def answers_in(self, solved: str) -> tuple[str, ...] | None:
+        """푼 파일에서 곳마다의 답. 충돌한 곳 밖이 바뀌었거나 경계가 하나로 정해지지 않으면 None."""
+        first, *middle, last = self.between
+        if not solved.startswith(first) or not solved.endswith(last):
+            return None
+        rest, answers = solved[len(first) : len(solved) - len(last)], []
+        if len(first) + len(last) > len(solved):
+            return None
+        for text in middle:
+            if rest.count(text) != 1:
+                return None
+            answer, _, rest = rest.partition(text)
+            answers.append(answer)
+        return (*answers, rest)
+
+
+def split_places(text: str) -> Places | None:
+    """충돌 표시가 든 파일을 나눈다. 표시의 모양을 다 읽지 못하면 None."""
+    found = list(_PLACE.finditer(text))
+    sides = [side for m in found for side in m.groups()]
+    if len(found) != count_places(text) or any(leftover(side, ()) for side in sides):
+        return None
+    ends = [0, *(m.end() for m in found)]
+    starts = [*(m.start() for m in found), len(text)]
+    between = tuple(text[a:b] for a, b in zip(ends, starts, strict=True))
+    places = tuple(
+        Place(*m.groups(), "".join(between[i].splitlines(True)[-_AROUND:]),
+              "".join(between[i + 1].splitlines(True)[:_AROUND]))
+        for i, m in enumerate(found)
+    )  # fmt: skip
+    return Places(places, tuple(m.group() for m in found), between)
+
+
+def place_key(repo: str, path: str, place: Place) -> str:
+    """충돌한 곳 하나의 답을 저장하는 키. 저장소, 파일, 충돌한 내용이 같으면 PR이 달라도 같다."""
+    return model_cache_key("fix", "any", "conflict-place-1", {
+        "repo": repo, "path": path,
+        "place": [place.ours, place.fork, place.theirs, place.before, place.after],
+    })  # fmt: skip
 
 
 def leftover(text: str, sides: Sequence[str]) -> int:

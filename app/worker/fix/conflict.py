@@ -125,6 +125,50 @@ def _read(worktree: Path, rel: str) -> str:
     return data.decode("utf-8", errors="replace") if data is not None else ""
 
 
+def _reuse(store: Store, repo_name: str, merged: Path, files: Sequence[str]) -> int:
+    """앞서 푼 같은 충돌의 답을 파일에 넣고 그 곳의 수를 돌려준다. 답이 없는 곳은 그대로 둔다."""
+    count = 0
+    for path in files:
+        target, split = (
+            repo.worktree_file(merged, path),
+            conflict_pure.split_places(_read(merged, path)),
+        )
+        if target is None or split is None:
+            continue
+        entries = [
+            store.cached_result(conflict_pure.place_key(repo_name, path, p)) for p in split.places
+        ]
+        hits = sum(e is not None for e in entries)
+        if hits:
+            answers = [
+                marked if e is None else json.loads(e.result_json)
+                for marked, e in zip(split.marked, entries, strict=True)
+            ]
+            target.write_bytes(split.fill(answers).encode())
+            count += hits
+    return count
+
+
+def _save_places(
+    store: Store, repo_name: str, merged: Path, marked: Mapping[str, str], model: str
+) -> None:
+    """확인을 통과한 답을 충돌한 곳마다 저장한다. 같은 충돌에 답이 둘이면 저장하지 않는다."""
+    for path, text in marked.items():
+        split = conflict_pure.split_places(text)
+        answers = split.answers_in(_read(merged, path)) if split is not None else None
+        if split is None or answers is None:
+            continue
+        by_key: dict[str, set[str]] = {}
+        for place, answer in zip(split.places, answers, strict=True):
+            by_key.setdefault(conflict_pure.place_key(repo_name, path, place), set()).add(answer)
+        for key, found in by_key.items():
+            if len(found) == 1:
+                store.save_result(
+                    key, stage="fix", model=model, prompt_version=conflict_pure.PROMPT_VERSION,
+                    result_json=json.dumps(found.pop(), ensure_ascii=False),
+                )  # fmt: skip
+
+
 def resolve(
     conflict: Conflict,
     *,
@@ -142,10 +186,12 @@ def resolve(
 
     출구 검사는 충돌한 파일만 바뀜, 비밀값 없음, 충돌 표시 없음, 합친 코드의 빌드·테스트 순서다.
     known_failures는 합치기 전의 두 쪽에서 이미 실패하던 테스트다. 테스트를 돌리지 못하면 푼 것을
-    확인할 수 없어 통과시키지 않는다.
+    확인할 수 없어 통과시키지 않는다. 앞서 푼 같은 충돌(다른 PR, 대상 브랜치가 나아가기 전)은 저장한
+    답을 넣고, 모두 채워졌으면 모델 없이 출구 검사만 한다. 떨어지면 되돌려 모델이 처음부터 푼다.
     """
     files = conflict.files
     used: list[str] = []
+    reused = 0
 
     def outcome(status: conflict_pure.ConflictStatus, attempts: int, detail: str = "",
                 explanation: str = "", run: TestRun | None = None) -> ConflictFix:  # fmt: skip
@@ -153,6 +199,7 @@ def resolve(
         return ConflictFix(
             status, files, detail, explanation, tests=run.passed_count if run else 0,
             known_failures=len(failed), models=tuple(dict.fromkeys(used)), attempts=attempts,
+            reused=reused,
         )  # fmt: skip
 
     outside = repo.outside_symlinks(merged)
@@ -165,6 +212,7 @@ def resolve(
     originals = {
         f: [_text_at(merged, sha, f) for sha in (head_sha, conflict.base_sha)] for f in files
     }
+    marked = {f: _read(merged, f) for f in files}
     passed: list[tuple[str, TestRun]] = []
 
     def left() -> list[str]:
@@ -252,7 +300,9 @@ def resolve(
         entry = store.cached_result(state["artifact"])
         if entry is None:
             raise LookupError(f"저장한 해결이 없다: {state['artifact']}")
-        text = written_from_json(entry.result_json).text
+        return check(written_from_json(entry.result_json).text)
+
+    def check(text: str) -> Verdict:
         checked = scope.check_scope(merged, set(files), ignored_before, policy=CONFLICT_POLICY)
         if not checked.ok:
             return Verdict("drop", f"충돌한 파일 밖의 변경: {checked.detail}")
@@ -276,6 +326,15 @@ def resolve(
         heavy_after=None if models.heavy == models.light else HEAVY_AFTER_FAILURES,
     )  # fmt: skip
     try:
+        reused = _reuse(store, budget.repo, merged, files)
+        if reused:
+            log.info("앞서 푼 같은 충돌의 답을 씀: %d곳 중 %d곳", conflict.places, reused)
+        if reused and not left():
+            if check("").status == "pass":
+                return outcome("ready", 0, "", *passed[-1])
+            log.info("저장한 답이 확인을 통과하지 못해 모델이 처음부터 풀게 함")
+            repo.reset_worktree(merged)
+            ignored_before, reused = scope.snapshot_ignored(merged), 0
         final = build_loop("conflict", write, verify, policy).invoke({"task": {}})
     except _Cancelled:
         return None
@@ -284,6 +343,7 @@ def resolve(
     attempts, detail = final.get("attempt", 0), final.get("detail", "")
     match final["outcome"]:
         case "accepted":
+            _save_places(store, budget.repo, merged, marked, used[-1] if used else models.light)
             return outcome("ready", attempts, "", *passed[-1])
         case "dropped":
             return outcome("dropped", attempts, detail)
