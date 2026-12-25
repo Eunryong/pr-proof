@@ -172,6 +172,13 @@ def fetch_heads(bare: Path, numbers: Sequence[int], branches: Sequence[str]) -> 
     }
 
 
+def own_commits(bare: Path, base: str, head: str, ignored: str) -> frozenset[str]:
+    """base에 없는 head의 커밋. 합친 커밋과 제목이 ignored로 끝나는 커밋은 뺀다."""
+    out = _git("log", "--no-merges", "--format=%H %s", head, f"^{base}", cwd=bare)
+    lines = (line.partition(" ") for line in out.splitlines())
+    return frozenset(sha for sha, _, subject in lines if not subject.endswith(ignored))
+
+
 def conflicts(bare: Path, ours: str, theirs: str) -> frozenset[str]:
     """두 커밋을 합칠 때 충돌하는 파일."""
     out = _git("merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", ours, theirs,

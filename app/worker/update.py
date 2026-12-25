@@ -1,7 +1,7 @@
 """`update` 작업: PR의 한 커밋을 검사하고 코멘트에 결과를 남긴다."""
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -28,7 +28,7 @@ from app.worker.fix.merged_fix_pure import CarriedFrom, VerifiedCheck
 from app.worker.fix.proposal_pure import BRANCH_PREFIX
 from app.worker.git import lanes, repo
 from app.worker.git.github import PullRefs, ResultComment
-from app.worker.git.lanes_pure import OpenPull, fronts
+from app.worker.git.lanes_pure import OpenPull
 from app.worker.lang.install_pure import install_failure_outcome
 from app.worker.lang.python import DependencyInstallError
 from app.worker.report import report
@@ -142,10 +142,10 @@ def process_update(job: PRJob, deps: Deps) -> str:
         return admitted  # closed, needs_approval: 할 일이 없다
     if deps.push_next is not None and not _continues(job, deps):
         try:
-            divided = _lanes(job.repo, admitted.base_ref, deps)
-            first = fronts([[p.number for p in lane] for lane in divided]).get(job.pr_number)
-            _start_freed(job, deps, divided)
-            if first is not None and first != job.pr_number:
+            prs, waiting = _lanes(job.repo, admitted.base_ref, deps)
+            _start_freed(job, deps, prs, waiting)
+            first = waiting.get(job.pr_number)
+            if first is not None:
                 return _wait_for(job, deps, admitted, first)
         except retry.EnvironmentFailure:
             if final:
@@ -154,23 +154,22 @@ def process_update(job: PRJob, deps: Deps) -> str:
     return run_admitted(job, deps, admitted)
 
 
-def _lanes(repo_name: str, base_ref: str, deps: Deps) -> list[list[OpenPull]]:
-    """대상 브랜치가 base_ref인 열린 PR의 갈래 (4.15). 믿지 않는 작성자의 PR과 파이프라인의
-    수정안은 넣지 않는다. 다른 PR을 기다리게 하지 않는다."""
+def _lanes(repo_name: str, base_ref: str, deps: Deps) -> tuple[list[OpenPull], Mapping[int, int]]:
+    """대상 브랜치가 base_ref인 열린 PR과, 그중 기다려야 하는 PR이 기다릴 PR (4.15).
+    믿지 않는 작성자의 PR과 파이프라인의 수정안은 넣지 않는다. 다른 PR을 기다리게 하지 않는다."""
     data_dir = deps.settings.data_dir
     prs = [
         p for p in deps.github.open_prs(repo_name)
         if p.base_ref == base_ref and not p.head_ref.startswith(BRANCH_PREFIX)
     ]  # fmt: skip
     if not prs:
-        return []
+        return [], {}
     with exclusive(data_dir / "locks" / f"lanes-{repo_name.replace('/', '__')}"):
         access = base_config.load_access(data_dir, repo_name, prs[0].base_sha)
         prs = [p for p in prs if is_trusted(Author(p.author_association, p.author_login), access)]
-        divided = lanes.divide(data_dir, repo_name, prs)
-    by_number = {p.number: p for p in prs}
-    log.info("갈래 %s %s: %s", repo_name, base_ref, divided)
-    return [[by_number[n] for n in lane] for lane in divided]
+        divided, waiting = lanes.divide(data_dir, repo_name, prs)
+    log.info("갈래 %s %s: %s, 기다림 %s", repo_name, base_ref, divided, dict(waiting))
+    return prs, waiting
 
 
 def _wait_for(job: PRJob, deps: Deps, refs: PullRefs, first: int) -> str:
@@ -195,20 +194,24 @@ def _wait_for(job: PRJob, deps: Deps, refs: PullRefs, first: int) -> str:
 
 
 def _start_freed(
-    job: PRJob, deps: Deps, divided: Sequence[Sequence[OpenPull]], *, merged: bool = False
+    job: PRJob,
+    deps: Deps,
+    prs: Sequence[OpenPull],
+    waiting: Mapping[int, int],
+    *,
+    merged: bool = False,
 ) -> None:
-    """기다리던 PR 중 갈래의 맨 앞이 됐거나 기다릴 PR이 바뀐 것을 큐에 넣는다. merged면
-    대상 브랜치가 나아갔으므로 이미 검사한 맨 앞 PR도 넣는다: 저장한 판단과 닿지 않는
+    """기다리던 PR 중 더 기다리지 않아도 되거나 기다릴 PR이 바뀐 것을 큐에 넣는다. merged면
+    대상 브랜치가 나아갔으므로 이미 검사한 PR도 넣는다: 저장한 판단과 닿지 않는
     테스트의 결과는 다시 쓴다."""
-    first = {pr.number: lane[0].number for lane in divided for pr in lane}
-    others = (pr for lane in divided for pr in lane if pr.number != job.pr_number)
+    others = (pr for pr in prs if pr.number != job.pr_number)
     for pr in sorted(others, key=lambda p: -p.number):  # 맨 앞에 넣으므로 큰 번호부터
         runs = [r for r in deps.store.runs(job.repo, pr.number, pr.head_sha) if r.kind == "update"]
         if not runs:
             continue
-        leads, last = first[pr.number] == pr.number, runs[-1]
-        moved = last.state == WAITING and last.waits_for != first[pr.number]
-        if not (moved or (merged and leads and last.state == "done")):
+        first, last = waiting.get(pr.number), runs[-1]
+        moved = last.state == WAITING and last.waits_for != first
+        if not (moved or (merged and first is None and last.state == "done")):
             continue
         deps.push_next(PRJob(
             repo=job.repo, pr_number=pr.number, kind="update", head_sha=pr.head_sha,
@@ -522,8 +525,7 @@ def process_close(job: PRJob, deps: Deps) -> str:
         deps.store.set_latest_head(job.repo, job.pr_number, CLOSED_HEAD)
         closed = proposal.close_all(deps.store, deps.github, job.repo, job.pr_number)
         if deps.push_next is not None:
-            divided = _lanes(job.repo, refs.base_ref, deps)
-            _start_freed(job, deps, divided, merged=refs.merged)
+            _start_freed(job, deps, *_lanes(job.repo, refs.base_ref, deps), merged=refs.merged)
     except Exception:
         if final:
             deps.store.release(job)

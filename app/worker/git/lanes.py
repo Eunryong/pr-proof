@@ -1,20 +1,27 @@
 """열린 PR끼리 견주어 갈래를 나눈다 (docs/DESIGN.md 4.15). git만 쓰고 모델은 부르지 않는다. PR의
 코드는 실행하지 않고 커밋만 받는다."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from itertools import combinations
 from pathlib import Path
+from typing import Final
 
 from app.worker.git import repo
-from app.worker.git.lanes_pure import OpenPull, lanes
+from app.worker.git.lanes_pure import OpenPull, lanes, waits
+
+PIPELINE_COMMIT: Final = "(pr-proof)"  # 파이프라인이 PR에 올리는 커밋 제목의 끝
 
 
-def divide(data_dir: Path, repo_name: str, prs: Sequence[OpenPull]) -> list[list[int]]:
-    """대상 브랜치가 같은 PR끼리만 견준다. 부르는 쪽이 저장소마다 한 번에 하나만 돌린다."""
+def divide(
+    data_dir: Path, repo_name: str, prs: Sequence[OpenPull]
+) -> tuple[list[list[int]], Mapping[int, int]]:
+    """갈래와, 기다려야 하는 PR이 기다릴 PR. 대상 브랜치가 같은 PR끼리만 견준다. 부르는 쪽이
+    저장소마다 한 번에 하나만 돌린다."""
+    prs = sorted(prs, key=lambda p: p.number)
     bare = repo.ensure_bare(data_dir, repo_name)
     if not prs:
-        return []
+        return [], {}
     heads = repo.fetch_heads(bare, [p.number for p in prs], sorted({p.base_ref for p in prs}))
     conflicts, contains = [], []
     for a, b in combinations(prs, 2):
@@ -28,22 +35,29 @@ def divide(data_dir: Path, repo_name: str, prs: Sequence[OpenPull]) -> list[list
             contains.append((a.number, b.number))
         elif related == "second_inside":
             contains.append((b.number, a.number))
-    return lanes([p.number for p in prs], conflicts, contains)
+    divided = lanes([p.number for p in prs], conflicts, contains)
+    return divided, waits(divided, (*conflicts, *contains))
 
 
 @lru_cache(maxsize=4096)
 def _relation(bare: Path, a: str, b: str, base: str) -> str:
     """base는 대상 브랜치의 끝이다. 한쪽이 base와 충돌하는 파일은 다른 쪽이 base를 이미 합쳤으면 그
-    PR과도 충돌하는 것으로 보이므로 세지 않는다."""
-    fork = repo.bare_merge_base(bare, a, b)
-    if fork == a:
+    PR과도 충돌하는 것으로 보이므로 세지 않는다. 품었는지는 사람이 쓴 커밋으로 본다: 대상
+    브랜치를 합친 커밋과 파이프라인이 올린 커밋은 뺀다."""
+    ours, theirs = _own(bare, base, a), _own(bare, base, b)
+    if ours and ours <= theirs:
         return "first_inside"
-    if fork == b:
+    if theirs and theirs < ours:
         return "second_inside"
     both = repo.conflicts(bare, a, b)
     if both:
         both -= _with_base(bare, base, a) | _with_base(bare, base, b)
     return "conflict" if both else ""
+
+
+@lru_cache(maxsize=1024)
+def _own(bare: Path, base: str, head: str) -> frozenset[str]:
+    return repo.own_commits(bare, base, head, PIPELINE_COMMIT)
 
 
 @lru_cache(maxsize=1024)

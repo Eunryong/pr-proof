@@ -39,6 +39,16 @@ def lanes(
     return sorted(sorted(lane, key=lambda n: (inside[n], n)) for lane in grouped.values())
 
 
-def fronts(divided: Sequence[Sequence[int]]) -> Mapping[int, int]:
-    """PR마다 그 갈래의 맨 앞 PR."""
-    return {n: lane[0] for lane in divided for n in lane}
+def waits(
+    divided: Sequence[Sequence[int]], related: Collection[tuple[int, int]]
+) -> Mapping[int, int]:
+    """기다려야 하는 PR → 직접 겹치는 앞 PR 중 맨 앞. 한 갈래여도 직접 겹치지 않으면 기다리지
+    않는다."""
+    pairs = {frozenset(pair) for pair in related}
+    out = {}
+    for lane in divided:
+        for i, n in enumerate(lane):
+            first = next((m for m in lane[:i] if frozenset((m, n)) in pairs), None)
+            if first is not None:
+                out[n] = first
+    return out

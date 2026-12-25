@@ -85,6 +85,7 @@ sync:
   interval_minutes: 5
   env_error_backoff_minutes: 30
   heartbeat_timeout_minutes: 20
+workers: 4                             # 같이 도는 워커 프로세스 수 (4.15)
 sandbox:
   max_memory_gb: 4                     # 저장소가 올릴 수 있는 메모리 상한
 model:
