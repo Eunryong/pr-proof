@@ -167,17 +167,20 @@ class CodeReader:
         self._changed: dict[tuple[str, str], tuple[str, ...] | None] = {}
 
     def ask(self, prompt: str, **kwargs: object) -> StructuredResult:
+        """폴더를 읽을 수 있는 모델에게 묻는다. 지시문과 도구 상한은 부르는 쪽이 준 것을 쓰고, 주지
+        않으면 위반 판단의 것이다."""
         if self._asker is None:
-            options = {} if self._command is None else {"command": self._command}
-            self._asker = self._stack.enter_context(self._read_code(self.worktree, **options))
-        if self._command is None:
-            return self._asker(
-                prompt, system_prompt=SYSTEM_PROMPT, max_tool_uses=MAX_TOOL_USES, **kwargs
-            )
-        return self._asker(
-            prompt, system_prompt=SYSTEM_PROMPT + COMMAND_NOTE,
-            max_tool_uses=MAX_COMMAND_TOOL_USES, timeout=FIX_TOOLS_TIMEOUT_S, **kwargs,
-        )  # fmt: skip
+            opening = {} if self._command is None else {"command": self._command}
+            self._asker = self._stack.enter_context(self._read_code(self.worktree, **opening))
+        options: dict[str, object] = {
+            "system_prompt": SYSTEM_PROMPT, "max_tool_uses": MAX_TOOL_USES,
+        }  # fmt: skip
+        if self._command is not None:
+            options = {
+                "system_prompt": SYSTEM_PROMPT + COMMAND_NOTE,
+                "max_tool_uses": MAX_COMMAND_TOOL_USES, "timeout": FIX_TOOLS_TIMEOUT_S,
+            }  # fmt: skip
+        return self._asker(prompt, **{**options, **kwargs})
 
     def digests(self, paths: Sequence[str]) -> dict[str, str]:
         """경로(worktree 기준) → 지금의 해시 (`workdir.path_digest`). git이 실패하면 GitError."""
