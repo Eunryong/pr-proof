@@ -520,7 +520,7 @@ def fix_conflict(
         with shell_for(job, env, (merged, sha)) as command:
             outcome = conflict.resolve(
                 found, merged=merged, head_sha=job.head_sha, store=rt.store,
-                budget=rt.budget, models=ctx.base.repo.model,
+                budget=rt.budget.with_targets(found.places), models=ctx.base.repo.model,
                 max_attempts=ctx.base.repo.fix.max_retries,
                 generation=ctx.store.call_grants(job.repo, job.pr_number),
                 tools=conflict.ConflictTools(
@@ -586,8 +586,8 @@ def fix_tests(
     why = fix_unavailable(ctx.backend)
     if ctx.github.pr_refs(job.repo, job.pr_number).head_repo != job.repo:
         why = "포크에서 온 PR이라 커밋을 올릴 수 없음"
+    failed = test_fix_pure.failed_names(run, format_test_line(run))
     if why:
-        failed = test_fix_pure.failed_names(run, format_test_line(run))
         return {"test_fix": TestFix("refused", failed, detail=why)}
     progress(ctx, job, "실패한 테스트 수정")
     rt = doc_runtime(ctx, state)
@@ -595,7 +595,7 @@ def fix_tests(
         outcome = test_fix.fix_tests(
             job, run, worktree=ctx.worktree,
             pr_diff=ctx.changes_diff.decode("utf-8", errors="replace"), store=rt.store,
-            budget=rt.budget, models=ctx.base.repo.model,
+            budget=rt.budget.with_targets(len(failed)), models=ctx.base.repo.model,
             max_attempts=ctx.base.repo.fix.max_retries,
             generation=ctx.store.call_grants(job.repo, job.pr_number),
             tools=test_fix.TestFixTools(
