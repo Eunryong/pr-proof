@@ -4,7 +4,7 @@ import json
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Final, Protocol
 
 from sqlalchemy import Engine, func, inspect, text
 from sqlalchemy.schema import CreateColumn
@@ -60,10 +60,13 @@ def add_missing_columns(engine: Engine) -> None:
                 conn.execute(text(f"ALTER TABLE {table.name} ADD COLUMN {ddl}"))
 
 
+DB_WAIT_S: Final = 30  # 다른 워커의 쓰기가 끝나기를 기다리는 시간
+
+
 def open_engine(db_path: Path) -> Engine:
     """SQLite를 열고 새 테이블과 새 열을 만든다. 있던 줄은 그대로 둔다."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    engine = create_engine(f"sqlite:///{db_path}")
+    engine = create_engine(f"sqlite:///{db_path}", connect_args={"timeout": DB_WAIT_S})
     SQLModel.metadata.create_all(engine)
     add_missing_columns(engine)
     return engine
@@ -205,10 +208,12 @@ class Store:
         *,
         test_status: str | None = None,
         comment_id: int | None = None,
+        waits_for: int | None = None,
     ) -> None:
         with Session(self.engine) as session:
             run = session.get(Run, run_id)
             run.state = state
+            run.waits_for = waits_for
             run.test_status = test_status
             run.comment_id = comment_id if comment_id is not None else run.comment_id
             run.finished_at = _now()

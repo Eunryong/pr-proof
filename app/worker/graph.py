@@ -63,9 +63,11 @@ from app.worker.flow_state import (
     PR_CHECK,
     PR_DESCRIPTION,
     RESUMABLE,
+    SLOT_DIR,
     STAGE_ENDS,
     STATE_KEYS,
     TEST,
+    TEST_SLOTS,
     TOOL_DIR,
     FlowContext,
     FlowState,
@@ -85,8 +87,9 @@ from app.worker.model.model_backend import PipelineTool
 from app.worker.rules import doc_rules, pr_check_pure
 from app.worker.rules.doc_rules_pure import Found
 from app.worker.sandbox import container, docker_cli, toolcache
+from app.worker.store.locks import slot
 from app.worker.testing.generated_tests_pure import Suite
-from app.worker.testing.test_run_pure import TestRun
+from app.worker.testing.test_run_pure import StepRun, TestRun
 
 __all__ = [
     "AUTHOR_CHECKERS",
@@ -255,16 +258,20 @@ def _merged(ctx: FlowContext, job: PRJob) -> Iterator[tuple[Path, str, str]]:
 def _run_tests(
     ctx: FlowContext, job: PRJob, worktree: Path, options: Mapping[str, object]
 ) -> TestRun:
-    return (ctx.run_tests or run_pr_tests)(
-        worktree,
-        job_id=f"{ctx.run_id}",
-        is_stale=is_stale_for(ctx, job),
-        venv_cache=ctx.data_dir / "venvs",
-        tool_cache=ctx.data_dir / TOOL_DIR,
-        memory_gb=ctx.base.memory_gb,
-        names=ctx.sandbox_names,
-        **options,
-    )
+    is_stale = is_stale_for(ctx, job)
+    with slot(ctx.data_dir / SLOT_DIR, TEST_SLOTS, is_stale) as free:
+        if not free:
+            return TestRun(test=StepRun("", None, cancelled=True))
+        return (ctx.run_tests or run_pr_tests)(
+            worktree,
+            job_id=f"{ctx.run_id}",
+            is_stale=is_stale,
+            venv_cache=ctx.data_dir / "venvs",
+            tool_cache=ctx.data_dir / TOOL_DIR,
+            memory_gb=ctx.base.memory_gb,
+            names=ctx.sandbox_names,
+            **options,
+        )
 
 
 @contextmanager
@@ -363,17 +370,39 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
         timed(ctx, AUTHOR_CHECKERS, lambda s: flow_nodes.author_checkers(ctx, s)),
     )
     graph.add_node(DETECT, timed(ctx, DETECT, lambda s: flow_nodes.detect_rules(ctx, s)))
-    graph.add_node(
-        JUDGE, timed(ctx, JUDGE, lambda s: flow_nodes.judge_rules(ctx, s, shell_for=open_shell))
-    )
+
+    def judge(state: FlowState) -> FlowState:
+        env = state.get("env")
+        ahead: dict[str, Callable[[FlowContext], Any]] = {
+            PR_DESCRIPTION: lambda c: flow_nodes.describe_pr(c, state),
+            LINKED_ISSUES: lambda c: flow_nodes.check_issues(c, state),
+        }
+        if isinstance(env, EnvPlanned):  # 처방의 테스트는 따로 된 worktree에서 돈다
+            ahead[TEST] = lambda c: tests_for(state["job"], env)
+        flow_nodes.start_ahead(ctx, state, ahead)
+        return flow_nodes.judge_rules(ctx, state, shell_for=open_shell)
+
+    def describe(state: FlowState) -> FlowState:
+        node = lambda: flow_nodes.describe_pr(ctx, state)  # noqa: E731
+        out = flow_nodes.take_ahead(ctx, PR_DESCRIPTION, node)
+        ctx.pr_description = out.get("pr_description", ctx.pr_description)
+        return out
+
+    def issues(state: FlowState) -> FlowState:
+        node = lambda: flow_nodes.check_issues(ctx, state)  # noqa: E731
+        out = flow_nodes.take_ahead(ctx, LINKED_ISSUES, node)
+        ctx.linked_issues = out.get("linked_issues", ctx.linked_issues)
+        return out
+
+    graph.add_node(JUDGE, timed(ctx, JUDGE, judge))
     graph.add_node(PR_CHECK, timed(ctx, PR_CHECK, lambda s: flow_nodes.pr_check_rules(ctx, s)))
     graph.add_node(
         PR_DESCRIPTION,
-        timed(ctx, PR_DESCRIPTION, lambda s: flow_nodes.describe_pr(ctx, s)),
+        timed(ctx, PR_DESCRIPTION, describe),
     )
     graph.add_node(
         LINKED_ISSUES,
-        timed(ctx, LINKED_ISSUES, lambda s: flow_nodes.check_issues(ctx, s)),
+        timed(ctx, LINKED_ISSUES, issues),
     )
     graph.add_node(
         PLAN_ENV,
@@ -496,6 +525,7 @@ def run_flow(
     코멘트까지 가지 못했으면 stopped가 들어 있다. 승인 대기로 멈추면 commented만 있다.
     """
     ends = list(STAGE_ENDS) if staged else None
+    ctx.together = staged
     with ctx.stack:
         saver = open_checkpointer(ctx.data_dir, ctx.stack)
         config = thread_config(job)

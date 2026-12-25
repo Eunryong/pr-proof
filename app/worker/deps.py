@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import timedelta
 from functools import partial
 
 from redis import Redis
@@ -16,18 +17,24 @@ from app.worker.model.model_backend import ModelBackend
 from app.worker.store.state import Store
 
 
-def push_next(redis: Redis, job: PRJob, *, held: bool) -> None:
+def push_next(redis: Redis, job: PRJob, *, held: bool, wait_s: int = 0) -> None:
     """이어서 할 작업을 큐의 맨 앞에 넣는다. 한 PR의 검사가 끝난 뒤 다음 PR로 간다. held는 이
-    작업의 키를 지금 작업이 쥐고 있는지다. 아니면 이미 대기 중인 같은 작업은 다시 넣지 않는다."""
+    작업의 키를 지금 작업이 쥐고 있는지다. 아니면 이미 대기 중인 같은 작업은 다시 넣지 않는다.
+    wait_s를 주면 그만큼 뒤에 큐에 들어간다."""
     key = state_keys_pure.job(job.dedup_key)
     if not redis.set(key, "1", nx=not held, ex=state_keys_pure.JOB_TTL_SECONDS):
         return
     intervals = list(state_keys_pure.RETRY_INTERVALS)
-    Queue(state_keys_pure.QUEUE_NAME, connection=redis).enqueue(
-        state_keys_pure.WORKER_FUNCTION, job.model_dump_json(),
-        retry=Retry(max=len(intervals), interval=intervals),
-        job_timeout=state_keys_pure.JOB_TIMEOUT_SECONDS, at_front=True,
-    )  # fmt: skip
+    queue = Queue(state_keys_pure.QUEUE_NAME, connection=redis)
+    options = {
+        "retry": Retry(max=len(intervals), interval=intervals),
+        "job_timeout": state_keys_pure.JOB_TIMEOUT_SECONDS, "at_front": True,
+    }  # fmt: skip
+    work = (state_keys_pure.WORKER_FUNCTION, job.model_dump_json())
+    if wait_s:
+        queue.enqueue_in(timedelta(seconds=wait_s), *work, **options)
+    else:
+        queue.enqueue(*work, **options)
 
 
 @dataclass

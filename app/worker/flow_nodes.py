@@ -5,10 +5,13 @@
 """
 
 import logging
+import time
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from langgraph.graph import END
 from langgraph.types import interrupt
@@ -45,6 +48,7 @@ from app.worker.flow_state import (
     MECHANICAL,
     MODEL,
     STATE_KEYS,
+    TEST,
     TESTS,
     FlowContext,
     FlowState,
@@ -78,6 +82,7 @@ from app.worker.rules.doc_rules_pure import DocRules, Found, RulesRead
 from app.worker.rules.pr_check_pure import PrFacts
 from app.worker.store import rag_switch_pure
 from app.worker.store.call_budget_pure import RulesetScope
+from app.worker.store.locks import exclusive
 from app.worker.store.rag_pure import Retrieval
 from app.worker.testing.generated_tests_pure import Suite
 from app.worker.testing.test_lines import format_test_line
@@ -158,6 +163,35 @@ def detect_rules(ctx: FlowContext, state: FlowState) -> FlowState:
     return _doc_rules_done(ctx, result)
 
 
+def start_ahead(
+    ctx: FlowContext, state: FlowState, nodes: Mapping[str, Callable[[FlowContext], Any]]
+) -> None:
+    """모델 판단을 기다리지 않아도 되는 뒤 단계를 같이 시작한다. 결과는 그 단계의 차례에
+    `take_ahead`로 꺼낸다. 작업이 도중에 끝나면 worktree를 지우기 전에 모두 멈추기를 기다린다."""
+    if not ctx.together:
+        return
+    ensure_checkout(ctx, state["job"])
+    doc_runtime(ctx, state)  # 같이 도는 단계가 하나를 나눠 쓴다
+    quiet = replace(ctx, quiet=True)
+    pool = ctx.stack.enter_context(ThreadPoolExecutor(max_workers=len(nodes)))
+
+    def run(name: str, node: Callable[[FlowContext], Any]) -> Any:
+        started = time.monotonic()
+        try:
+            return node(quiet)
+        finally:
+            log.info("같이 돈 단계 %s: %.1f초", name, time.monotonic() - started)
+
+    for name, node in nodes.items():
+        ctx.ahead[name] = pool.submit(run, name, node)
+
+
+def take_ahead(ctx: FlowContext, name: str, node: Callable[[], Any]) -> Any:
+    """같이 시작해 둔 단계의 결과. 시작해 두지 않았으면 지금 돌린다."""
+    started = ctx.ahead.pop(name, None)
+    return node() if started is None else started.result()
+
+
 def judge_rules(ctx: FlowContext, state: FlowState, *, shell_for: ShellFn) -> FlowState:
     """검사기를 만들지 못한 규칙을 모델이 바뀐 hunk에 대해 본다 (5.1 detect의 모델 판단, 4.5).
 
@@ -169,7 +203,7 @@ def judge_rules(ctx: FlowContext, state: FlowState, *, shell_for: ShellFn) -> Fl
         return {}
     ensure_checkout(ctx, job)  # `/fix`가 이어 할 때는 새 프로세스다
     if any(isinstance(o, doc_rules_pure.RuleJudged) for o in result.outcomes):
-        progress(ctx, job, "모델 판단")
+        progress(ctx, job, "모델 판단, 테스트" if TEST in ctx.ahead else "모델 판단")
         with shell_for(job, state.get("env")) as command:
             result = doc_rules.judge(
                 result, ctx.worktree, ctx.changes_diff, doc_runtime(ctx, state),
@@ -300,7 +334,9 @@ def environment_for(ctx: FlowContext, state: FlowState, *, builtin: BuiltinFn) -
     if isinstance(known := state.get("env"), EnvPlanned):
         return known
     job, rt = state["job"], doc_runtime(ctx, state)
-    with keep_alive(ctx):
+    # 같은 저장소의 PR이 나란히 오면 하나만 정하고 나머지는 저장된 답을 쓴다
+    turn = exclusive(ctx.data_dir / "locks" / f"env-{job.repo.replace('/', '__')}")
+    with keep_alive(ctx), turn:
         plan = plan_environment(
             ctx.worktree, job.base_sha, store=rt.store, budget=rt.budget, model=rt.models.env,
             read_code=rt.backend.reading, limits=default_limits(), builtin=builtin,
@@ -312,7 +348,7 @@ def environment_for(ctx: FlowContext, state: FlowState, *, builtin: BuiltinFn) -
 def test(ctx: FlowContext, state: FlowState, *, tests_for: TestsFn) -> FlowState:
     job = state["job"]
     progress(ctx, job, "테스트 실행")
-    run = tests_for(job, state.get("env"))
+    run = take_ahead(ctx, TEST, lambda: tests_for(job, state.get("env")))
     if run.cancelled:
         return {"test_run": run, "stopped": "cancelled"}
     out: FlowState = {"test_run": run}

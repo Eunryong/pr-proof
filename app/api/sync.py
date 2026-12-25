@@ -5,6 +5,7 @@
 웹훅과 같은 함수(app/shared/comment_pure.command_in_comment)로 한다.
 """
 
+import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -18,7 +19,7 @@ from app.api import github, queue
 from app.api.history import History
 from app.api.sync_rules_pure import EnqueueReason, enqueue_reason
 from app.api.webhook import PIPELINE_BRANCH_PREFIX
-from app.shared import github_auth, version
+from app.shared import github_auth, state_keys_pure, version
 from app.shared import notify as macos
 from app.shared.comment_pure import command_in_comment
 from app.shared.config import PipelineConfig
@@ -70,11 +71,14 @@ def run_once(
             result.failed_repos.append(repo)
             continue
         open_numbers = {pr.number for pr in prs}
-        for number in sorted(history.prs_with_open_proposals(repo) - open_numbers):
-            # 원본 PR이 닫혔는데 close 웹훅을 놓쳤다. 워커가 남은 제안 PR을 닫는다
+        # 지난 주기에 열려 있던 PR이 사라졌으면 머지됐거나 닫힌 것이다
+        seen = json.loads(redis.get(state_keys_pure.open_prs(repo)) or "[]")
+        for number in sorted((history.prs_with_open_proposals(repo) | set(seen)) - open_numbers):
+            # close 웹훅을 놓쳤다. 워커가 남은 제안 PR을 닫고, 기다리던 PR의 검사를 시작한다
             job = PRJob(repo=repo, pr_number=number, kind="close", source="sync")
             if queue.enqueue(redis, job) == "queued":
                 result.enqueued.append((repo, number, "closed_pr"))
+        redis.set(state_keys_pure.open_prs(repo), json.dumps(sorted(open_numbers)))
         # 받아들인 코멘트의 수정안이 머지됐는데 웹훅을 놓쳤다. 원래 PR이 이미 닫혔어도 넣는다
         # (수정안을 머지한 뒤 원래 PR도 머지됐을 수 있다). 머지됐는지는 워커가 GitHub에서 본다
         for number in sorted(history.prs_awaiting_resolve(repo)):

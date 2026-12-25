@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import Future
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -71,7 +72,7 @@ from app.worker.store import memory, rag_pure, rag_switch_pure
 from app.worker.store.budget import CallBudget
 from app.worker.store.rag_pure import Retrieval
 from app.worker.store.rag_switch_pure import RagSwitch
-from app.worker.store.state import Store
+from app.worker.store.state import DB_WAIT_S, Store
 from app.worker.testing import generated_tests_pure, test_run_pure
 from app.worker.testing.test_run_pure import TestRun
 
@@ -125,9 +126,11 @@ STATE_KEYS: Final[Mapping[str, tuple[str, str]]] = {
 }
 # 작업을 다시 시도할 때 처음부터 하지 않고 이어 가는 node. 앞 node의 결과(검증한 패치)가 저장돼 있다
 RESUMABLE: Final = frozenset({DELIVER_CONFLICT, DELIVER_TESTS, DELIVER_MECHANICAL, DELIVER_MODEL})
-# 큐의 작업 하나가 여기까지 돌고 다음 작업에 넘긴다: 충돌, 환경 준비, 검수, 테스트와 결과 코멘트,
+# 큐의 작업 하나가 여기까지 돌고 다음 작업에 넘긴다: 충돌, 환경 준비, 검수·테스트와 결과 코멘트,
 # 수정 묶음마다 하나 (5.6)
-STAGE_ENDS: Final = (DELIVER_CONFLICT, PLAN_ENV, LINKED_ISSUES, "comment", FIX_COMMENT)
+STAGE_ENDS: Final = (DELIVER_CONFLICT, PLAN_ENV, "comment", FIX_COMMENT)
+TEST_SLOTS: Final = 2  # 이 컴퓨터에서 같이 도는 테스트 수
+SLOT_DIR: Final = "test-slots"
 TOOL_DIR: Final = "tools"  # 도구 캐시 (data_dir 아래, venvs와 같은 자리)
 # 긴 단계(환경 준비)가 생존 확인을 남기는 간격. 동기화가 죽은 워커로 보는 기준
 # (`sync.heartbeat_timeout_minutes`, 기본 20분)보다 훨씬 짧으면 된다
@@ -225,6 +228,10 @@ class FlowContext:
     # 이 작업의 승인 확인이 GitHub에서 읽은 PR 작성자. 규칙 문서를 PR의 것으로 읽을지 정하는 데
     # 쓴다. 없으면 믿지 않는 작성자로 본다
     author: Author | None = None
+    # 검수와 같이 시작한 뒤 단계의 결과 (단계 이름 → 결과, `flow_nodes.start_ahead`)
+    together: bool = False
+    ahead: dict[str, Future[Any]] = field(default_factory=dict)
+    quiet: bool = False  # 진행 글을 고치지 않는다
 
 
 def timed(
@@ -289,7 +296,7 @@ def thread_config(job: PRJob) -> dict[str, Any]:
 
 def open_checkpointer(data_dir: Path, stack: ExitStack) -> SqliteSaver:
     data_dir.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(data_dir / CHECKPOINT_DB, check_same_thread=False)
+    conn = sqlite3.connect(data_dir / CHECKPOINT_DB, check_same_thread=False, timeout=DB_WAIT_S)
     stack.callback(conn.close)
     return SqliteSaver(conn, serde=JsonPlusSerializer(allowed_msgpack_modules=list(_STATE_TYPES)))
 
@@ -324,6 +331,8 @@ def fresh_worktree(ctx: FlowContext, job: PRJob) -> None:
 
 
 def progress(ctx: FlowContext, job: PRJob, step: str) -> None:
+    if ctx.quiet:
+        return
     ctx.comment_id = ctx.github.upsert_comment(
         job.repo, job.pr_number, report.render_progress(job.head_sha, step), ctx.comment_id,
         head_sha=job.head_sha,

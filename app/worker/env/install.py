@@ -40,6 +40,7 @@ from app.worker.sandbox.docker_cli import SandboxError
 from app.worker.sandbox.egress import Egress
 from app.worker.sandbox.egress_pure import Event
 from app.worker.sandbox.safe_read import read_regular_file
+from app.worker.store.locks import exclusive
 
 ENV_IMAGE: Final = "pr-proof-env"
 ENV_LABEL: Final = "pr-proof.env=1"
@@ -219,7 +220,10 @@ def _ensure(
     if _image_exists(tag):
         return Layer(name, key, tag, reused=True, seconds=0.0)
     started = time.monotonic()
-    baked = bake(tag)
+    with exclusive(Path(tempfile.gettempdir()) / f"pr-proof-bake-{key}.lock"):
+        if _image_exists(tag):  # 기다리는 동안 다른 작업이 구웠다
+            return Layer(name, key, tag, reused=True, seconds=time.monotonic() - started)
+        baked = bake(tag)
     if isinstance(baked, BakeFailed):
         return baked
     if not _image_exists(tag):

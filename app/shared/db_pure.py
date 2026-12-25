@@ -13,7 +13,15 @@ from sqlmodel import Field, SQLModel
 # deferred: 다른 서버가 이 커밋을 처리하기를 기다리며 검사하지 않았다. 코멘트를 건드리지 않았고,
 #   기다리는 시간이 지나면 동기화가 같은 커밋을 한 번 더 넣는다
 RunState = Literal[
-    "running", "done", "cancelled", "env_error", "error", "blocked", "elsewhere", "deferred"
+    "running",
+    "done",
+    "cancelled",
+    "env_error",
+    "error",
+    "blocked",
+    "elsewhere",
+    "deferred",
+    "waiting",
 ]
 
 
@@ -120,6 +128,8 @@ class Run(SQLModel, table=True):
     # 단계마다 걸린 시간(초). 돈 순서대로 쌓은 JSON `[["checkout", 1.2], ...]`이다. 같은 단계가
     # 두 번 돌면 두 번 들어간다. 이 열이 생기기 전의 줄은 NULL
     stage_seconds: str | None = None
+    # state가 waiting이면 먼저 머지되거나 닫혀야 하는 PR (DESIGN 4.15)
+    waits_for: int | None = None
     # PR 작성자 (8.6). 판단에 쓴 값은 워커가 GitHub의 PR 조회에서 읽은 것이고, `job_` 쪽은 작업을
     # 만든 경로가 `PRJob`에 실은 기록용 값이다. 둘이 다르면 여기서 알 수 있다
     author_association: str | None = None

@@ -16,6 +16,7 @@ import os
 import shutil
 import stat
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
@@ -71,9 +72,15 @@ class Shell:
         self._container: str | None = None
         self._mirror = Path()
         self._seen: dict[str, Signature] = {}
+        self._turn = threading.Lock()
 
     def run(self, args: Mapping[str, str]) -> str:
-        """`run_command` 도구. 명령의 실패는 글로 돌려주고, docker가 실패하면 SandboxError다."""
+        """`run_command` 도구. 명령의 실패는 글로 돌려주고, docker가 실패하면 SandboxError다. 나란히
+        도는 호출이 같이 쓰면 명령은 온 순서대로 하나씩 돈다."""
+        with self._turn:
+            return self._run(args)
+
+    def _run(self, args: Mapping[str, str]) -> str:
         if "image" in args:
             return FIXED_IMAGE
         if self._base is None:

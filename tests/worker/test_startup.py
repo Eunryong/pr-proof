@@ -43,7 +43,7 @@ def deploy(tmp_path: Path, monkeypatch):
     """운영자의 설정 폴더 대신 임시 폴더. 워커는 preflight를 지나 큐를 기다리는 자리에서 멈춘다."""
     config_dir, data_dir = tmp_path / "config", tmp_path / "data"
     config_dir.mkdir()
-    (config_dir / "config.yaml").write_text(f"repos: [o/r]\ndata_dir: {data_dir}\n")
+    (config_dir / "config.yaml").write_text(f"repos: [o/r]\ndata_dir: {data_dir}\nworkers: 1\n")
     monkeypatch.setenv(config.CONFIG_DIR_ENV, str(config_dir))
     monkeypatch.setattr(preflight, "run_checks", lambda redis, backend=None: [])
     waiting: list[Path] = []

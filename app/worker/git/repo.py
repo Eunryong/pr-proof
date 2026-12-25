@@ -158,6 +158,27 @@ def fetch_pr(bare: Path, pr_number: int, base_sha: str) -> None:
     )  # fmt: skip
 
 
+def fetch_heads(bare: Path, numbers: Sequence[int], branches: Sequence[str]) -> dict[str, str]:
+    """PR들과 브랜치들의 지금 끝을 한 번에 받는다. `pr/<번호>`나 `branch/<이름>` → 커밋."""
+    refs = {f"pr/{n}": f"refs/pull/{n}/head" for n in numbers}
+    refs |= {f"branch/{b}": f"refs/heads/{b}" for b in branches}
+    _git(
+        "fetch", "--quiet", "--no-tags", "origin",
+        *(f"+{ref}:refs/pipeline/lanes/{name}" for name, ref in refs.items()),
+        cwd=bare, network=True,
+    )  # fmt: skip
+    return {
+        name: _git("rev-parse", f"refs/pipeline/lanes/{name}", cwd=bare).strip() for name in refs
+    }
+
+
+def conflicts(bare: Path, ours: str, theirs: str) -> frozenset[str]:
+    """두 커밋을 합칠 때 충돌하는 파일."""
+    out = _git("merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", ours, theirs,
+               cwd=bare, ok=(0, 1))  # fmt: skip
+    return frozenset(filter(None, out.split("\0")[1:]))  # 첫 칸은 트리의 해시다
+
+
 def fetch_commit(bare: Path, sha: str) -> None:
     """커밋 하나를 bare 캐시로 가져온다. 이미 있으면 받지 않는다. PR head는 가져오지 않는다."""
     if not re.fullmatch(r"[0-9a-f]{40}", sha):

@@ -1,6 +1,7 @@
 """`update` 작업: PR의 한 커밋을 검사하고 코멘트에 결과를 남긴다."""
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -19,17 +20,21 @@ from app.shared.other_server_pure import (
     skips,
 )
 from app.worker import graph, guard, records, retry
-from app.worker.config.access_pure import Author, NeedsApproval
+from app.worker.config import base_config
+from app.worker.config.access_pure import Author, NeedsApproval, is_trusted
 from app.worker.deps import Deps
 from app.worker.fix import merged_fix_pure, proposal
 from app.worker.fix.merged_fix_pure import CarriedFrom, VerifiedCheck
-from app.worker.git import repo
+from app.worker.fix.proposal_pure import BRANCH_PREFIX
+from app.worker.git import lanes, repo
 from app.worker.git.github import PullRefs, ResultComment
+from app.worker.git.lanes_pure import OpenPull, fronts
 from app.worker.lang.install_pure import install_failure_outcome
 from app.worker.lang.python import DependencyInstallError
 from app.worker.report import report
 from app.worker.rules.doc_rules_pure import Found
 from app.worker.sandbox import docker_cli
+from app.worker.store.locks import exclusive
 
 CLOSED_HEAD: Final = state_keys_pure.CLOSED_HEAD  # PR이 닫혔다는 Redis 최신 head 표시
 
@@ -63,6 +68,7 @@ def admit(job: PRJob, deps: Deps, final: bool) -> PullRefs | str:
     return refs
 
 
+WAITING: Final = "waiting"  # 같은 갈래의 앞 PR을 기다린다 (4.15)
 NEXT: Final = "next"  # 이 커밋의 다음 묶음을 큐에 넣었다
 
 
@@ -134,7 +140,80 @@ def process_update(job: PRJob, deps: Deps) -> str:
     admitted = admit(job, deps, final)
     if isinstance(admitted, str):
         return admitted  # closed, needs_approval: 할 일이 없다
+    if deps.push_next is not None and not _continues(job, deps):
+        try:
+            divided = _lanes(job.repo, admitted.base_ref, deps)
+            first = fronts([[p.number for p in lane] for lane in divided]).get(job.pr_number)
+            _start_freed(job, deps, divided)
+            if first is not None and first != job.pr_number:
+                return _wait_for(job, deps, admitted, first)
+        except retry.EnvironmentFailure:
+            if final:
+                deps.store.release(job)
+            raise
     return run_admitted(job, deps, admitted)
+
+
+def _lanes(repo_name: str, base_ref: str, deps: Deps) -> list[list[OpenPull]]:
+    """대상 브랜치가 base_ref인 열린 PR의 갈래 (4.15). 믿지 않는 작성자의 PR과 파이프라인의
+    수정안은 넣지 않는다. 다른 PR을 기다리게 하지 않는다."""
+    data_dir = deps.settings.data_dir
+    prs = [
+        p for p in deps.github.open_prs(repo_name)
+        if p.base_ref == base_ref and not p.head_ref.startswith(BRANCH_PREFIX)
+    ]  # fmt: skip
+    if not prs:
+        return []
+    with exclusive(data_dir / "locks" / f"lanes-{repo_name.replace('/', '__')}"):
+        access = base_config.load_access(data_dir, repo_name, prs[0].base_sha)
+        prs = [p for p in prs if is_trusted(Author(p.author_association, p.author_login), access)]
+        divided = lanes.divide(data_dir, repo_name, prs)
+    by_number = {p.number: p for p in prs}
+    log.info("갈래 %s %s: %s", repo_name, base_ref, divided)
+    return [[by_number[n] for n in lane] for lane in divided]
+
+
+def _wait_for(job: PRJob, deps: Deps, refs: PullRefs, first: int) -> str:
+    """앞 PR이 머지되거나 닫힐 때까지 검사하지 않는다. 이미 그렇게 적었으면 다시 적지 않는다."""
+    store = deps.store
+    store.set_latest_head(job.repo, job.pr_number, refs.head_sha)
+    if refs.head_sha != job.head_sha:
+        return "stale"
+    found = deps.github.result_comment(job.repo, job.pr_number)
+    if skips(other_server(job, deps, found)):
+        return ELSEWHERE
+    runs = store.runs(job.repo, job.pr_number, job.head_sha)
+    if runs and runs[-1].state == WAITING and runs[-1].waits_for == first:
+        return WAITING
+    comment_id = deps.github.upsert_comment(
+        job.repo, job.pr_number, report.render_waiting(job.head_sha, first),
+        found.id if found is not None else None, head_sha=job.head_sha, search=False,
+    )  # fmt: skip
+    run_id = store.start_run(job, author=guard.author(refs))
+    store.finish_run(run_id, WAITING, comment_id=comment_id, waits_for=first)
+    return WAITING
+
+
+def _start_freed(
+    job: PRJob, deps: Deps, divided: Sequence[Sequence[OpenPull]], *, merged: bool = False
+) -> None:
+    """기다리던 PR 중 갈래의 맨 앞이 됐거나 기다릴 PR이 바뀐 것을 큐에 넣는다. merged면
+    대상 브랜치가 나아갔으므로 이미 검사한 맨 앞 PR도 넣는다: 저장한 판단과 닿지 않는
+    테스트의 결과는 다시 쓴다."""
+    first = {pr.number: lane[0].number for lane in divided for pr in lane}
+    others = (pr for lane in divided for pr in lane if pr.number != job.pr_number)
+    for pr in sorted(others, key=lambda p: -p.number):  # 맨 앞에 넣으므로 큰 번호부터
+        runs = [r for r in deps.store.runs(job.repo, pr.number, pr.head_sha) if r.kind == "update"]
+        if not runs:
+            continue
+        leads, last = first[pr.number] == pr.number, runs[-1]
+        moved = last.state == WAITING and last.waits_for != first[pr.number]
+        if not (moved or (merged and leads and last.state == "done")):
+            continue
+        deps.push_next(PRJob(
+            repo=job.repo, pr_number=pr.number, kind="update", head_sha=pr.head_sha,
+            base_sha=pr.base_sha, source="sync", author_login=pr.author_login or None,
+        ), held=False)  # fmt: skip
 
 
 def run_admitted(
@@ -425,7 +504,8 @@ def process_close(job: PRJob, deps: Deps) -> str:
 
     돌고 있는 검사를 멈추는 것은 이 작업이 아니라 웹훅을 받은 api다(`app/api/queue.py`): 닫힘
     소식을 받는 즉시 최신 head를 닫힘 표시로 바꾸고, 돌던 작업이 다음 확인(단계 사이, 테스트 중에는
-    10초마다)에서 낡은 작업으로 보고 멈춘다. 워커는 하나라 이 작업은 돌던 검사가 끝난 뒤에야 돈다.
+    10초마다)에서 낡은 작업으로 보고 멈춘다. 한 PR의 작업은 한 번에 하나라
+    이 작업은 돌던 검사가 끝난 뒤에야 돈다.
     여기서는 표시를 한 번 더 적고(동기화가 넣은 닫힘 작업은 api가 표시하지 않는다) 수정안을 닫는다.
     다시 열리면(reopened) 웹훅이 최신 head를 새로 적는다.
 
@@ -441,6 +521,9 @@ def process_close(job: PRJob, deps: Deps) -> str:
             return "still_open"
         deps.store.set_latest_head(job.repo, job.pr_number, CLOSED_HEAD)
         closed = proposal.close_all(deps.store, deps.github, job.repo, job.pr_number)
+        if deps.push_next is not None:
+            divided = _lanes(job.repo, refs.base_ref, deps)
+            _start_freed(job, deps, divided, merged=refs.merged)
     except Exception:
         if final:
             deps.store.release(job)

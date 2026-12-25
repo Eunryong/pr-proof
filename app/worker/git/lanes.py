@@ -1,0 +1,51 @@
+"""열린 PR끼리 견주어 갈래를 나눈다 (docs/DESIGN.md 4.15). git만 쓰고 모델은 부르지 않는다. PR의
+코드는 실행하지 않고 커밋만 받는다."""
+
+from collections.abc import Sequence
+from functools import lru_cache
+from itertools import combinations
+from pathlib import Path
+
+from app.worker.git import repo
+from app.worker.git.lanes_pure import OpenPull, lanes
+
+
+def divide(data_dir: Path, repo_name: str, prs: Sequence[OpenPull]) -> list[list[int]]:
+    """대상 브랜치가 같은 PR끼리만 견준다. 부르는 쪽이 저장소마다 한 번에 하나만 돌린다."""
+    bare = repo.ensure_bare(data_dir, repo_name)
+    if not prs:
+        return []
+    heads = repo.fetch_heads(bare, [p.number for p in prs], sorted({p.base_ref for p in prs}))
+    conflicts, contains = [], []
+    for a, b in combinations(prs, 2):
+        if a.base_ref != b.base_ref:
+            continue
+        base = heads[f"branch/{a.base_ref}"]
+        related = _relation(bare, heads[f"pr/{a.number}"], heads[f"pr/{b.number}"], base)
+        if related == "conflict":
+            conflicts.append((a.number, b.number))
+        elif related == "first_inside":
+            contains.append((a.number, b.number))
+        elif related == "second_inside":
+            contains.append((b.number, a.number))
+    return lanes([p.number for p in prs], conflicts, contains)
+
+
+@lru_cache(maxsize=4096)
+def _relation(bare: Path, a: str, b: str, base: str) -> str:
+    """base는 대상 브랜치의 끝이다. 한쪽이 base와 충돌하는 파일은 다른 쪽이 base를 이미 합쳤으면 그
+    PR과도 충돌하는 것으로 보이므로 세지 않는다."""
+    fork = repo.bare_merge_base(bare, a, b)
+    if fork == a:
+        return "first_inside"
+    if fork == b:
+        return "second_inside"
+    both = repo.conflicts(bare, a, b)
+    if both:
+        both -= _with_base(bare, base, a) | _with_base(bare, base, b)
+    return "conflict" if both else ""
+
+
+@lru_cache(maxsize=1024)
+def _with_base(bare: Path, base: str, head: str) -> frozenset[str]:
+    return repo.conflicts(bare, base, head)

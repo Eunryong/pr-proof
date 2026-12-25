@@ -126,6 +126,8 @@ class PipelineConfig(BaseModel):
     sandbox: SandboxConfig = SandboxConfig()
     model: ModelConfig = ModelConfig()
     rag: RagConfig = RagConfig()
+    # 같이 도는 워커 프로세스 수. PR 하나의 작업은 한 번에 하나만 돈다 (DESIGN 4.15)
+    workers: int = Field(default=4, ge=1)
 
     @property
     def db_path(self) -> Path:

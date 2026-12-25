@@ -4,8 +4,9 @@
 모델은 worktree의 일반 파일을 복사한 모델 폴더를 읽을 수 있게 하고 부른다(`ModelBackend.reading`,
 claude 구현은 읽기 도구 Read, Grep, Glob을 준다, 8.4). hunk 밖을 봐야 판단할 수 있으면 모델이 그곳을
 찾아 읽고, 돌려 봐야 알 수 있으면 환경 준비가 정한 샌드박스에서 명령을 돌린다(`env/shell.py`).
-폴더는 판단 한 번에 하나를 열고(묻는 호출이 있을 때만) 모델이 무엇을 써도 worktree에 반영하지
-않는다. 호출은 여러 파일의 hunk를 `MAX_HUNKS_PER_CALL`개씩 묶고 답은 (규칙, hunk)
+호출은 `PARALLEL`개까지 나란히 돌고 폴더는 나란히 도는 호출마다 하나다(묻는 호출이 있을 때만
+연다). 모델이 무엇을 써도 worktree에 반영하지 않는다. 호출은
+여러 파일의 hunk를 `MAX_HUNKS_PER_CALL`개씩 묶고 답은 (규칙, hunk)
 쌍마다 `model_cache`에 모델이 읽은 경로들의 해시와 함께 저장한다. 저장된 쌍은 읽은 경로가 모두
 그대로일 때만 다시 쓴다. 답은 결정적으로 확인해 PR이 바꾼 줄을 그 줄의 내용 그대로 인용한 것만
 위반으로 남긴다.
@@ -24,7 +25,9 @@ claude 구현은 읽기 도구 Read, Grep, Glob을 준다, 8.4). hunk 밖을 봐
 
 import logging
 import re
+import threading
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -161,7 +164,9 @@ class CodeReader:
     ) -> None:  # fmt: skip
         self.worktree, self._read_code, self._stack = worktree, read_code, stack
         self._command = command
-        self._asker: AskModel | None = None
+        # 나란히 도는 호출마다 폴더 하나를 쓴다. 끝난 호출의 폴더는 다음 호출이 다시 쓴다
+        self._askers: list[AskModel] = []
+        self._opening = threading.Lock()
         self._files: list[str] | None = None
         self._digests: dict[str, str] = {}
         self._changed: dict[tuple[str, str], tuple[str, ...] | None] = {}
@@ -169,9 +174,6 @@ class CodeReader:
     def ask(self, prompt: str, **kwargs: object) -> StructuredResult:
         """폴더를 읽을 수 있는 모델에게 묻는다. 지시문과 도구 상한은 부르는 쪽이 준 것을 쓰고, 주지
         않으면 위반 판단의 것이다."""
-        if self._asker is None:
-            opening = {} if self._command is None else {"command": self._command}
-            self._asker = self._stack.enter_context(self._read_code(self.worktree, **opening))
         options: dict[str, object] = {
             "system_prompt": SYSTEM_PROMPT, "max_tool_uses": MAX_TOOL_USES,
         }  # fmt: skip
@@ -180,7 +182,17 @@ class CodeReader:
                 "system_prompt": SYSTEM_PROMPT + COMMAND_NOTE,
                 "max_tool_uses": MAX_COMMAND_TOOL_USES, "timeout": FIX_TOOLS_TIMEOUT_S,
             }  # fmt: skip
-        return self._asker(prompt, **{**options, **kwargs})
+        with self._opening:
+            if self._askers:
+                asker = self._askers.pop()
+            else:
+                opening = {} if self._command is None else {"command": self._command}
+                asker = self._stack.enter_context(self._read_code(self.worktree, **opening))
+        try:
+            return asker(prompt, **{**options, **kwargs})
+        finally:
+            with self._opening:
+                self._askers.append(asker)
 
     def digests(self, paths: Sequence[str]) -> dict[str, str]:
         """경로(worktree 기준) → 지금의 해시 (`workdir.path_digest`). git이 실패하면 GitError."""
@@ -224,6 +236,7 @@ class CodeReader:
         return self._changed[(sha, head)]
 
 
+PARALLEL: Final = 4  # 나란히 도는 호출 수
 _SHA: Final = re.compile(r"[0-9a-f]{40}")
 
 
@@ -294,15 +307,29 @@ def _judge(
         to_ask += _from_cache(file_rules, hunks, store=store, model=model, run=run, code=code,
                               origin=origin)  # fmt: skip
     chunks = batches(to_ask)
-    for done, chunk in enumerate(chunks):
-        if run.stop is None and is_stale():
-            run.stop = ("cap", STALE)
-        if run.stop is not None:
-            for asked in chunk:
-                run.leave(asked, *run.stop)
-            continue
-        allowed = budget.with_targets(known + run.found()).with_judging(len(chunks) - done)
-        _ask(chunk, store=store, budget=allowed, model=model, code=code, run=run, origin=origin)
+    lock = threading.Lock()  # run과 저장은 한 번에 하나만. 모델을 기다리는 동안은 놓는다
+
+    def ask(done: int, chunk: Sequence[Asked]) -> None:
+        with lock:
+            if run.stop is None and is_stale():
+                run.stop = ("cap", STALE)
+            if run.stop is not None:
+                for asked in chunk:
+                    run.leave(asked, *run.stop)
+                return
+            allowed = budget.with_targets(known + run.found()).with_judging(len(chunks) - done)
+        _ask(chunk, store=store, budget=allowed, model=model, code=code, run=run, origin=origin,
+             lock=lock)  # fmt: skip
+
+    with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
+        asking = [pool.submit(ask, done, chunk) for done, chunk in enumerate(chunks)]
+        try:
+            for one in asking:
+                one.result()
+        except BaseException:
+            for one in asking:
+                one.cancel()
+            raise
     if run.cached:
         budget.record_hit(PrScope(), stage="judge", tier="light", model=model)
     if run.reasked:
@@ -357,24 +384,35 @@ def _from_cache(
 
 def _ask(
     chunk: Sequence[Asked], *, store: Store, budget: CallBudget, model: str, code: CodeReader,
-    run: _Run, origin: Origin,
+    run: _Run, origin: Origin, lock: threading.Lock,
 ) -> None:  # fmt: skip
     """hunk 묶음 하나를 묻는다. 저장하는 쌍의 읽은 곳은 이번에 읽은 경로이고, 지난
     판단을 준 쌍은 지난번에 읽은 경로도 더한다(지난 판단을 바탕으로 낸 답이라 그곳이 바뀌면
     다시 묻는다)."""
-    call = budget.begin(PrScope(), stage="judge", tier="light", model=model)
-    if isinstance(call, Denied):
-        log.info("모델 판단을 하지 않음: %s", call.reason)
-        run.stop = ("cap", call.reason)
-        for asked in chunk:
-            run.leave(asked, *run.stop)
-        return
+    with lock:
+        call = budget.begin(PrScope(), stage="judge", tier="light", model=model)
+        if isinstance(call, Denied):
+            log.info("모델 판단을 하지 않음: %s", call.reason)
+            run.stop = ("cap", call.reason)
+            for asked in chunk:
+                run.leave(asked, *run.stop)
+            return
     answer = code.ask(
         build_prompt(chunk),
         schema=ANSWER_SCHEMA,
         model=model,
         max_budget_usd=CALL_BUDGET_USD,
     )
+    with lock:
+        _keep(chunk, answer, call, store=store, budget=budget, model=model, code=code, run=run,
+              origin=origin)  # fmt: skip
+
+
+def _keep(
+    chunk: Sequence[Asked], answer: StructuredResult, call: int, *, store: Store,
+    budget: CallBudget, model: str, code: CodeReader, run: _Run, origin: Origin,
+) -> None:  # fmt: skip
+    """묶음 하나의 답을 읽어 run에 더하고 저장한다."""
     reasked = sum(len(a.priors) for a in chunk)
     run.reasked += reasked
     log.info(

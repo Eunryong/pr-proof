@@ -581,6 +581,11 @@ def render_progress(head_sha: str, step: str) -> str:
     return _comment(head_sha, [f"진행 중 ({step})"])
 
 
+def render_waiting(head_sha: str, first: int) -> str:
+    """같은 갈래의 앞 PR을 기다린다 (4.15)."""
+    return _comment(head_sha, [f"대기 중: 서로 겹치는 #{first}가 머지되거나 닫히면 검사합니다"])
+
+
 def render_environment_wait(head_sha: str, *, final: bool) -> str:
     """환경 오류. 실패처럼 보이는 표시를 남기지 않는다 (DESIGN.md F9)."""
     if final:

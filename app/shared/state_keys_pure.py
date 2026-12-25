@@ -28,6 +28,16 @@ def job(dedup_key: str) -> str:
     return f"{PREFIX}:job:{dedup_key}"
 
 
+def pr_turn(repo: str, pr_number: int) -> str:
+    """지금 이 PR의 작업을 돌리는 워커의 표시. 한 PR의 작업은 한 번에 하나만 돈다."""
+    return f"{PREFIX}:turn:{repo}#{pr_number}"
+
+
+def open_prs(repo: str) -> str:
+    """지난 동기화가 본 열린 PR 번호의 JSON. 다음 동기화가 사라진 PR을 알아낸다."""
+    return f"{PREFIX}:open_prs:{repo}"
+
+
 def delivery(delivery_id: str) -> str:
     """처리한 웹훅 delivery ID."""
     return f"{PREFIX}:delivery:{delivery_id}"
