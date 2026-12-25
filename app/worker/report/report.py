@@ -128,13 +128,23 @@ def run_lines(run: TestRun, memory_gb: float = MEMORY_LIMIT_GB) -> list[str]:
     return lines
 
 
+def _scope(run: TestRun) -> str:
+    """골라 돌렸으면 그 범위."""
+    scopes = [s for u in (*run.units, run) if (s := u.scope) is not None]
+    files, total = sum(s.files for s in scopes), sum(s.total for s in scopes)
+    if not scopes or files == total and not any(s.reused for s in scopes):
+        return ""
+    reused = ", 바뀌지 않은 것은 지난 결과" if any(s.reused for s in scopes) else ""
+    return f" · 바뀐 파일에 닿는 테스트 파일 {files}/{total}개{reused}"
+
+
 def _unit_lines(run: TestRun, memory_gb: float) -> list[str]:
     report, name = run.report, f"{inline_code(run.unit, 100)} " if run.unit else ""
     match run.status:
         case "passed":
             count = f" {run.passed_count}개" if report is not None else ""
             skipped = f" ({report.skipped}개 건너뜀)" if report and report.skipped else ""
-            lines = [f"{OK} {name}테스트{count} 통과{skipped}"]
+            lines = [f"{OK} {name}테스트{count} 통과{skipped}{_scope(run)}"]
             if run.flaky:
                 lines.append(f"{UNKNOWN} 다시 돌려야 통과한 테스트 {len(run.flaky)}개")
                 lines += _listed([inline_code(t, MAX_TEXT_CHARS) for t in run.flaky])
@@ -148,6 +158,9 @@ def _unit_lines(run: TestRun, memory_gb: float) -> list[str]:
         case "build_failed":
             step = run.failed_build
             return [f"{FAILED} {name}빌드 실패{f': {inline_code(step.name, 100)}' if step else ''}"]
+        case "no_tests" if run.units and all(u.scope for u in run.units):
+            built = [u for u in run.units if u.build]
+            return [f"{OK} 바뀐 파일에 닿는 테스트 없음{', 빌드 통과' if built else ''}"]
         case "no_tests":
             return [f"{UNKNOWN} 실행된 테스트가 없음"]
         case "timeout":

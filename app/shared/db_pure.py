@@ -315,6 +315,24 @@ class TestFixTry(SQLModel, table=True):
     created_at: datetime
 
 
+class TestedUnit(SQLModel, table=True):
+    """통과한 빌드·테스트 묶음 (DESIGN.md 4.14). 키는 처방, 명령, 그 묶음이 읽는 파일의 내용이다.
+    PR이나 대상 브랜치가 달라져도 키가 같으면 다시 돌리지 않는다."""
+
+    __tablename__ = "tested_units"
+    __test__ = False
+
+    key: str = Field(primary_key=True)
+    repo: str = Field(index=True)
+    pr_number: int
+    head_sha: str
+    verdict: str  # "passed" 또는 "no_tests"(빌드만 한 묶음)
+    passed: int = 0
+    skipped: int = 0
+    total: int = 0
+    created_at: datetime
+
+
 class RagAutoOff(SQLModel, table=True):
     """`rag.enabled: auto`가 검색을 다시 끈 저장소 (DESIGN.md 6.7 "검색을 켜는 조건").
 

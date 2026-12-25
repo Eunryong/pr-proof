@@ -15,8 +15,10 @@
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from tempfile import TemporaryDirectory
+from typing import Any, Final
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
@@ -28,6 +30,7 @@ from app.worker.config.access_pure import is_trusted
 from app.worker.env import cache_dir, shell, use
 from app.worker.env.recipe_pure import Builtin
 from app.worker.env.shell import ShellBase
+from app.worker.env.subset import Chooser
 from app.worker.env.use import PlannedRun
 from app.worker.env.use_pure import EnvPlanned, EnvRef, EnvSkipped
 from app.worker.fix import fix_decision_pure, proposal
@@ -68,6 +71,7 @@ from app.worker.flow_state import (
     FlowState,
     PendingFix,
     Route,
+    doc_runtime,
     enter_checkout,
     is_stale_for,
     open_checkpointer,
@@ -149,6 +153,9 @@ def _python_mounts(
     return (venv_dir, python.VENV_IN_CONTAINER), (runtime.dir, python.RUNTIME_IN_CONTAINER)
 
 
+_TEMPORARY: Final = ("pr-proof", "pr-proof@localhost")  # 올리지 않는 임시 커밋의 작성자
+
+
 def run_pr_tests(
     worktree: Path,
     *,
@@ -160,6 +167,7 @@ def run_pr_tests(
     names: docker_cli.Names = docker_cli.DEFAULT_NAMES,
     contexts: bool = False,
     env: PlannedRun | Builtin | EnvSkipped | None = None,
+    chooser: Chooser | None = None,
 ) -> TestRun:
     """테스트 단계. env가 환경 처방이면 층을 갖추고 빌드·테스트한다. 처방이 없다고 정했으면
     (`EnvSkipped`) 그 까닭으로 `no_env`다. 모델이 파이프라인의 Python 실행 방법을 골랐거나
@@ -172,7 +180,9 @@ def run_pr_tests(
     if isinstance(env, EnvSkipped):
         return TestRun(unplanned=env.reason)
     if isinstance(env, PlannedRun):
-        return use.run_planned(env, worktree, names=names, job_id=job_id, is_stale=is_stale)
+        return use.run_planned(
+            env, worktree, names=names, job_id=job_id, is_stale=is_stale, chooser=chooser
+        )
     mounts = _python_mounts(worktree, venv_cache, tool_cache, memory_gb, names)
     with container.running(
         worktree, mounts, job_id=job_id, memory_gb=memory_gb, names=names
@@ -191,14 +201,16 @@ def pr_tests(
     """ctx의 worktree(또는 worktree)에서 PR의 테스트를 샌드박스로 돌린다. 테스트 node와 수정 단계,
     코멘트 수정(4.11)이 같이 쓴다. env는 환경 준비가 정한 것이다.
 
-    처방으로 돌리면 ctx의 worktree를 그대로 옮긴 따로 된 worktree에서 돈다. 빌드가 남긴 파일이
-    수정안의 변경으로 보이지 않게 하려는 것이다.
+    처방으로 돌리면 ctx의 worktree에 대상 브랜치를 합친 따로 된 worktree에서, 바뀐 파일에 닿는
+    테스트만 돈다 (4.14). 빌드가 남긴 파일이 수정안의 변경으로 보이지 않는다.
     """
     kw: dict[str, object] = {"contexts": True} if contexts else {}
     if env is not None:
         kw["env"] = _prepared(ctx, job, env)
         if worktree is None and isinstance(kw["env"], PlannedRun):
-            with _copied(ctx.worktree, job.head_sha) as side:
+            with _merged(ctx, job) as (side, sha, since):
+                kw["env"] = replace(kw["env"], head_sha=sha)
+                kw["chooser"] = _chooser(ctx, job, since)
                 return _run_tests(ctx, job, side, kw)
     return _run_tests(ctx, job, worktree or ctx.worktree, kw)
 
@@ -213,14 +225,31 @@ def _prepared(ctx: FlowContext, job: PRJob, env: EnvRef) -> PlannedRun | Builtin
     )  # fmt: skip
 
 
+def _chooser(ctx: FlowContext, job: PRJob, since: str) -> Chooser:
+    rt = doc_runtime(ctx, {"job": job})
+    return Chooser(rt.store, rt.budget, rt.backend.ask, rt.models.env, since)
+
+
 @contextmanager
-def _copied(worktree: Path, head_sha: str) -> Iterator[Path]:
-    """worktree의 지금 변경(커밋하지 않은 수정)까지 옮긴 따로 된 worktree."""
+def _merged(ctx: FlowContext, job: PRJob) -> Iterator[tuple[Path, str, str]]:
+    """ctx의 worktree의 지금 내용(커밋하지 않은 수정까지)에 대상 브랜치의 지금 끝을 합친 커밋의
+    worktree, 그 커밋, PR의 변경을 셀 기준. 충돌하면 합치지 않는다."""
+    worktree, head = ctx.worktree, job.head_sha
     patch = repo.head_diff(worktree)
-    with repo.side_worktree(worktree, head_sha) as side:
-        if patch:
-            repo.apply_patch(side, patch.encode())
-        yield side
+    base_ref = ctx.github.pr_refs(job.repo, job.pr_number).base_ref
+    base = repo.fetch_branch(worktree, base_ref) if base_ref else job.base_sha
+    if patch:
+        with TemporaryDirectory() as scratch:
+            tree = repo.patched_tree(worktree, head, patch.encode(), Path(scratch))
+        head = repo.commit_tree(worktree, tree, (head,), "fix", _TEMPORARY)
+    merged = repo.merge_tree(worktree, head, base)
+    if merged.files or merged.problems:
+        since = repo.merge_base(worktree, base, head)
+    else:
+        since = base
+        head = repo.commit_tree(worktree, merged.tree, (head, since), "merge", _TEMPORARY)
+    with repo.side_worktree(worktree, head) as side:
+        yield side, head, since
 
 
 def _run_tests(

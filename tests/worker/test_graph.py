@@ -81,7 +81,7 @@ def _planned_runs(monkeypatch, seen: list[dict[str, str]]) -> None:
     monkeypatch.setattr(graph, "_prepared", lambda *a: planned)
 
     def run(ctx, job, worktree: Path, options) -> TestRun:
-        assert options["env"] is planned
+        assert options["env"].plan_id == planned.plan_id
         seen.append({p.name: p.read_text() for p in worktree.iterdir() if p.is_file()
                      and p.name != ".git"})  # fmt: skip
         (worktree / "built.o").write_text("x")
@@ -96,6 +96,8 @@ def test_a_recipe_runs_the_fix_in_a_copy_so_build_output_is_not_part_of_it(
     ctx, job = fixed
     seen: list[dict[str, str]] = []
     _planned_runs(monkeypatch, seen)
+    ctx.github = SimpleNamespace(pr_refs=lambda *a: SimpleNamespace(base_ref=""))
+    monkeypatch.setattr(graph, "_chooser", lambda *a: None)
     suite = graph.pr_suite(ctx, job, None, ["a.go"], EnvPlanned(1))
     assert seen == [{"a.go": "new\n", "pipeline_a_test.go": "test\n"}]
     assert suite.run.ok and not suite.lines and not suite.outcomes

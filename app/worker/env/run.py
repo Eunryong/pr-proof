@@ -103,7 +103,7 @@ class Environment:
         return False
 
 
-def run_recipe(
+def run_each(
     layers: Layers,
     recipe: EnvRecipe,
     worktree: Path,
@@ -112,8 +112,8 @@ def run_recipe(
     names: docker_cli.Names = docker_cli.DEFAULT_NAMES,
     job_id: str | None = None,
     is_stale: Callable[[], bool] | None = None,
-) -> TestRun:
-    """묶음을 차례로 모두 돌리고 합친다. 묶음 하나가 실패해도 나머지를 돌리고, 새 커밋이 와서
+) -> list[TestRun]:
+    """묶음을 차례로 모두 돌린다. 묶음 하나가 실패해도 나머지를 돌리고, 새 커밋이 와서
     멈췄을 때만 남은 묶음을 돌리지 않는다."""
     runs: list[TestRun] = []
     for unit in recipe.units:
@@ -123,7 +123,14 @@ def run_recipe(
             runs.append(box.run(is_stale=is_stale))
         if runs[-1].cancelled:
             break
-    return combine_units(runs)
+    return runs
+
+
+def run_recipe(
+    layers: Layers, recipe: EnvRecipe, worktree: Path, limits: Limits, **options: object
+) -> TestRun:
+    """묶음을 모두 돌리고 합친다. options는 `run_each`와 같다."""
+    return combine_units(run_each(layers, recipe, worktree, limits, **options))
 
 
 @contextmanager

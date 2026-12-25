@@ -15,9 +15,10 @@ from app.worker.env.install import Layers, Limits, default_limits, ensure_layers
 from app.worker.env.install_pure import BakeFailed
 from app.worker.env.plan import EnvPlan, EnvReady, EnvUnplanned
 from app.worker.env.plan_pure import BaseRun, base_run_from_json
-from app.worker.env.recipe_pure import Builtin, EnvRecipe, Recipe, validate
-from app.worker.env.run import run_recipe
+from app.worker.env.recipe_pure import Builtin, EnvRecipe, Recipe, Unit, validate
+from app.worker.env.run import run_each
 from app.worker.env.shell import ShellBase
+from app.worker.env.subset import Chooser, run_chosen
 from app.worker.env.use_pure import (
     EnvPlanned,
     EnvRef,
@@ -31,7 +32,7 @@ from app.worker.env.use_pure import (
 from app.worker.git import repo
 from app.worker.sandbox import docker_cli
 from app.worker.store.state import Store
-from app.worker.testing.test_run_pure import EnvUse, TestRun
+from app.worker.testing.test_run_pure import EnvUse, TestRun, combine_units
 
 
 @dataclass(frozen=True)
@@ -141,20 +142,28 @@ def run_planned(
     names: docker_cli.Names = docker_cli.DEFAULT_NAMES,
     job_id: str | None = None,
     is_stale: Callable[[], bool] | None = None,
+    chooser: Chooser | None = None,
 ) -> TestRun:
     """층을 갖추고(없는 것만 굽는다) worktree를 그 위에서 빌드·테스트한다.
 
     층을 굽지 못하면 실행 불가다. docker나 네트워크가 실패하면 SandboxError, git이 실패하면
-    GitError가 올라간다.
+    GitError가 올라간다. chooser가 있으면 바뀐 파일에 닿는 테스트만 돌린다 (4.14).
     """
     layers, use = layers_for(planned, worktree, names=names)
     if isinstance(layers, BakeFailed):
         return bake_failed_run(layers, use)
-    run = run_recipe(
-        layers, planned.recipe, worktree, planned.limits, names=names, job_id=job_id,
-        is_stale=is_stale,
-    )  # fmt: skip
-    return replace(run, env=use)
+
+    def run_units(units: tuple[Unit, ...]) -> list[TestRun]:
+        recipe = replace(planned.recipe, units=units)
+        return run_each(
+            layers, recipe, worktree, planned.limits, names=names, job_id=job_id, is_stale=is_stale
+        )
+
+    if chooser is None:
+        runs = run_units(planned.recipe.units)
+    else:
+        runs = run_chosen(planned.recipe, planned.plan_id, worktree, chooser, run_units)
+    return replace(combine_units(runs), env=use)
 
 
 def changed_paths(

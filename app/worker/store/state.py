@@ -1,14 +1,14 @@
 """워커의 상태 읽기·쓰기: 처리 기록(SQLite), 최신 head 확인과 작업 키 정리(Redis)."""
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
 from sqlalchemy import Engine, func, inspect, text
 from sqlalchemy.schema import CreateColumn
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, SQLModel, col, create_engine, select
 
 from app.shared import state_keys_pure, version
 from app.shared.db_pure import (
@@ -28,6 +28,7 @@ from app.shared.db_pure import (
     RulesetEntry,
     Run,
     SeenViolation,
+    TestedUnit,
     TestFixTry,
 )
 from app.shared.job_pure import PRJob
@@ -401,6 +402,25 @@ class Store:
     def fix_attempt(self, attempt_id: int) -> FixAttempt | None:
         with Session(self.engine) as session:
             return session.get(FixAttempt, attempt_id)
+
+    def tested_unit(self, key: str) -> TestedUnit | None:
+        with Session(self.engine) as session:
+            return session.get(TestedUnit, key)
+
+    def save_tested_unit(self, row: TestedUnit) -> None:
+        row.created_at = _now()
+        with Session(self.engine) as session:
+            session.merge(row)
+            session.commit()
+
+    def done_fixes(self, repo: str, bundles: Sequence[str], limit: int = 30) -> list[FixAttempt]:
+        """그 저장소에서 통과한 수정 (새것부터). 다음 PR의 수정에 자료로 준다."""
+        with Session(self.engine) as session:
+            stmt = select(FixAttempt).where(
+                FixAttempt.repo == repo, FixAttempt.status == "ready",
+                col(FixAttempt.bundle).in_(bundles),
+            )  # fmt: skip
+            return list(session.exec(stmt.order_by(FixAttempt.id.desc()).limit(limit)))
 
     def add_test_fix_try(self, row: TestFixTry) -> None:
         row.created_at = _now()

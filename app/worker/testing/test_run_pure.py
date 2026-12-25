@@ -33,6 +33,7 @@ STATE_TYPES: Final = (
     ("app.worker.testing.test_run_pure", "TestReport"),
     ("app.worker.testing.test_run_pure", "TestRun"),
     ("app.worker.testing.test_run_pure", "EnvUse"),
+    ("app.worker.testing.test_run_pure", "TestScope"),
     ("app.worker.testing.test_run_pure", "PytestRun"),  # 이 모양 전의 체크포인트 (파일 끝)
     ("app.worker.testing.test_run_pure", "ReportSummary"),
 )
@@ -88,6 +89,18 @@ class EnvUse:
 
 
 @dataclass(frozen=True)
+class TestScope:
+    """바뀐 파일에 닿는 테스트만 골라 돌렸을 때의 테스트 파일 수 (4.14). reused면 읽는 파일이 모두
+    같은 지난 통과를 다시 쓴 것이다."""
+
+    __test__ = False
+
+    files: int
+    total: int
+    reused: bool = False
+
+
+@dataclass(frozen=True)
 class TestRun:
     """빌드 단계들과 테스트 단계를 한 번 돌린 결과. 산출물 경로는 worktree의 .pipeline-out/ 아래다.
 
@@ -114,6 +127,7 @@ class TestRun:
     env: EnvUse | None = None  # 환경 처방으로 돌렸으면 그 환경. Python 프로필이면 None
     unit: str = ""
     units: tuple["TestRun", ...] = ()
+    scope: TestScope | None = None  # 골라 돌린 묶음이면 그 범위
 
     @property
     def steps(self) -> tuple[StepRun, ...]:

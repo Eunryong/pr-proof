@@ -28,6 +28,7 @@ _PLACE: Final = re.compile(
     re.MULTILINE | re.DOTALL,
 )
 _AROUND: Final = 3  # 같은 충돌인지 볼 때 같이 견주는 앞뒤 줄 수
+PATCHED_FILE: Final = re.compile(r"^diff --git a/.+? b/(.+)$", re.MULTILINE)
 _MARKER: Final = re.compile(r"^(?:<{7}|\|{7}|>{7})(?: .*)?$|^={7}$")
 
 SYSTEM_PROMPT: Final = load(
@@ -75,6 +76,32 @@ class Side:
     label: str
     commits: str
     diff: str
+
+
+@dataclass(frozen=True)
+class DoneFix:
+    """이 저장소에서 앞서 통과해 올린 수정. 다음 PR의 충돌이나 실패를 고칠 때 자료로 준다."""
+
+    pr_number: int
+    explanation: str  # 그때 모델의 마지막 답 (믿지 않는 글)
+    patch: str
+
+    @property
+    def files(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(PATCHED_FILE.findall(self.patch)))
+
+
+def related(done: Sequence[DoneFix], files: Sequence[str], room: int) -> list[str]:
+    """앞선 수정의 글. 같은 파일을 고친 것은 바꾼 내용까지, 나머지는 설명만 room 안에서 넣는다."""
+    wanted, out = set(files), []
+    for fix in sorted(done, key=lambda d: not wanted & set(d.files)):
+        text = f"PR #{fix.pr_number}: {fix.explanation}\n파일: {', '.join(fix.files)}"
+        if wanted & set(fix.files) and len(text) + len(fix.patch) <= room:
+            text += f"\n바꾼 내용:\n{fix.patch}"
+        if len(text) <= room:
+            out.append(text)
+            room -= len(text)
+    return out
 
 
 def unsupported(merged: MergedTree) -> str:
@@ -184,6 +211,7 @@ def build_prompt(
     max_chars: int,
     feedback: Sequence[str] = (),
     notes: Sequence[str] = (),
+    done: Sequence[DoneFix] = (),
 ) -> str:
     """사용자 메시지. 모두 자료다. 두 쪽의 diff가 max_chars를 넘으면 빼고, 모델이 파일의 충돌
     표시와 저장소를 읽게 한다."""
@@ -195,6 +223,9 @@ def build_prompt(
         data += ["", f"{side.label}의 커밋:", side.commits or "(없음)"]
         if with_diff:
             data += ["", f"{side.label}이 바꾼 내용:", side.diff]
+    room = max_chars - sum(len(d) for d in data)
+    for text in related(done, files, room):
+        data += ["", "앞선 PR에서 통과한 수정:", text]
     if feedback:
         data += ["", "이전 회차가 확인을 통과하지 못한 이유:", *(f"- {f}" for f in feedback)]
     body = "\n".join(data)
@@ -209,7 +240,14 @@ def build_prompt(
 PROMPT_VERSION: Final = prompt_version(
     SYSTEM_PROMPT,
     {},
-    build_prompt(["f"], [Side("s", "c", "d")], max_chars=1, feedback=["x"], notes=["n"]),
+    build_prompt(
+        ["f"],
+        [Side("s", "c", "d")],
+        max_chars=999,
+        feedback=["x"],
+        notes=["n"],
+        done=[DoneFix(1, "e", "")],
+    ),
 )
 
 

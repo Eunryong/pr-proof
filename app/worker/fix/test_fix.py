@@ -15,6 +15,7 @@ from app.worker.config.repo_config_pure import ModelSettings
 from app.worker.core.bundle_pure import TESTS_BUNDLE
 from app.worker.core.secret_pure import find_secret, find_secret_in_text
 from app.worker.fix import scope, test_fix_pure
+from app.worker.fix.conflict import done_fixes
 from app.worker.fix.model_fix import FIX_CALL_BUDGET_USD, file_hashes
 from app.worker.fix.model_fix_pure import Written, written_from_json, written_to_json
 from app.worker.fix.proposal_pure import SECRET_BLOCKED
@@ -100,6 +101,7 @@ def fix_tests(
     실패하면 그 출력을 넘겨 다시 고치게 한다(max_attempts회까지). 새 커밋이 와서 멈추면 None."""
     failed = _names(before)
     past = _past(store, job.repo, failed)
+    done = done_fixes(store, job.repo)
     used: list[str] = []
     tries: list[TestTry] = []
     last = {"names": failed, "output": test_fix_pure.failure_output(before)}
@@ -166,6 +168,7 @@ def fix_tests(
             test_fix_pure.build_prompt(
                 failed, test_fix_pure.failure_output(before), pr_diff=pr_diff,
                 max_chars=tools.max_diff_chars, past=past, feedback=feedback, current=current,
+                done=done,
             ),
             system_prompt=test_fix_pure.SYSTEM_PROMPT, model=model,
             max_budget_usd=FIX_CALL_BUDGET_USD[tier], tools=pipeline_tools,

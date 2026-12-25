@@ -7,6 +7,7 @@ from typing import Final, Literal
 
 from app.worker.core.cache_key_pure import model_cache_key, prompt_version, text_hash
 from app.worker.core.prompt_text_pure import load
+from app.worker.fix.conflict_pure import PATCHED_FILE, DoneFix, related
 from app.worker.fix.scope_pure import ScopePolicy
 from app.worker.model.mcp_pure import COMMAND_TOOL_NAME, TOOL_NAMES
 from app.worker.testing.test_run_pure import TestRun
@@ -123,6 +124,7 @@ def _past_text(p: PastTry) -> str:
 def build_prompt(
     failed: Sequence[str], output: str, *, pr_diff: str, max_chars: int,
     past: Sequence[PastTry] = (), feedback: Sequence[str] = (), current: str = "",
+    done: Sequence[DoneFix] = (),
 ) -> str:  # fmt: skip
     """사용자 메시지. 모두 자료다. PR의 diff와 앞선 기록은 max_chars 안에 드는 것만 넣고, 나머지는
     모델이 저장소에서 읽는다."""
@@ -138,6 +140,8 @@ def build_prompt(
         if len(text) <= room:
             data += ["", "앞서 같은 실패를 고치려던 기록:", text]
             room -= len(text)
+    for text in related(done, PATCHED_FILE.findall(pr_diff), room):
+        data += ["", "앞선 PR에서 통과한 수정:", text]
     body = "\n".join(data)
     tag = text_hash(body)[:16]
     return (
@@ -150,7 +154,7 @@ def build_prompt(
 PROMPT_VERSION: Final = prompt_version(
     SYSTEM_PROMPT, {},
     build_prompt(["t"], "o", pr_diff="d", max_chars=1000, feedback=["x"], current="c",
-                 past=[PastTry(1, ("t",), "c", "d", "r")]),
+                 past=[PastTry(1, ("t",), "c", "d", "r")], done=[DoneFix(1, "e", "")]),
 )  # fmt: skip
 
 

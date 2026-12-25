@@ -17,10 +17,10 @@ from typing import Final
 from app.shared.db_pure import FixAttempt
 from app.shared.job_pure import PRJob
 from app.worker.config.repo_config_pure import ModelSettings
-from app.worker.core.bundle_pure import CONFLICT_BUNDLE
+from app.worker.core.bundle_pure import CONFLICT_BUNDLE, TESTS_BUNDLE
 from app.worker.core.secret_pure import find_secret, find_secret_in_text
 from app.worker.fix import conflict_pure, scope
-from app.worker.fix.conflict_pure import CONFLICT_POLICY, Conflict, ConflictFix, Side
+from app.worker.fix.conflict_pure import CONFLICT_POLICY, Conflict, ConflictFix, DoneFix, Side
 from app.worker.fix.model_fix import FIX_CALL_BUDGET_USD, MAX_FILE_BYTES, file_hashes
 from app.worker.fix.model_fix_pure import Written, written_from_json, written_to_json
 from app.worker.fix.proposal_pure import SECRET_BLOCKED
@@ -165,6 +165,15 @@ def _save_places(
                 )  # fmt: skip
 
 
+def done_fixes(store: Store, repo_name: str) -> list[DoneFix]:
+    """이 저장소에서 통과한 충돌 해결과 테스트 수정 (새것부터). 같은 수정은 하나만 남긴다."""
+    found = {}
+    for row in store.done_fixes(repo_name, (CONFLICT_BUNDLE, TESTS_BUNDLE)):
+        text = json.loads(row.explanation_json) if row.explanation_json else ""
+        found.setdefault((row.pr_number, row.patch), DoneFix(row.pr_number, text, row.patch or ""))
+    return list(found.values())
+
+
 def resolve(
     conflict: Conflict,
     *,
@@ -204,6 +213,7 @@ def resolve(
         f: [_text_at(merged, sha, f) for sha in (head_sha, conflict.base_sha)] for f in files
     }
     marked = {f: _read(merged, f) for f in files}
+    done = done_fixes(store, budget.repo)
     explanation = ""
 
     def left() -> list[str]:
@@ -244,7 +254,7 @@ def resolve(
             merged,
             conflict_pure.build_prompt(
                 files, sides, max_chars=tools.max_diff_chars, feedback=feedback,
-                notes=conflict.notes,
+                notes=conflict.notes, done=done,
             ),
             system_prompt=conflict_pure.SYSTEM_PROMPT, model=model,
             max_budget_usd=FIX_CALL_BUDGET_USD[tier], tools=pipeline_tools,

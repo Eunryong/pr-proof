@@ -297,6 +297,12 @@ def list_base_files(worktree: Path, base_sha: str) -> tuple[str, ...]:
     return tuple(filter(None, listed.split("\0")))
 
 
+def tree_blobs(worktree: Path, sha: str) -> dict[str, str]:
+    """커밋의 모든 파일 경로 → 내용의 해시."""
+    listed = _tree_git(worktree, "ls-tree", "-r", "-l", "-z", sha)
+    return {path: e.sha for path, e in _tree_entries(listed).items()}
+
+
 def resolve_commit(worktree: Path, ref: str) -> str:
     """ref(브랜치, 태그, 해시)가 가리키는 커밋의 40자리 해시. 없으면 GitError."""
     commit = f"{ref}^{{commit}}"
