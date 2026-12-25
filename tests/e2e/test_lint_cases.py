@@ -14,7 +14,6 @@ GitHub만 가짜(FakeGh)이고 git·ruff(도구 캐시에 받음)·Docker는 진
 """
 
 import json
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -25,7 +24,7 @@ import yaml
 
 from app.shared import config, state_keys_pure
 from app.shared.job_pure import PRJob
-from app.worker import main
+from app.worker import graph, main, update
 from app.worker.config.repo_config_pure import DEFAULT_RULE_DOCS
 from app.worker.deps import Deps
 from app.worker.git import repo
@@ -43,8 +42,6 @@ REPO: Final = "o/r"
 BRANCH: Final = "pipeline/pr-1-fix-mechanical"
 # 저장소가 ruff를 쓴다는 설정. 내용이 비면 ruff의 기본 설정이다
 RUFF_SETTINGS: Final = "ruff.toml"
-# 규칙별 위반 목록의 머리 줄: "- `F401` `ruff.toml의 설정대로 ruff를 통과한다` · 2건"
-_GROUP: Final = re.compile(r"^- `([^`]+)` .* · (\d+)건$")
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -105,16 +102,6 @@ def _bodies(gh: FakeGh) -> list[str]:
     return out
 
 
-def _finding_codes(body: str) -> list[str]:
-    """코멘트의 규칙별 위반 목록에서 규칙 id(도구 설정의 규칙은 ruff 코드)를 건수만큼."""
-    return sorted(
-        code
-        for line in body.splitlines()
-        if (m := _GROUP.match(line))
-        for code in [m.group(1)] * int(m.group(2))
-    )
-
-
 @pytest.mark.docker
 @pytest.mark.parametrize("case_path", CASES, ids=[p.stem for p in CASES])
 def test_lint_case(case_path: Path, eval_repo: Path, shared_venvs: Path, tmp_path: Path,
@@ -141,36 +128,34 @@ def test_lint_case(case_path: Path, eval_repo: Path, shared_venvs: Path, tmp_pat
             ),
         ),
     )
-    update = PRJob(
+    job = PRJob(
         repo=REPO, pr_number=1, kind="update", head_sha=remote["head"], base_sha=remote["base"],
         source="webhook",
     )  # fmt: skip
     redis.set(state_keys_pure.latest_head(REPO, 1), remote["head"])
 
-    status = main.handle(update.model_dump_json(), deps)
+    status = main.handle(job.model_dump_json(), deps)
     body = [b for b in _bodies(gh) if "### pr-proof" in b][-1]
-    rules = next(line for line in body.splitlines() if line.startswith("**규칙:**"))
-    assert _finding_codes(body) == sorted(expect["findings"]), body
+    values, _ = graph.finished_values(job, update.flow_context(deps, 0, None))
+    assert sorted(v.code for v in values["doc_rules"].violations) == sorted(expect["findings"])
+    assert "❌ 규칙 1개 위반" in body, body
 
     match expect["proposal"]:
         case "auto":  # 기본값(require_approval: false): /fix 없이 검사 뒤 바로 수정안까지 간다
             assert status == "passed"
-            assert "자동 수정 가능" not in rules, rules
         case "no_fixable":
-            assert "자동 수정" not in rules
+            assert "수정안" not in body, body
         case "tests":
-            assert status == "failed" and "자동 수정" not in rules
-            assert ("직접 고쳐야 함 1건 · 테스트가 실패해 고친 것을 확인할 수 없으므로 "
-                    "수정안을 만들지 않았습니다.") in body  # fmt: skip
-            assert "**기계적 수정안:**" not in body
+            assert status == "failed" and "수정안" not in body, body
+            assert "❌ 테스트" in body, body
     if expect["proposal"] != "auto":
         assert _git(remote["path"], "branch", "--list", BRANCH) == ""
         return
 
     fixed_body = body
-    assert expect["fix"] == "ready" and "**기계적 수정안:**" in fixed_body, fixed_body
+    assert expect["fix"] == "ready"
     ((number, pull),) = gh.pulls.items()
-    assert f"수정안 PR #{number}을 열었습니다." in fixed_body, fixed_body
+    assert f"수정안 #{number}\n" in fixed_body, fixed_body
     assert (pull["base"], pull["head"]) == ("feature", BRANCH)
 
     # 로컬 원격에 실제로 푸시된 제안 브랜치를 확인한다
@@ -185,4 +170,3 @@ def test_lint_case(case_path: Path, eval_repo: Path, shared_venvs: Path, tmp_pat
         assert needle not in text, text
     if expect.get("same_as_base"):
         assert text == _git(remote["path"], "show", f"{remote['base']}:{expect['file']}") + "\n"
-    assert ("자동으로 고치지 못한 위반" in fixed_body) == bool(expect["remaining"]), fixed_body

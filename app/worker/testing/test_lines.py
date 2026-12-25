@@ -62,14 +62,6 @@ def format_test_line(run: TestRun, memory_gb: float = MEMORY_LIMIT_GB) -> str:
             return f"돌리지 않음 ({run.unplanned})"
 
 
-def unit_lines(run: TestRun, memory_gb: float = MEMORY_LIMIT_GB) -> list[str]:
-    """묶음마다 한 줄. 묶음이 여럿일 때만 있다."""
-    if not run.units:
-        return []
-    return ["", *(f"- {inline_code(u.unit, 100)}: {format_test_line(u, memory_gb)}"
-                  for u in run.units)]  # fmt: skip
-
-
 def _numbers(lines: Sequence[int]) -> str:
     shown = ", ".join(map(str, lines[:MAX_LINES_SHOWN]))
     more = len(lines) - MAX_LINES_SHOWN

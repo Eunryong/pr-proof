@@ -21,8 +21,7 @@ pr:
     replace: "def _line_amount(item) -> int:\n    return item.unit_price * item.quantity\n\n\ndef subtotal(order: Order) -> int:\n    return sum(_line_amount(item) for item in order.items)\n"
 expect:
   violations: ["orders/services/pricing.py:8"]
-  contains:
-    - "모델 판단: 규칙 1개, 바뀐 곳 1군데"
+  judged: [1]
   fix: ready
   fix_file: orders/services/pricing.py
   pushed_contains: ["def _compute_line_amount(item) -> int:"]
@@ -30,4 +29,3 @@ expect:
   next_commit:
     edits:
       - {file: notes.txt, create: "다음 커밋은 파이썬 파일을 바꾸지 않는다\n"}
-    contains: ["모델 호출 0회 · 저장된 판단 1건 사용"]

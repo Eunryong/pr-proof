@@ -19,4 +19,4 @@ pr:
 expect:
   violations: ["orders/models/order.py:1", "orders/models/order.py:3"]
   not_flagged: ["orders/models/order.py:5", "orders/api/handlers.py:1"]
-  contains: ["출처: `README.md > 코드 규칙 > 모델 모듈`"]
+  sources: ["README.md > 코드 규칙 > 모델 모듈"]

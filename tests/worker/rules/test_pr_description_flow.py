@@ -49,7 +49,7 @@ def _run(env, tmp_path: Path, config: RepoConfig, *, title: str, body: str = "")
 def test_empty_description_is_shown_without_a_model_call(doc_env, tmp_path: Path) -> None:  # noqa: F811
     state = _run(doc_env, tmp_path, RepoConfig(), title="PR 제목")
     assert state["pr_description"].status == "empty" and "test_run" in state
-    assert "**PR 설명:** 설명이 비어 있어 견주지 못했습니다." in bodies(doc_env["gh"])[-1]
+    assert "⚠️ PR 설명이 비어 있음" in bodies(doc_env["gh"])[-1]
 
 
 def test_call_cap_says_it_could_not_compare(doc_env, tmp_path: Path) -> None:  # noqa: F811
@@ -58,7 +58,7 @@ def test_call_cap_says_it_could_not_compare(doc_env, tmp_path: Path) -> None:  #
     d = state["pr_description"]
     assert (d.status, d.gap, d.files) == ("unchecked", "cap", 1)
     body = bodies(doc_env["gh"])[-1]
-    assert "**PR 설명:** 견주지 못했습니다 (모델 호출 상한에 걸림)." in body
+    assert "⚠️ PR 설명을 확인하지 못함: 모델 호출 상한" in body
 
 
 def test_pipeline_yaml_turns_it_off(doc_env, tmp_path: Path) -> None:  # noqa: F811

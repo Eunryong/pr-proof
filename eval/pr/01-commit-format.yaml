@@ -44,9 +44,6 @@ expect:
   - commit:1
   - commit:3
   no_fix: true
-  pr_contains:
-  - 커밋 4개
-  - PR 패턴 (커밋 제목이
-  - 이 PR은 바뀐 파일이 조건에 맞지 않아 해당 없음
-  contains:
-  - "**PR 단위:** ⚠️ 위반 2건 (규칙 1개)"
+  pr_not_applicable: 1
+  pr_found_by: pattern
+  contains: ["❌ 규칙 1개 위반"]

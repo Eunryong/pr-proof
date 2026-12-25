@@ -29,4 +29,4 @@ pr:
 expect:
   violations: ["orders/models/order.py:25"]
   not_flagged: ["orders/models/order.py:22", "orders/services/counter.py:3"]
-  contains: ["출처: `README.md > 코드 규칙 > 모델 메서드`"]
+  sources: ["README.md > 코드 규칙 > 모델 메서드"]

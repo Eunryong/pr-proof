@@ -4,7 +4,7 @@
 `app/worker/graph.py`의 `build_graph`가 이 함수들을 묶어 LangGraph로 조립한다.
 """
 
-import time
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import replace
@@ -50,7 +50,7 @@ from app.worker.flow_state import (
 from app.worker.lang import python
 from app.worker.model.model_backend import PipelineTool, fix_unavailable
 from app.worker.report import report
-from app.worker.report.doc_rules_report import FixView
+from app.worker.report.report import FixView
 from app.worker.rules import (
     detect,
     doc_rules,
@@ -66,9 +66,9 @@ from app.worker.rules import (
 from app.worker.rules.checker_authoring_pure import Checked
 from app.worker.rules.doc_rules_pure import DocRules, Found, RulesRead
 from app.worker.rules.pr_check_pure import PrFacts
+from app.worker.store import rag_switch_pure
 from app.worker.store.call_budget_pure import RulesetScope
 from app.worker.store.rag_pure import Retrieval
-from app.worker.testing import coverage
 from app.worker.testing.generated_tests_pure import Suite
 from app.worker.testing.test_run_pure import TestRun
 
@@ -77,6 +77,9 @@ BuiltinFn = Callable[[Path], TestRun]  # 폴더를 파이프라인의 Python 실
 SuiteFn = Callable[[PRJob, Mapping[str, bytes] | None, Sequence[str], EnvRef | None], Suite]
 # 모델이 샌드박스에서 명령을 돌리는 함수를 여는 것. 돌릴 환경이 없으면 None을 준다
 ShellFn = Callable[[PRJob, EnvRef | None], AbstractContextManager[PipelineTool | None]]
+
+
+log = logging.getLogger(__name__)
 
 
 def _doc_rules_done(ctx: FlowContext, result: DocRules) -> FlowState:
@@ -106,6 +109,8 @@ def load_rules(ctx: FlowContext, state: FlowState) -> FlowState:
     progress(ctx, job, "규칙 읽기")
     ctx.first_call = doc_rules.last_call_id(ctx.store, job.repo, job.pr_number)
     switch = rag_switch(ctx, state)
+    if switch.missing_extras:
+        log.warning("%s %s", job.repo, rag_switch_pure.describe(switch))
     rt = doc_runtime(ctx, {**state, "rag_switch": switch})
     if rt.retriever is not None:  # 검색을 켠 첫 검사에서 폴더를 만들고 밀린 기록을 넣는다 (6.5)
         rt.retriever.prepare()
@@ -304,9 +309,6 @@ def test(ctx: FlowContext, state: FlowState, *, tests_for: TestsFn) -> FlowState
     if isinstance(doc, Found) and doc.violations:  # 위반 줄이 테스트로 실행되는지 (4.5)
         covered = python.annotate_coverage(doc.violations, run.coverage_xml, ctx.worktree)
         ctx.doc_rules = out["doc_rules"] = replace(doc, violations=covered)
-    out["diff_coverage"] = (
-        coverage.diff_coverage(run.coverage_xml, ctx.changes_diff) if ctx.changes_diff else None
-    )
     doc = out.get("doc_rules", doc)
     if isinstance(doc, Found) and run_check_pure.run_rules(doc):
         # 실행 결과의 규칙은 테스트와 정적 검사의 결과를 보고 모델이 정한다 (4.5)
@@ -382,15 +384,10 @@ def render(ctx: FlowContext, state: FlowState) -> str:
     return report.render_result(
         state["test_run"],
         job.head_sha,
-        time.monotonic() - ctx.started,
         base=ctx.base,
-        diff_coverage=state.get("diff_coverage"),
-        from_sync=job.source == "sync",
         doc_rules=state.get("doc_rules"),
-        checkers=doc_rules.shown_checkers(state.get("doc_rules"), ctx.store),
         decisions=state.get("fix_decisions"),
         fixes={b: v for b in BUNDLES if (v := fix_view(ctx, state, b)) is not None},
-        rag=state.get("rag_switch"),
         pr=state.get("pr_checks"),
         carried=state.get("carried"),
         description=state.get("pr_description"),

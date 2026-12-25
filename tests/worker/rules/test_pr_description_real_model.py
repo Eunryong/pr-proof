@@ -26,7 +26,7 @@ import pytest
 
 from app.worker.config.repo_config_pure import CallSettings
 from app.worker.git import repo
-from app.worker.report import pr_description_report_pure as shown
+from app.worker.report import report
 from app.worker.rules import pr_description
 from app.worker.rules.pr_check_pure import Commit, PrFacts
 from app.worker.rules.pr_description_pure import PrDescription
@@ -135,7 +135,7 @@ def _check(wt: Path, diff: str, facts: PrFacts, store: Store, case: str) -> PrDe
     u = out.usage
     print(f"\n[{case}] 호출 {u.calls}, 저장 {u.cached}, 도구 {u.tool_uses}, 입력 {u.input_tokens}, "
           f"출력 {u.output_tokens}, 버림 {u.dropped}, 모델 {u.models}")  # fmt: skip
-    print("\n".join([shown.title(out) or "", *shown.expanded(out)]))
+    print("\n".join(report.description_lines(out)))
     return out
 
 
@@ -220,7 +220,7 @@ def test_change_from_a_merged_pipeline_fix_is_not_unrelated(tmp_path: Path, stor
     u = out.usage
     print(f"\n[마] 호출 {u.calls}, 도구 {u.tool_uses}, 입력 {u.input_tokens}, 출력 "
           f"{u.output_tokens}, 버림 {u.dropped}")  # fmt: skip
-    print("\n".join([shown.title(out) or "", *shown.expanded(out)]))
+    print("\n".join(report.description_lines(out)))
     assert out.status == "checked" and out.items == (), out
 
 
@@ -245,7 +245,7 @@ def test_next_commit_keeps_the_same_mismatch_in_the_same_words(
         print(f"\n[{case}] 호출 {u.calls}, 도구 {u.tool_uses}, 입력 {u.input_tokens}, 출력 "
               f"{u.output_tokens}, 지난 결과 {u.earlier}, 지난 어긋남 {u.earlier_items}, 유지 "
               f"{u.kept_earlier}")  # fmt: skip
-        print("\n".join([shown.title(out) or "", *shown.expanded(out)]))
+        print("\n".join(report.description_lines(out)))
         return out
 
     first = check(diff, facts, "바 첫 커밋")

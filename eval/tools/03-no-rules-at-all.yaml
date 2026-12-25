@@ -11,7 +11,6 @@ pr:
     find: "from orders.models.order import Order\n"
     replace: "import os\n\nfrom orders.models.order import Order\n"
 expect:
-  rule_line: "**규칙:** 규칙을 찾지 못해 규칙 검사를 하지 않음"
-  contains: ["ruff 설정(`ruff.toml`, `pyproject.toml`의 `[tool.ruff]`)을 두면"]
+  rule_line: "규칙 문서가 없어 규칙을 확인하지 않음"
   fetched: [python/3.11.18]
   not_fetched: [ruff, ast-grep]

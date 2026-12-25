@@ -11,9 +11,7 @@ pr:
     append: "\n\ndef is_bulk(order: Order) -> bool:\n    return len(order.items) > 10\n"
 expect:
   violations: ["orders/services/pricing.py:31"]
-  contains:
-    - "· 수정안 #900"
-  body_contains: ["`fix.require_covered`는 없어졌습니다"]
+  contains: ["`fix.require_covered`는 없어졌습니다"]
   fix: ready
   fix_file: orders/services/pricing.py
   pr_contains:

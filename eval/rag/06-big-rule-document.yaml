@@ -24,11 +24,8 @@ pr:
 records: []
 expect:
   violations: ["orders/services/pricing.py:13"]
-  contains:
-    - "규칙 문서가 커서 관련 절 "
-    - "`README.md > 주문 모듈`"
-    - "`README.md > 코드 규칙`"
-    - "`rules.docs`"
-    - "출처: `README.md > 주문 모듈`"
-  absent: ["`README.md > 운영 메모 7`", "`README.md > 운영 메모 400`"]
+  contains: ["규칙 문서가 커서 관련 절 "]
+  sources: ["README.md > 주문 모듈"]
+  read_sections: ["README.md > 주문 모듈", "README.md > 코드 규칙"]
+  unread_sections: ["README.md > 운영 메모 7", "README.md > 운영 메모 400"]
   doc_collection: true

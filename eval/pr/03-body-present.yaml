@@ -21,7 +21,4 @@ pr_text:
     쿠폰(code, amount)을 더함'
 expect:
   pr_flagged: []
-  pr_contains:
-  - 'PR 단위 규칙 중 위반 없음:'
-  contains:
-  - "**규칙:** ✅ 위반 없음 · 규칙 2개를 확인함"
+  contains: ["✅ 규칙 2개 통과"]

@@ -22,4 +22,4 @@ pr:
 expect:
   violations: ["orders/services/pricing.py:10"]
   not_flagged: ["orders/services/pricing.py:15"]
-  absent: ["비교에 쓰는 기준값"]
+  rules_absent: ["비교에 쓰는 기준값"]

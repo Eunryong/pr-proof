@@ -28,7 +28,6 @@ from app.worker.git.github import PullRefs, ResultComment
 from app.worker.lang.install_pure import install_failure_outcome
 from app.worker.lang.python import DependencyInstallError
 from app.worker.report import report
-from app.worker.rules import doc_rules
 from app.worker.rules.doc_rules_pure import Found
 from app.worker.sandbox import docker_cli
 
@@ -193,9 +192,7 @@ def run_admitted(
     except DependencyInstallError as e:
         if install_failure_outcome(e.kind, attempt) == "unrunnable":
             body = report.render_install_failure(
-                job.head_sha, e.detail, base=ctx.base,
-                doc_rules=ctx.doc_rules,
-                checkers=doc_rules.shown_checkers(ctx.doc_rules, store), kind=e.kind,
+                job.head_sha, base=ctx.base, doc_rules=ctx.doc_rules, kind=e.kind,
                 packages=e.packages, pr=ctx.pr_checks, description=ctx.pr_description,
                 issues=ctx.linked_issues,
             )  # fmt: skip

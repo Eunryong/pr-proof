@@ -38,9 +38,9 @@ def test_passed_run_posts_progress_then_result(env) -> None:
     assert "진행 중 (규칙 읽기)" in posted[1]
     assert "진행 중 (환경 준비)" in posted[2]
     assert "진행 중 (테스트 실행)" in posted[3]
-    assert "**테스트:** 통과 (9개)" in posted[-1]
+    assert "✅ 테스트 9개 통과" in posted[-1]
     # 규칙 문서도 ruff 설정도 없는 base다. 파이프라인이 정한 규칙으로 검사하지 않는다 (2.2)
-    assert "**규칙:** 규칙을 찾지 못해 규칙 검사를 하지 않음" in posted[-1]
+    assert "규칙 문서가 없어 규칙을 확인하지 않음" in posted[-1]
     # 첫 코멘트 뒤에는 같은 코멘트를 고친다
     assert env["gh"].kinds() == ["find", "create", "patch", "patch", "patch", "patch"]
     assert env["deps"].store.last_comment_id("o/r", 1) == 555
@@ -205,8 +205,8 @@ def test_resolution_failure_is_unrunnable_at_once(env) -> None:
     use_runner(env, no_package)
     assert main.handle(_payload(), env["deps"]) == "unrunnable"
     body = bodies(env["gh"])[-1]
-    assert "실행 불가 (의존성을 설치하지 못함)" in body
-    assert "**규칙:** 규칙을 찾지 못해" in body  # 규칙 경로는 설치와 따로 돈다
+    assert "⚠️ 테스트를 실행하지 못함: 의존성 설치 실패" in body
+    assert "규칙 문서가 없어 규칙을 확인하지 않음" in body  # 규칙 경로는 설치와 따로 돈다
 
 
 def test_tests_get_repo_memory_limit(env) -> None:
@@ -244,14 +244,6 @@ def test_unknown_install_failure_uses_retry_count(env, attempt: int, unrunnable:
         with pytest.raises(DependencyInstallError):
             main.handle(_payload(), env["deps"])
         assert "환경 문제로 대기 중" in bodies(env["gh"])[-1]
-
-
-def test_sync_job_result_says_so(env) -> None:
-    use_runner(env, lambda *a, **k: PASSED)
-    main.handle(_payload(source="sync"), env["deps"])
-    last = bodies(env["gh"])[-1]
-    # 웹훅이 빠졌다고 적지 않는다. 등록 전에 열린 PR이나 새 판의 다시 검사도 동기화가 넣는다
-    assert "동기화로 처리됨" in last and "웹훅 누락" not in last
 
 
 def _checks(*failing: str):

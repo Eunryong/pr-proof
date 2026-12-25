@@ -43,6 +43,6 @@ expect:
   fix: ready
   fix_file: orders/services/pricing.py
   prompt_records: {decide: 0, fix: 0}
-  absent: ["참고한 과거 기록"]
+  prompt_records: {decide: 0, fix: 0}
   chroma: true
   other_embedded: 0

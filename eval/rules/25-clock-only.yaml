@@ -28,4 +28,4 @@ pr:
 expect:
   violations: ["orders/services/pricing.py:36", "orders/services/pricing.py:37"]
   not_flagged: ["orders/services/pricing.py:38", "orders/clock.py:9"]
-  contains: ["출처: `README.md > 코드 규칙 > 시각`"]
+  sources: ["README.md > 코드 규칙 > 시각"]

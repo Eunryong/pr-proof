@@ -64,7 +64,6 @@ from app.worker.store.rag_pure import Retrieval
 from app.worker.store.rag_switch_pure import RagSwitch
 from app.worker.store.state import Store
 from app.worker.testing import generated_tests_pure, test_run_pure
-from app.worker.testing.coverage import DiffCoverage
 from app.worker.testing.test_run_pure import TestRun
 
 log = logging.getLogger(__name__)
@@ -110,7 +109,6 @@ KEEP_ALIVE_SECONDS: Final = 60
 _STATE_TYPES: Final = (
     ("app.shared.job_pure", "PRJob"),
     ("app.worker.fix.proposal_pure", "ProposalResult"),
-    ("app.worker.testing.coverage", "DiffCoverage"),
     *doc_rules_pure.STATE_TYPES,
     *fix_decision_pure.STATE_TYPES,
     *model_fix_pure.STATE_TYPES,
@@ -130,7 +128,6 @@ _STATE_TYPES: Final = (
 
 class FlowState(TypedDict, total=False):
     job: PRJob
-    diff_coverage: DiffCoverage | None
     rules_read: RulesRead  # 규칙 읽기 → 검사 방법 정하기 → 위반 찾기 사이에만 쓴다
     rule_checks: tuple[RuleOutcome, ...]
     checker_retrievals: tuple[Retrieval, ...]  # 검사기 작성에 넣은 과거 기록 (Found로 옮긴다)

@@ -26,7 +26,7 @@ import pytest
 from app.worker.config.repo_config_pure import CallSettings
 from app.worker.git import repo
 from app.worker.git.git_pure import Issue, IssueNote, Linked
-from app.worker.report import linked_issues_report_pure as shown
+from app.worker.report import report
 from app.worker.rules import linked_issues
 from app.worker.rules.linked_issues_pure import LinkedIssues
 from app.worker.store.budget import CallBudget
@@ -139,7 +139,7 @@ def _check(wt: Path, diff: str, linked: Linked, store: Store, case: str) -> Link
     u = out.usage
     print(f"\n[{case}] 호출 {u.calls}, 저장 {u.cached}, 도구 {u.tool_uses}, 입력 {u.input_tokens}, "
           f"출력 {u.output_tokens}, 버림 {u.dropped}, 모델 {u.models}")  # fmt: skip
-    print("\n".join([shown.title(out) or "", *shown.expanded(out)]))
+    print("\n".join(report.issue_lines(out)))
     for g in out.items:
         print(f"  인용: {g.quote}")
     return out

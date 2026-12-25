@@ -15,6 +15,9 @@
     expect.embedded: 이 저장소 기록 중 임베딩된 수. other_embedded: 다른 저장소 기록 중 임베딩된 수
     expect.doc_collection: 이 저장소의 문서 조각 컬렉션이 있어야 하는지
     expect.blocked_imports: 검사 동안 chromadb·onnxruntime·tokenizers를 import하지 못하게 막는다
+    expect.references: 프롬프트에 넣은 과거 기록 {kind, pr, fix_pr, site}
+    expect.read_sections / unread_sections: 큰 규칙 문서에서 읽은 절과 읽지 않은 절
+    expect.search_on: 이 검사에서 검색이 켜졌는지
     expect.reindex_same: 검사 뒤 벡터 저장소를 지우고 `reindex`한 뒤 `/recheck`의 참고 기록이 같다
 """
 
@@ -23,8 +26,9 @@ import os
 import re
 import shutil
 import sys
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import pytest
 import yaml
@@ -37,18 +41,20 @@ from app.worker.core.rule_pure import rule_id
 from app.worker.fix import fix_decision_pure
 from app.worker.model.vertex.vertex_backend import VertexBackend
 from app.worker.store import memory
-from app.worker.store.rag_pure import collection_name
+from app.worker.store.rag_pure import Reference, collection_name
 from app.worker.store.records_pure import NewRecord
 
 from .conftest import needs_model
-from .test_lint_cases import _bodies, _git, shared_venvs  # noqa: F401
+from .test_lint_cases import _git, shared_venvs  # noqa: F401
 from .test_rules_cases import (
     _check,
     _check_fix,
     _remote,
+    check_values,
     deps_for,  # noqa: F401
-    doc_rules_section,
+    final_values,
     flagged,
+    result_text,
 )
 
 CASES_DIR: Final = Path(__file__).resolve().parents[2] / "eval" / "rag"
@@ -58,7 +64,6 @@ REAL_EMBED_ENV: Final = "PR_PROOF_REAL_EMBED"
 EMBED_DIR_ENV: Final = "PR_PROOF_EMBED_DIR"
 HEAVY: Final = ("chromadb", "onnxruntime", "tokenizers")
 _RECORD_LINE: Final = re.compile(r"^기록 \d+ · ", re.M)
-_REFERENCES: Final = re.compile(r"<details><summary>참고한 과거 기록.*?</details>", re.S)
 
 
 def real_embed() -> bool:
@@ -170,12 +175,24 @@ def test_rag_case(case_path: Path, eval_repo: Path, deps_for, tmp_path: Path,  #
     seed(case, deps.store)
     data = deps.settings.data_dir
 
-    section = doc_rules_section(_check(deps, gh, redis, remote, pr=1))
+    section = result_text(_check(deps, gh, redis, remote, pr=1))
     assert flagged(section) == sorted(expect["violations"]), section
     for text in expect.get("contains", ()):
         assert text in section, (text, section)
     for text in expect.get("absent", ()):
         assert text not in section, (text, section)
+    values = final_values(deps, remote)
+    check_values(expect, values)
+    if "references" in expect:
+        got = [{"kind": r.kind, "pr": r.pr_number, "fix_pr": r.fix_pr_number, "site": r.site}
+               for r in _references(values)]  # fmt: skip
+        assert all(want in got for want in expect["references"]), got
+    if "read_sections" in expect:
+        read = values["doc_rules"].sections
+        assert set(expect["read_sections"]) <= set(read), read
+        assert not set(expect["unread_sections"]) & set(read), read
+    if "search_on" in expect:
+        assert values["rag_switch"].on == expect["search_on"], values["rag_switch"]
     if "fix" in expect:
         _check_fix(expect, section, gh, remote, deps)
     if "prompt_records" in expect:
@@ -197,14 +214,29 @@ def test_rag_case(case_path: Path, eval_repo: Path, deps_for, tmp_path: Path,  #
         names = _collections(data)
         assert (collection_name(REPO, "docs") in names) == expect["doc_collection"], names
     if expect.get("reindex_same"):
-        _check_reindex(deps, gh, section, data)
+        _check_reindex(deps, remote, data)
 
 
-def _check_reindex(deps, gh, section: str, data: Path) -> None:
-    """5-4: 벡터 저장소를 지우고 SQLite의 기록으로 다시 만든 뒤 같은 커밋을 `/recheck`하면 참고한
-    기록(번호와 유사도)이 같다."""
-    before = _REFERENCES.search(section)
-    assert before is not None, section
+def _references(values: Mapping[str, Any]) -> list[Reference]:
+    """이 검사가 프롬프트에 넣은 과거 기록: 검사기 작성, 수정 판단, 수정 작성 순서."""
+    found = list(values["doc_rules"].retrievals)
+    decided, fix = values.get("fix_decisions"), values.get("model_fix")
+    if decided is not None and decided.retrieval is not None:
+        found.append(decided.retrieval)
+    found += fix.retrievals if fix is not None else ()
+    return [ref for r in found for ref in r.references]
+
+
+def _check_reindex(deps, remote: dict, data: Path) -> None:
+    """5-4: 벡터 저장소를 지우고 SQLite의 기록으로 다시 만든 뒤 같은 커밋을 `/recheck`하면 수정
+    판단이 참고한 기록(번호와 유사도)이 같다."""
+
+    def used() -> list[tuple[int, str]]:
+        # 같은 커밋의 수정안 PR이 열려 있어 `/recheck`는 수정 작성을 다시 하지 않는다
+        return [(r.record_id, f"{r.similarity:.2f}")
+                for r in _references(final_values(deps, remote)) if r.site == "decide"]  # fmt: skip
+
+    before = used()
     from chromadb.api.client import SharedSystemClient
 
     SharedSystemClient.clear_system_cache()
@@ -213,14 +245,7 @@ def _check_reindex(deps, gh, section: str, data: Path) -> None:
     job = PRJob(repo=REPO, pr_number=1, kind="command", command="/recheck", comment_id=72,
                 source="webhook")  # fmt: skip
     assert main.handle(job.model_dump_json(), deps).startswith("recheck:")
-    after = _REFERENCES.search(doc_rules_section(_bodies(gh)[-1]))
-    assert after is not None, _bodies(gh)[-1]
-
-    def decide_lines(block: str) -> list[str]:
-        # 같은 커밋의 수정안 PR이 열려 있어 `/recheck`는 수정 작성을 다시 하지 않는다
-        return [line for line in block.splitlines() if "수정 판단" in line]
-
-    assert decide_lines(after.group(0)) == decide_lines(before.group(0)) != []
+    assert used() == before != []
 
 
 def test_case_files_are_well_formed() -> None:

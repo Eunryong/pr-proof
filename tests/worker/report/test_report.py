@@ -1,298 +1,303 @@
+"""app/worker/report/report.py: 결과 코멘트에는 무엇이 성공했고 무엇이 실패했는지만 있다."""
+
 from typing import Final
 
 import pytest
 
 from app.worker.config.base_config import BaseConfig
 from app.worker.config.repo_config_pure import RepoConfig
+from app.worker.core.rule_pure import CheckMethod, Rule, RuleSource, UnreadDoc
 from app.worker.core.tools_pure import RuffConfig, RuffSetup, config_rule
 from app.worker.core.violation_pure import Violation, violation_id
+from app.worker.env.plan_pure import BaseRun
+from app.worker.env.use_pure import EnvView
+from app.worker.fix.fix_decision_pure import Decided, FixDecision
+from app.worker.fix.fix_pure import MechanicalFix
+from app.worker.fix.merged_fix_pure import CarriedFrom
+from app.worker.fix.proposal_pure import SECRET_BLOCKED, ProposalResult
 from app.worker.report import report
-from app.worker.report.report import render_result
-from app.worker.rules.doc_rules_pure import CallUsage, CheckerRef, Found, RuleChecked
-from app.worker.testing.test_lines import format_test_line
-from app.worker.testing.test_run_pure import (
-    NO_PROFILE_WHY,
-    StepRun,
-    TestReport,
-    TestRun,
-    combine_units,
+from app.worker.report.report import FixView, render_result
+from app.worker.rules.doc_rules_pure import (
+    CallUsage,
+    CheckerRef,
+    Found,
+    NoRuleDocs,
+    NoRulesFound,
+    NotRun,
+    RuleChecked,
+    RuleJudged,
+    RuleUnchecked,
+    RunJudged,
 )
+from app.worker.rules.linked_issues_pure import IssueGap, LinkedIssues
+from app.worker.rules.pr_check_pure import PrChecks, PrRuleResult, PrViolation
+from app.worker.rules.pr_description_pure import Mismatch, PrDescription
+from app.worker.rules.rule_docs_source_pure import DocsSource, RuleChange
+from app.worker.testing.test_run_pure import EnvUse, StepRun, TestReport, TestRun, combine_units
 
 from ..helpers import pytest_run
 
-SYMBOLS: Final = ("⚠️", "✅", "❌")
 HEAD: Final = "a" * 40
-
-
-def _base(memory_gb: float = 1, max_memory_gb: float = 4, problems=()) -> BaseConfig:
-    return BaseConfig(
-        repo=RepoConfig(),
-        memory_gb=memory_gb,
-        max_memory_gb=max_memory_gb,
-        ruff=RuffSetup("0.17.5"),
-        problems=tuple(problems),
-    )
-
-
-CONFIG_RULE: Final = config_rule(RuffConfig("pyproject.toml", "[tool.ruff]\n", "b" * 40))
-
-
-def _found(*lines: int, file: str = "orders/a.py", message: str = "`os` imported but unused"):
-    """도구 설정의 규칙 묶음(ruff)이 찾은 F401 위반들."""
-    violations = tuple(
-        Violation(
-            id=violation_id("F401", file, f"import os  # {n}", 0), rule_id="F401", file=file,
-            line=n, message=message, found_by="tool", code="F401",
-            line_text=f"import os  # {n}", mechanical_fix=True,
-        )
-        for n in lines
-    )  # fmt: skip
-    ref = CheckerRef(key="tool-config:k", id="c" * 64, kind="ruff", cached=True)
-    return Found((RuleChecked(CONFIG_RULE, ref),), violations, 0, CallUsage(0, 10, 0, (), 0, 0))
-
-
-def _render(run: TestRun, doc_rules=None, base: BaseConfig | None = None):
-    return render_result(run, HEAD, 3.0, doc_rules=doc_rules, base=base or _base())
-
-
+USAGE: Final = CallUsage(3, 50, 20, ("claude-sonnet-5-6",), 22092, 4585)
+REF: Final = CheckerRef(key="k", id="c" * 64, kind="ruff", cached=True)
 PASSED: Final = pytest_run(0, TestReport(passed=9, total=9))
-BUILD_FAILED: Final = TestRun(build=(StepRun("cmake --build build", 2, output="error: x"),))
+WHY: Final = "어떤 값이 API 키인지는 뜻을 읽어야 안다"
+
+
+def _base(memory_gb: float = 1, problems: tuple[str, ...] = ()) -> BaseConfig:
+    return BaseConfig(repo=RepoConfig(), memory_gb=memory_gb, max_memory_gb=4,
+                      ruff=RuffSetup("0.17.5"), problems=problems)  # fmt: skip
+
+
+def _rule(n: int, text: str = "") -> Rule:
+    source = RuleSource("README.md", "가드레일", "h")
+    return Rule(id=f"R-{n}", text=text or f"규칙 {n}", source=source,
+                origin="document", scope=(), check=CheckMethod("checker"), fix="model")  # fmt: skip
+
+
+def _judged(n: int, **fields: object) -> RuleJudged:
+    return RuleJudged(_rule(n), WHY, "part", **{"pairs": 17, **fields})  # type: ignore[arg-type]
+
+
+def _violation(rule_id: str, line: int = 3, file: str = "orders/a.py", **fields: object):
+    values = {"message": "m", "found_by": "model", "code": "", "line_text": "x",
+              "mechanical_fix": False, **fields}  # fmt: skip
+    return Violation(id=violation_id(rule_id, file, f"x{line}", 0), rule_id=rule_id, file=file,
+                     line=line, **values)  # type: ignore[arg-type]  # fmt: skip
+
+
+def _found(*outcomes: object, violations: tuple[Violation, ...] = (), **fields: object) -> Found:
+    return Found(tuple(outcomes), violations, 0, USAGE, **fields)  # type: ignore[arg-type]
+
+
+def test_clean_result_is_one_line_per_check() -> None:
+    """통과한 규칙의 목록, 확인 방법과 까닭, 호출 수, 토큰은 어디에도 없다."""
+    text = render_result(
+        PASSED, HEAD, base=_base(), doc_rules=_found(*(_judged(n) for n in range(10))),
+        description=PrDescription("checked"), issues=LinkedIssues("none"),
+    )  # fmt: skip
+    assert text == (
+        "### pr-proof\n\n✅ 테스트 9개 통과\n\n✅ 규칙 10개 통과\n\n✅ PR 설명과 변경이 일치\n\n"
+        "<sub>커밋 `aaaaaaa`</sub>\n"
+    )
 
 
 @pytest.mark.parametrize(
     ("run", "line"),
     [
-        (PASSED, "통과 (9개)"),
-        (
-            pytest_run(1, TestReport(passed=7, failed=1, errors=1, total=9)),
-            "실패 (9개 중 2개)",
-        ),
-        (pytest_run(5, TestReport()), "실행된 테스트 없음"),
-        (pytest_run(124, None, timed_out=True), "시간 초과로 중단"),
-        (pytest_run(None, None, cancelled=True), "새 커밋이 올라와 중단"),
-        (pytest_run(137, None), "실행 불가 (메모리 한도 1GB를 넘어 종료됨)"),
-        (
-            TestRun(unplanned=NO_PROFILE_WHY),
-            f"돌리지 않음 ({NO_PROFILE_WHY})",
-        ),
-        (TestRun(unplanned="C++ 환경이 없음"), "돌리지 않음 (C++ 환경이 없음)"),
-        (
-            BUILD_FAILED,
-            "빌드 실패로 테스트를 돌리지 못함 (`cmake --build build` 단계, 종료 코드 2)",
-        ),
-    ],
-    ids=[
-        "passed", "failed", "no_tests", "timeout", "cancelled", "unrunnable", "no_env",
-        "no_env-other-reason", "build_failed",
+        (pytest_run(0, TestReport(passed=747, skipped=14, total=761)),
+         "✅ 테스트 747개 통과 (14개 건너뜀)"),
+        (pytest_run(5, TestReport()), "⚠️ 실행된 테스트가 없음"),
+        (pytest_run(124, None, timed_out=True), "⚠️ 테스트를 끝내지 못함: 시간 초과"),
+        (pytest_run(None, None, cancelled=True), "새 커밋이 올라와 중단함"),
+        (pytest_run(137, None), "⚠️ 테스트를 실행하지 못함: 메모리 한도 1.5GB 초과"),
+        (TestRun(unplanned="환경이 없음"), "⚠️ 테스트를 실행하지 못함: 환경이 없음"),
+        (TestRun(build=(StepRun("npm run build", 2, output="x"),)),
+         "❌ 빌드 실패: `npm run build`"),
+        (TestRun(test=StepRun("t", 1), verdict="failed"), "❌ 테스트 실패"),
     ],
 )  # fmt: skip
-def test_test_line_is_text_only(run: TestRun, line: str) -> None:
-    assert format_test_line(run) == line
-    text = _render(run)
-    assert f"**테스트:** {line}\n" in text
-    assert not any(symbol in text for symbol in SYMBOLS)  # 기호는 규칙 줄에만 쓴다
+def test_each_test_status_has_one_line(run: TestRun, line: str) -> None:
+    assert report.run_lines(run, 1.5) == [line]
 
 
-def test_passed_shows_counts_without_failures() -> None:
-    text = _render(PASSED)
-    assert "전체 9 · 통과 9 · 실패 0 · 오류 0 · 건너뜀 0" in text
-    assert "실패한 테스트" not in text
+def test_nothing_ran_is_not_a_test_failure() -> None:
+    """모든 테스트 파일을 읽다가 오류가 난 것은 PR의 테스트가 실패한 것이 아니다."""
+    files = tuple(f"tests/test_{n}.py" for n in range(37))
+    (line,) = report.run_lines(pytest_run(2, TestReport(errors=37, failed_tests=files)))
+    assert line.startswith("⚠️ 테스트를 실행하지 못함: 실행된 테스트 없음") and "실패" not in line
 
 
-def test_failed_lists_tests() -> None:
-    summary = TestReport(passed=1, failed=1, total=2, failed_tests=("tests/test_a.py::test_x",))
-    assert "- `tests/test_a.py::test_x`" in _render(pytest_run(1, summary))
+def test_failed_tests_are_named_up_to_the_limit() -> None:
+    ids = tuple(f"tests/test_a.py::test_{n}" for n in range(12))
+    lines = report.run_lines(pytest_run(1, TestReport(failed=12, total=12, failed_tests=ids)))
+    assert lines[:2] == ["❌ 테스트 12개 실패", "- `tests/test_a.py::test_0`"]
+    assert lines[-1] == "- 외 2개" and len(lines) == 12
 
 
-def test_collection_error_lists_module() -> None:
-    summary = TestReport(errors=1, failed_tests=("tests/test_broken.py",))
-    text = _render(pytest_run(2, summary))
-    assert "**테스트:** 실행 불가 (실행된 테스트 없음, 테스트를 읽거나 준비하다" in text
-    assert "- `tests/test_broken.py`" in text
+def test_flaky_tests_are_apart_from_failures() -> None:
+    one = TestReport(passed=8, failed=1, total=9, failed_tests=("t::a",))
+    assert report.run_lines(pytest_run(1, one, flaky=("t::a",))) == [
+        "✅ 테스트 9개 통과", "⚠️ 다시 돌려야 통과한 테스트 1개", "- `t::a`",
+    ]  # fmt: skip
+    two = TestReport(passed=7, failed=2, total=9, failed_tests=("t::a", "t::b"))
+    assert report.run_lines(pytest_run(1, two, flaky=("t::a",))) == [
+        "❌ 테스트 1개 실패", "- `t::b`",
+    ]  # fmt: skip
 
 
-def test_units_are_listed_one_by_one_under_the_worst_status() -> None:
+def test_every_unit_that_did_not_pass_is_shown() -> None:
     good = TestRun(test=StepRun("t", 0), verdict="passed", unit="lib",
                    report=TestReport(passed=3, total=3))  # fmt: skip
-    broken = TestRun(build=(StepRun("compile", 2, output="error: x"),), unit="app")
-    text = _render(combine_units((good, broken)))
-    assert "**테스트:** 빌드 실패로 테스트를 돌리지 못함 (`app: compile` 단계, 종료 코드 2)" in text
-    assert "- `lib`: 통과 (3개)\n- `app`: 빌드 실패로 테스트를 돌리지 못함" in text
-    assert "error: x" in text
-    assert "- `lib`" not in _render(combine_units((good,)))
+    failed = TestRun(test=StepRun("t", 1), verdict="failed", unit="api",
+                     report=TestReport(failed=1, total=1, failed_tests=("t::x",)))  # fmt: skip
+    broken = TestRun(build=(StepRun("compile", 2),), unit="app")
+    assert report.run_lines(combine_units((good, failed, broken))) == [
+        "❌ `api` 테스트 1개 실패", "- `t::x`", "❌ `app` 빌드 실패: `compile`",
+    ]  # fmt: skip
+    other = TestRun(test=StepRun("t", 0), verdict="passed", unit="web",
+                    report=TestReport(passed=2, total=2))  # fmt: skip
+    assert report.run_lines(combine_units((good, other))) == ["✅ 테스트 5개 통과"]
 
 
-def test_long_failure_list_is_truncated() -> None:
-    count = report.MAX_LISTED_FAILURES + 3
-    ids = tuple(f"tests/test_a.py::test_{i}" for i in range(count))
-    run = pytest_run(1, TestReport(failed=count, total=count, failed_tests=ids))
-    text = _render(run)
-    assert f"`tests/test_a.py::test_{report.MAX_LISTED_FAILURES - 1}`" in text
-    assert f"`tests/test_a.py::test_{report.MAX_LISTED_FAILURES}`" not in text
-    assert "- 외 3개" in text
+def test_env_lines_only_say_what_changes_the_reading() -> None:
+    recipe = object()
+    clean = EnvView(recipe, BaseRun("passed", (), None), EnvUse(1))  # type: ignore[arg-type]
+    assert report.env_lines(None) == [] == report.env_lines(clean)
+    use = EnvUse(1, changed_inputs=("package.json",))
+    red = EnvView(recipe, BaseRun("failed", (), None), use)  # type: ignore[arg-type]
+    assert report.env_lines(red) == [
+        "⚠️ 이 PR 전의 base 커밋도 빌드·테스트에 실패함",
+        "⚠️ PR이 바꾼 `package.json`는 쓰지 않음 (신뢰된 작성자가 아님)",
+    ]
 
 
-def test_unrunnable_shows_output_without_counts() -> None:
-    text = _render(pytest_run(4, None, output="ERROR: usage"))
-    assert "실행 불가 (pytest 설정·인자 오류)" in text
-    assert "ERROR: usage" in text
-    assert "전체" not in text
+def test_broken_rules_show_the_rule_and_the_places() -> None:
+    found = _found(
+        _judged(1), _judged(2), _judged(3, pairs=0),
+        violations=(_violation("R-1", 3), _violation("R-1", 9)),
+    )  # fmt: skip
+    assert report.rule_lines(found) == [
+        "❌ 규칙 1개 위반", "- `규칙 1`", "  - `orders/a.py:3`", "  - `orders/a.py:9`",
+        "✅ 규칙 1개 통과",
+    ]  # fmt: skip
 
 
-def test_timeout_hides_output() -> None:
-    assert "<details>" not in _render(pytest_run(124, None, timed_out=True))
+def test_tool_config_violations_show_the_tool_message() -> None:
+    rule = config_rule(RuffConfig("pyproject.toml", "[tool.ruff]\n", "b" * 40))
+    v = _violation("F401", code="F401", message="`os` imported but unused")
+    lines = report.rule_lines(_found(RuleChecked(rule, REF), violations=(v,)))
+    assert lines[0] == "❌ 규칙 1개 위반"
+    assert lines[2] == "  - `orders/a.py:3` `` `os` imported but unused ``"
 
 
-def test_memory_exceeded_points_to_base_setting() -> None:
-    text = _render(pytest_run(137, None), base=_base(memory_gb=2))
-    assert "**테스트:** 실행 불가 (메모리 한도 2GB를 넘어 종료됨)" in text
-    assert "base 브랜치의 `.pipeline.yaml`에서 `sandbox.memory_gb`로 4GB까지" in text
+def test_places_are_capped_per_rule() -> None:
+    many = tuple(_violation("R-1", n) for n in range(1, 14))
+    lines = report.rule_lines(_found(_judged(1), violations=many))
+    assert lines[-1] == "  - 외 3개" and len(lines) == 13
 
 
-def test_memory_exceeded_at_max_has_no_raise_hint() -> None:
-    text = _render(pytest_run(137, None), base=_base(4, 4))
-    assert "상한(4GB)" in text
-    assert "늘릴 수 있습니다" not in text
+def test_violation_the_model_dismissed_is_not_counted() -> None:
+    v = _violation("R-1")
+    d = FixDecision(v.id, "skip", "model", reason="not_a_violation", why="예외")
+    decided = Decided((d,), 1, 0, 10, 10)
+    assert report.rule_lines(_found(_judged(1), violations=(v,)), None, decided) == [
+        "✅ 규칙 1개 통과"
+    ]
 
 
-def test_fractional_memory_limit() -> None:
-    assert "메모리 한도 1.5GB" in _render(pytest_run(137, None), base=_base(1.5))
+def test_unchecked_rules_are_never_counted_as_passed() -> None:
+    found = _found(
+        _judged(1), _judged(2, left=17, left_kind="cap"), _judged(3, left=2, left_kind="cap"),
+        _judged(4, undecided=1), RuleUnchecked(_rule(5), "model_failed", ""),
+        RuleUnchecked(_rule(6), "run", ""), RuleUnchecked(_rule(7), "pr", ""),
+    )  # fmt: skip
+    passed, missing = report.rule_lines(found)
+    assert passed == "✅ 규칙 1개 통과"
+    assert missing.startswith("⚠️ 규칙 6개를 확인하지 못함: 모델 호출 상한 1개, 일부만 확인함 1개")
+    assert missing.endswith(report.RERUN_HINT)
 
 
-def test_timeout_137_has_no_memory_hint() -> None:
-    assert "메모리 한도는" not in _render(pytest_run(137, None, timed_out=True))
+def test_run_and_pr_rules_count_in_the_same_line() -> None:
+    results = (PrRuleResult(_rule(3), "checked"), PrRuleResult(_rule(4), "not_applicable"))
+    pr = PrChecks(results, (PrViolation("R-3", "commit", "pattern", sha="b" * 40, quote="wip"),))
+    found = _found(
+        *(RuleUnchecked(_rule(n), "run" if n < 3 else "pr", "") for n in range(1, 5)),
+        runs=(RunJudged("R-1", "kept", "", ""), RunJudged("R-2", "broken", "실패가 있음", "")),
+    )
+    assert report.rule_lines(found, pr) == [
+        "❌ 규칙 2개 위반", "- `규칙 2`", "  - `실패가 있음`", "- `규칙 3`",
+        "  - 커밋 `bbbbbbb` `wip`", "✅ 규칙 1개 통과",
+    ]  # fmt: skip
 
 
-# --- 규칙 줄 --------------------------------------------------------------------
+def test_results_without_rules() -> None:
+    assert report.rule_lines(None) == []
+    assert report.rule_lines(NoRuleDocs()) == [report.NO_RULES] == report.rule_lines(NoRulesFound())
+    assert report.rule_lines(NotRun("x")) == ["⚠️ 규칙을 확인하지 못함: `x`"]
+    unread = NoRuleDocs(unread=(UnreadDoc("A.md", "too big"),))
+    assert report.rule_lines(unread) == ["⚠️ 규칙 문서를 읽지 못함", "- `A.md`"]
+    assert report.rule_lines(_found(_judged(1, pairs=0))) == ["✅ 이 PR에 해당하는 규칙 없음"]
 
 
-def test_result_has_two_top_lines_then_details() -> None:
-    text = _render(PASSED, doc_rules=_found(3))
-    lines = text.splitlines()
-    top = lines.index("**테스트:** 통과 (9개)")
-    assert lines[top + 1] == "**규칙:** ⚠️ 위반 1건 (규칙 1개)"
-    assert "- `F401` `pyproject.toml의 설정대로 ruff를 통과한다` · 1건" in text
-    assert "  출처: `pyproject.toml > [tool.ruff]` · 도구 `ruff` (`pyproject.toml`의 설정)" in text
-    assert "  - `orders/a.py:3` `` `os` imported but unused ``" in text
-    assert text.count("**규칙:**") == 1  # 규칙 결과를 한 줄로 합쳤다 (4.9)
+def test_pr_that_removes_a_rule_says_so() -> None:
+    source = DocsSource(("README.md",), "head", removed=(RuleChange("R-9", "print 금지"),))
+    assert report.rule_lines(_found(_judged(1), source=source))[1:] == [
+        "⚠️ 이 PR이 규칙 문서를 바꿈 (바꾼 뒤의 규칙으로 확인함, 없어지는 규칙 1개)",
+        "- `print 금지`",
+    ]
 
 
-def test_failed_tests_still_show_rules() -> None:
-    run = pytest_run(1, TestReport(failed=1, total=1))
-    assert "**규칙:** ⚠️ 위반 1건" in _render(run, doc_rules=_found(3))
+def test_description_and_issue_lines() -> None:
+    assert report.description_lines(None) == [] == report.issue_lines(None)
+    assert report.description_lines(PrDescription("empty")) == ["⚠️ PR 설명이 비어 있음"]
+    capped = PrDescription("unchecked", gap="cap")
+    assert report.description_lines(capped) == ["⚠️ PR 설명을 확인하지 못함: 모델 호출 상한"]
+    wrong = PrDescription("checked", (Mismatch("different", "3회인데 5회", file="c.py", line=8),),
+                          files=5, shown=4)  # fmt: skip
+    assert report.description_lines(wrong) == [
+        "❌ PR 설명과 다른 곳 1건", "- 설명과 다름: `3회인데 5회` (`c.py:8`)",
+        "⚠️ 바뀐 파일 5개 중 1개는 다 보지 못함",
+    ]  # fmt: skip
+    assert report.issue_lines(LinkedIssues("checked", (73,))) == ["✅ 이슈 #73 해결"]
+    gap = LinkedIssues("checked", (73,), (IssueGap(73, "missing", "로그가 없음"),))
+    assert report.issue_lines(gap) == ["❌ 이슈 #73에서 빠진 것 1건", "- `로그가 없음` (#73)"]
 
 
-def test_rule_line_is_absent_before_the_rule_path_ran() -> None:
-    assert "**규칙:**" not in _render(PASSED)
+def _fix(status: str = "ready") -> MechanicalFix:
+    return MechanicalFix(status=status, targets=("v",))  # type: ignore[arg-type,call-arg]
 
 
-def test_config_problems_are_listed() -> None:
-    text = _render(PASSED, base=_base(problems=["`.pipeline.yaml`을 읽지 못해 기본값을 씀: x"]))
-    assert "- `.pipeline.yaml`을 읽지 못해 기본값을 씀: x" in text
+def test_fix_lines_name_the_proposal_or_what_to_do() -> None:
+    done = FixView(1, 2, "done", fix=_fix(), proposal=ProposalResult(number=900))
+    assert report.fix_lines({"mechanical": done}) == [
+        "수정안 #900", "⚠️ 크기 상한으로 수정안에 넣지 못한 위반 2건",
+    ]  # fmt: skip
+    assert report.fix_lines({"model": FixView(1, 0, "approval")}) == [
+        "`/fix model`을 달면 수정안을 만듭니다"
+    ]
+    assert report.fix_lines({"mechanical": FixView(1, 0, "done", fix=_fix("tests_changed"))}) == [
+        "⚠️ 수정안을 만들지 못함: 고친 뒤 테스트 결과가 달라짐"
+    ]
+
+
+def test_patch_is_shown_only_when_no_proposal_could_be_opened() -> None:
+    patch = "-import sys\n+```\n"
+    forked = FixView(1, 0, "done", fix=_fix(), proposal=ProposalResult(reason="포크"), patch=patch)
+    text = render_result(PASSED, HEAD, fixes={"mechanical": forked})
+    assert "⚠️ 수정안 PR을 열지 못함: 포크" in text and "````diff\n-import sys" in text
+    secret = ProposalResult(reason=SECRET_BLOCKED)
+    blocked = FixView(1, 0, "done", fix=_fix(), proposal=secret, patch=patch)
+    assert "import sys" not in render_result(PASSED, HEAD, fixes={"mechanical": blocked})
+
+
+def test_carried_result_and_config_problems() -> None:
+    carried = CarriedFrom(900, "model", "b" * 40, unverified=1)
+    text = render_result(PASSED, HEAD, carried=carried, base=_base(problems=("설정이 깨짐",)))
+    assert "수정안 #900을 머지한 커밋이라 그 검사의 결과를 옮겨 적음" in text
+    assert "⚠️ 고친 위반 1건은 도구로 재검사하지 못함" in text
+    assert "⚠️ 설정 문제\n- 설정이 깨짐" in text
 
 
 def test_install_failure_keeps_rules() -> None:
-    text = report.render_install_failure(
-        HEAD, "ERROR: No matching distribution", doc_rules=_found(3)
-    )
-    assert "**테스트:** 실행 불가 (의존성을 설치하지 못함)" in text
-    assert "**규칙:** ⚠️ 위반 1건" in text
-    assert "No matching distribution" in text
+    found = _found(_judged(1), violations=(_violation("R-1"),))
+    text = report.render_install_failure(HEAD, doc_rules=found)
+    assert "⚠️ 테스트를 실행하지 못함: 의존성 설치 실패" in text and "❌ 규칙 1개 위반" in text
 
 
-NO_TESTS: Final = pytest_run(5, TestReport())
+def test_waiting_comments_show_no_result() -> None:
+    for text in (
+        report.render_progress(HEAD, "테스트 실행"),
+        *(report.render_environment_wait(HEAD, final=f) for f in (True, False)),
+        *(report.render_pipeline_error(HEAD, final=f) for f in (True, False)),
+    ):
+        assert not any(mark in text for mark in (report.OK, report.FAILED, report.UNKNOWN))
 
 
-@pytest.mark.parametrize(
-    ("run", "note"),
-    [
-        (NO_TESTS, "pytest가 테스트를 하나도 찾지 못해 고친 것을 확인할 수 없으므로 모델 "
-                   "수정안을 만들지 않습니다. 지금 테스트를 돌릴 수 있는 것은 Python(pytest) "
-                   "테스트뿐입니다."),
-        (pytest_run(124, None, timed_out=True),
-         "테스트가 시간 안에 끝나지 않아 고친 것을 확인할 수 없으므로 수정안을 만들지 않습니다."),
-        (pytest_run(4, None, output="ERROR: usage"),
-         "테스트 결과를 얻지 못해 고친 것을 확인할 수 없으므로 수정안을 만들지 않습니다."),
-        (TestRun(unplanned=NO_PROFILE_WHY),
-         "테스트를 돌릴 수 없어 고친 것을 확인할 수 없으므로 수정안을 만들지 않습니다."),
-        (BUILD_FAILED,
-         "빌드가 실패해 고친 것을 확인할 수 없으므로 수정안을 만들지 않습니다."),
-    ],
-    ids=["no_tests", "timeout", "unrunnable", "no_env", "build_failed"],
-)  # fmt: skip
-def test_untested_run_with_violations_says_why_no_fix(run: TestRun, note: str) -> None:
-    """테스트가 돌지 않았으면 위반이 있을 때 "테스트:" 줄 아래(펼친 부분)에 까닭을 적는다. 맨 위
-    줄은 짧게 둔다."""
-    text = _render(run, doc_rules=_found(3))
-    top, _, rest = text.partition("**규칙:**")
-    assert note not in top and f"\n\n{note}\n" in rest.partition("<details>")[0]
-    assert note not in _render(run, doc_rules=_found())  # 위반이 없으면 할 일이 없다
-    assert note not in _render(run)
-
-
-def test_runs_that_ran_or_stopped_have_no_untested_note() -> None:
-    failed = pytest_run(1, TestReport(failed=1, total=1))
-    cancelled = pytest_run(None, None, cancelled=True)
-    for run in (PASSED, failed, cancelled):
-        assert report.untested_note(run, True) == []
-    assert report.untested_note(NO_TESTS, False) == []
-
-
-def test_install_failure_with_violations_says_no_fix_was_judged() -> None:
-    text = report.render_install_failure(HEAD, "ERROR: x", doc_rules=_found(3))
-    assert f"\n\n{report.INSTALL_FAILED_NOTE}\n" in text
-    assert report.INSTALL_FAILED_NOTE not in report.render_install_failure(
-        HEAD, "ERROR: x", doc_rules=_found()
-    )
-
-
-def test_environment_wait_shows_no_results() -> None:
-    text = report.render_environment_wait(HEAD, final=False)
-    assert "**규칙:**" not in text
-
-
-def test_flaky_tests_are_listed_separately() -> None:
-    summary = TestReport(passed=8, failed=1, total=9, failed_tests=("t::a",))
-    text = _render(pytest_run(1, summary, flaky=("t::a",)))
-    assert "**테스트:** 통과, 불안정한 테스트 1개" in text
-    assert "불안정한 테스트 (처음엔 실패, 다시 돌려 통과):\n- `t::a`" in text
-    assert "실패한 테스트:" not in text
-
-
-def test_code_fence_outgrows_backticks_in_text() -> None:
-    assert report.code_fence("plain") == "```"
-    assert report.code_fence('x = """\n```py\n"""') == "````"
-
-
-def test_diff_coverage_line() -> None:
-    from app.worker.testing.coverage import DiffCoverage
-
-    assert report.diff_coverage_line(None) == []
-    assert report.diff_coverage_line(DiffCoverage(66.67, 3, 1)) == [
-        "",
-        "바뀐 줄 커버리지 66.67% (참고, 위반이 아님): 있던 테스트가 PR이 바꾼 줄 3줄 중 2줄을 "
-        "실행함",
-    ]
-
-
-def test_clean_pr_comment_is_short_and_keeps_coverage_folded() -> None:
-    """위반이 없으면 결론 두 줄 뒤에 펼친 것이 없다. 테스트 수와 커버리지는 접는 블록 안에 있다."""
-    from app.worker.report.doc_rules_report import DETAILS_SUMMARY
-    from app.worker.testing.coverage import DiffCoverage
-
-    text = report.render_result(PASSED, "a" * 40, 1.0, doc_rules=_found(),
-                                diff_coverage=DiffCoverage(0.0, 220, 220))  # fmt: skip
-    shown, _, folded = text.partition(f"<details><summary>{DETAILS_SUMMARY}</summary>")
-    assert shown.splitlines()[2:4] == [
-        "**테스트:** 통과 (9개)",
-        "**규칙:** ✅ 위반 없음 · 규칙 1개를 확인함 (도구·검사기 1개)",
-    ]
-    assert "커버리지" not in shown and "220줄 중 0줄을 실행함" in folded
-
-
-def test_file_names_and_tool_messages_cannot_leave_their_code_span() -> None:
-    """파일 이름은 PR 작성자가, ruff의 메시지는 코드의 식별자로 만들어진다. 백틱으로 스팬을 닫고
-    멘션을 넣지 못한다 (T10)."""
+def test_untrusted_text_cannot_leave_its_code_span() -> None:
+    """파일 이름은 PR 작성자가, 메시지는 코드의 식별자로 만들어진다 (T10)."""
     nasty = "orders/`@team`<b>.py"
-    text = _render(PASSED, doc_rules=_found(3, file=nasty, message="`x` @team <b>bad</b>"))
+    v = _violation("F401", file=nasty, code="F401", message="`x` @team <b>bad</b>")
+    rule = config_rule(RuffConfig("pyproject.toml", "[tool.ruff]\n", "b" * 40))
+    text = render_result(PASSED, HEAD, doc_rules=_found(RuleChecked(rule, REF), violations=(v,)))
     assert f"  - ``{nasty}:3`` `` `x` @team <b>bad</b> ``" in text

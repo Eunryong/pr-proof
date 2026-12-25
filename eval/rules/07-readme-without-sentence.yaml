@@ -13,4 +13,4 @@ pr:
 expect:
   violations: []
   not_flagged: ["orders/services/pricing.py:13"]
-  absent: ["`print`를 쓰지 않는다"]
+  rules_absent: ["`print`를 쓰지 않는다"]

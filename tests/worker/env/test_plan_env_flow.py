@@ -48,18 +48,16 @@ def test_every_repository_prepares_an_environment_whatever_its_language(
     assert run.status == "no_env" and run.unplanned.startswith("환경 처방을 정하는 모델 호출이")
     posted = bodies(cpp_env["gh"])
     assert any("진행 중 (환경 준비)" in body for body in posted)
-    assert f"**테스트:** 돌리지 않음 ({run.unplanned})" in posted[-1]
-    assert "Python뿐" not in posted[-1]
+    assert f"⚠️ 테스트를 실행하지 못함: {run.unplanned}" in posted[-1]
 
 
-def test_the_builtin_way_runs_the_tests_without_an_environment_block(doc_env, tmp_path) -> None:  # noqa: F811
+def test_the_builtin_way_runs_the_tests(doc_env, tmp_path) -> None:  # noqa: F811
     seen = []
     doc_env["monkeypatch"].setattr(
         graph, "run_pr_tests", lambda *a, env=None, **k: seen.append(env) or PY_PASSED
     )
     state = check(doc_env, tmp_path, {"a.py": "x = 1\n"}, {"a.py": "x = 2\n"})
     assert isinstance(state["env"], EnvPlanned) and seen == [Builtin()]
-    assert "이 저장소를 돌린 환경" not in bodies(doc_env["gh"])[-1]
 
 
 def test_environment_references_survive_the_checkpoint() -> None:

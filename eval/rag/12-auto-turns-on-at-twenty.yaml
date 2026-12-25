@@ -71,5 +71,4 @@ expect:
   chroma: true
   embedded: 20
   other_embedded: 0
-  contains:
-    - "검색: 켜짐 (자동, 채택·거절 기록 20/20건. 수정안 채택률 넣음 0/0, 넣지 않음 0/0. 넣음 30건, 넣지 않음 10건부터 비교)"
+  search_on: true

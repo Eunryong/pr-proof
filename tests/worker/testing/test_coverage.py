@@ -1,15 +1,10 @@
 import os
-import subprocess
-import sys
 from pathlib import Path
 from typing import Final
-
-import pytest
 
 from app.worker.core.violation_pure import Violation
 from app.worker.lang.python import annotate_coverage, read_coverage, read_sources
 from app.worker.sandbox.safe_read import read_regular_file
-from app.worker.testing.coverage import DiffCoverage, diff_coverage
 
 COVERAGE_XML: Final = b"""<?xml version="1.0" ?>
 <coverage version="7.6">
@@ -107,52 +102,3 @@ def test_annotate_coverage_uses_source_for_continuation_lines(tmp_path: Path) ->
 def test_annotate_coverage_without_xml_is_unknown(tmp_path: Path) -> None:
     marked = annotate_coverage([_finding(3)], None, tmp_path)
     assert marked[0].covered is None
-
-
-def test_diff_coverage_counts_measured_changed_lines(tmp_path: Path) -> None:
-    xml, diff = _write(tmp_path)
-    assert diff_coverage(xml, diff) == DiffCoverage(
-        percent=33.33, measured_lines=3, uncovered_lines=2
-    )
-
-
-def test_diff_coverage_ignores_user_git_config(tmp_path: Path, monkeypatch) -> None:
-    # 사용자 설정이 git을 망가뜨려도 diff-cover의 git 호출은 영향을 받지 않는다
-    home = tmp_path / "home"
-    home.mkdir()
-    (home / ".gitconfig").write_text("[core\n")  # 문법 오류: 이 설정을 읽는 git은 실패한다
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home / ".gitconfig"))
-    broken = subprocess.run(["git", "config", "--list"], capture_output=True, check=False)
-    assert broken.returncode != 0
-    xml, diff = _write(tmp_path)
-    assert diff_coverage(xml, diff) is not None
-
-
-@pytest.mark.parametrize(
-    ("xml", "diff"),
-    [
-        (b"<coverage><broken", DIFF),
-        (b'<?xml version="1.0"?><!DOCTYPE c [<!ENTITY a "a">]><coverage>&a;</coverage>', DIFF),
-        # 바뀐 줄이 모두 coverage가 세지 않는 줄이다 (문서 파일만 바꿈)
-        (COVERAGE_XML, DIFF.split("diff --git a/README.md")[0].replace("m.py", "x.py")),
-        (COVERAGE_XML, ""),
-    ],
-    ids=["broken-xml", "dtd", "no-measured-lines", "empty-diff"],
-)
-def test_diff_coverage_not_computable(tmp_path: Path, xml: bytes, diff: str) -> None:
-    xml_path, diff_path = _write(tmp_path, xml=xml, diff=diff)
-    assert diff_coverage(xml_path, diff_path) is None
-
-
-def test_diff_coverage_missing_inputs(tmp_path: Path) -> None:
-    xml, diff = _write(tmp_path)
-    assert diff_coverage(None, diff) is None
-    assert diff_coverage(xml, tmp_path / "missing.diff") is None
-
-
-def test_diff_coverage_tool_failure_or_timeout(tmp_path: Path) -> None:
-    xml, diff = _write(tmp_path)
-    assert diff_coverage(xml, diff, python=str(tmp_path / "no-python")) is None
-    assert diff_coverage(xml, diff, timeout=0.001) is None
-    assert diff_coverage(xml, diff, python=sys.executable) is not None

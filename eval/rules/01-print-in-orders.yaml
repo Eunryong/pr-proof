@@ -12,5 +12,5 @@ pr:
 expect:
   violations: ["orders/services/pricing.py:13"]
   not_flagged: ["scripts/report.py:2"]
-  contains: ["출처: `README.md > 코드 규칙 > 출력`"]
+  sources: ["README.md > 코드 규칙 > 출력"]
   second_pr_without_calls: true

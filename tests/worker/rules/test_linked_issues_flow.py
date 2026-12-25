@@ -52,12 +52,10 @@ def _run(env, tmp_path: Path, config: RepoConfig):
     return graph.run_flow(job, update.flow_context(deps, deps.store.start_run(job), None))
 
 
-def test_no_linked_issue_is_one_line_under_the_description_line(doc_env, tmp_path: Path) -> None:  # noqa: F811
+def test_no_linked_issue_has_no_line(doc_env, tmp_path: Path) -> None:  # noqa: F811
     state = _run(doc_env, tmp_path, RepoConfig())
     assert state["linked_issues"].status == "none" and "test_run" in state
-    lines = bodies(doc_env["gh"])[-1].splitlines()
-    at = lines.index("**PR 설명:** 설명이 비어 있어 견주지 못했습니다.")
-    assert lines[at + 1] == "**이슈:** 연결된 이슈가 없습니다."
+    assert "이슈" not in bodies(doc_env["gh"])[-1]
     assert doc_env["gh"].linked_lookups == 1
     # 연결된 이슈가 없으면 진행 글("이슈 확인")을 고치지 않는다
     assert not any("진행 중 (이슈 확인)" in b for b in bodies(doc_env["gh"]))
@@ -71,7 +69,7 @@ def test_call_cap_says_it_could_not_compare(doc_env, tmp_path: Path) -> None:  #
     d = state["linked_issues"]
     assert (d.status, d.gap, d.issues, d.files) == ("unchecked", "cap", (7,), 1)
     body = bodies(doc_env["gh"])[-1]
-    assert "**이슈:** 견주지 못했습니다 (모델 호출 상한에 걸림)." in body
+    assert "⚠️ 연결된 이슈를 확인하지 못함: 모델 호출 상한" in body
     assert any("진행 중 (이슈 확인)" in b for b in bodies(doc_env["gh"]))
     assert "PR 설명" not in body  # PR 설명 확인을 꺼도 이슈 확인은 돈다
 

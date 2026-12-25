@@ -3,7 +3,7 @@
 | | |
 | --- | --- |
 | 입력 | 규칙 묶음, worktree, PR diff(merge-base 기준) |
-| 출력 | 위반 목록(7.3), 검사하지 못한 규칙과 이유, 테스트 결과, 위반 줄의 커버 여부, 바뀐 줄 커버리지 |
+| 출력 | 위반 목록(7.3), 검사하지 못한 규칙과 이유, 테스트 결과, 위반 줄의 커버 여부 |
 | 캐시 키 | 도구·검사기: 없음(결정적이라 다시 돌린다). 모델 판단: 규칙 원문 해시 + hunk 내용 해시 + 모델 + 프롬프트 버전. 저장한 답에 모델이 읽은 경로들의 해시를 같이 두고, 그 해시가 모두 같을 때만 다시 쓴다. 의존성 `.venv`: 의존성 파일 해시 + 런타임 버전 + 플랫폼 + 테스트 도구 버전. 도구 캐시: (도구, 버전, 플랫폼) |
 | 실패 시 | 도구 실행 실패: 그 규칙만 "검사하지 못함". Docker 실패: 환경 오류로 재시도. 모델 실패·호출 상한: 그 규칙만 "검사하지 못함 (호출 상한)" |
 
@@ -41,7 +41,6 @@
 - 테스트 상태는 `passed`, `failed`, `build_failed`, `no_tests`, `timeout`, `unrunnable`, `cancelled`, `no_env`이고, Docker·설치의 환경 오류와 구분한다. 실행 결과(`TestRun`)는 빌드 단계들과 테스트 단계 하나로 되어 있고, 상태는 이 순서로 정한다: 어느 단계든 취소됐으면 `cancelled`, 돌릴 환경이 없으면 `no_env`, 어느 단계든 시간을 넘겼으면 `timeout`, 빌드 단계 하나라도 0이 아닌 종료 코드면 `build_failed`, 그 밖은 테스트 단계의 판정(`passed`, `failed`, `no_tests`, `unrunnable`)이다. 판정은 결과를 읽은 쪽이 정한다. 지금은 Python 프로필이 pytest의 종료 코드와 결과 파일로 정하고, 실행 불가의 까닭도 같이 넘긴다. `no_env`는 돌릴 환경이 없어 아무것도 돌리지 않은 것이고, 까닭(`TestRun.unplanned`)을 같이 적는다. 환경 준비에서 환경을 정하지 못했을 때다(아래). 테스트가 없는 저장소(`no_tests`)와 다르다(pr-proof#166). 구분 규칙(pip 출력 표지, 종료 코드 125·126·127·137, `OOMKilled`, 메모리 초과 안내)은 v1 F8과 같다.
 - **위반 줄의 커버 여부:** `coverage.xml`로 위반 줄이 테스트로 실행되는지 본다. `True`(실행됨), `False`(실행 안 됨), `None`(모름). 줄 대응 규칙(여러 줄 문장, 복합문의 머리, `else:` 줄)은 v1 F8과 같고, 확실하지 않으면 `False`로 둔다.
 - **커버리지 입력은 믿지 않는다.** `coverage.xml`, `report.json`은 PR 코드가 도는 컨테이너에서 만들어진다. 호스트에서 일반 파일만(`O_NOFOLLOW`, `O_NONBLOCK`), 크기 상한 안에서, DTD·엔티티를 거부하는 파서(`defusedxml`)로 읽고, 형식이 어긋나면 전체를 "모름"으로 본다.
-- **바뀐 줄 커버리지는 정직하게 센다.** 테스트가 import하지 않은 바뀐 파일도 분모에 넣는다(0%로). coverage 설정은 파이프라인 것만 쓴다(`relative_files`, `source = .`, `include_namespace_packages`). diff-cover는 PR 코드를 실행하지 않으므로 호스트에서, 검증한 `coverage.xml`과 테스트 전에 읽어 둔 diff로, 임시 폴더의 빈 git 저장소 안에서 최소 환경으로 돌린다.
 
 **환경 처방 정하기 (2026-11-29. `app/worker/env/plan.py`, `app/worker/env/plan_pure.py`, `app/worker/env/prompts/plan_env.md`)**
 

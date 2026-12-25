@@ -118,7 +118,6 @@ class FlowState(TypedDict, total=False):
     unchecked: Annotated[dict[str, str], merge]         # 규칙 id → 검사하지 못한 이유
     violations: Annotated[dict[str, Violation], merge]  # 위반 id → 위반 (커버 여부 포함)
     test_run: TestRun                                   # 처방으로 돌렸으면 env(EnvUse: 처방 id, 층마다 다시 썼는지, 의존성 입력의 커밋)가 붙는다
-    diff_coverage: DiffCoverage | None
     decisions: Annotated[dict[str, FixDecision], merge] # 위반 id → 수정 판단
     fixes: Annotated[dict[str, FixOutcome], merge]      # 묶음(mechanical | model) → 결과. 패치는 fix_attempts의 id
     proposals: dict[str, ProposalResult]
