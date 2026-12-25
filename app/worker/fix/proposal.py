@@ -16,10 +16,16 @@ from typing import Final
 
 from app.shared import config, github_auth
 from app.shared.job_pure import PRJob
-from app.worker.core.bundle_pure import FEEDBACK_BUNDLE, MECHANICAL_BUNDLE, MODEL_BUNDLE
+from app.worker.core.bundle_pure import (
+    CONFLICT_BUNDLE,
+    FEEDBACK_BUNDLE,
+    MECHANICAL_BUNDLE,
+    MODEL_BUNDLE,
+)
 from app.worker.core.markdown_pure import code_fence, inline_code
 from app.worker.core.secret_pure import find_secret_in_text
 from app.worker.fix import proposal_pure
+from app.worker.fix.conflict_pure import Conflict, ConflictFix
 from app.worker.fix.feedback_fix_pure import Accepted, comment_lines, proposal_title
 from app.worker.fix.fix_pure import MechanicalFix
 from app.worker.fix.model_fix_pure import Explanation, ModelFix
@@ -490,6 +496,86 @@ def open_feedback_proposal(
         number = github.create_pr(job.repo, refs.head_ref, branch, title, body)
     store.record_proposal(
         job.repo, job.pr_number, FEEDBACK_BUNDLE, job.head_sha, branch, number,
+        attempt_id=fix.attempt_id,
+    )  # fmt: skip
+    return ProposalResult(
+        number=number,
+        url=f"https://github.com/{job.repo}/pull/{number}",
+        updated=existing is not None,
+    )
+
+
+def conflict_body(job: PRJob, conflict: Conflict, fix: ConflictFix) -> str:
+    """충돌 해결 수정안 PR의 본문 (4.12). 모델의 글은 코드 울타리 안에만 둔다."""
+    known = (
+        f" (합치기 전부터 실패하던 {fix.known_failures}개는 그대로)" if fix.known_failures else ""
+    )
+    lines = [
+        proposal_pure.PROPOSAL_MARKER,
+        f"#{job.pr_number}에 {inline_code(conflict.base_ref, 200)}(`{conflict.base_sha[:7]}`)를 "
+        f"합치고 충돌 {conflict.places}곳을 모델이 풀었습니다.",
+        "",
+        "**충돌한 파일**",
+        *(f"- {inline_code(f, 200)}" for f in fix.files),
+        "",
+        f"✅ 합친 코드의 빌드·테스트: 통과 {fix.tests}개{known}",
+    ]
+    if fix.explanation:
+        fence = code_fence(fix.explanation)
+        lines += ["", "**모델의 설명**", "", f"{fence}text", fix.explanation, fence]
+    lines += [
+        "",
+        "**병합 커밋으로 머지해 주세요** (Create a merge commit). 스쿼시나 리베이스로 머지하면 "
+        f"#{job.pr_number}의 충돌이 풀리지 않습니다. 변경 목록에는 대상 브랜치에서 온 변경도 같이 "
+        "보입니다.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def open_conflict_proposal(
+    job: PRJob,
+    merged: Path,
+    store: Store,
+    github: GitHub,
+    conflict: Conflict,
+    fix: ConflictFix,
+    *,
+    patch: str,
+    secrets: Sequence[str] | None = None,
+) -> ProposalResult:
+    """확인을 통과한 충돌 해결을 수정안 PR로 올린다 (4.12). merged는 `conflict.merged_worktree`에
+    저장한 패치를 적용한 것이다. 올리는 커밋은 PR head와 대상 브랜치의 끝을 부모로 둔 병합 커밋이라,
+    머지하면 GitHub이 보는 충돌이 없어진다. 막는 규칙(포크, 새 커밋, 비밀값, 크기)과 다시 불러도
+    중복되지 않는 것은 `open_model_proposal`과 같다."""
+    refs = github.pr_refs(job.repo, job.pr_number)
+    if refs.head_repo != job.repo:
+        return ProposalResult(reason=FORK_NO_PR)
+    if refs.head_sha != job.head_sha:
+        return ProposalResult(reason="그 사이 새 커밋이 올라옴")
+    secrets = list(pipeline_secrets() if secrets is None else secrets)
+    blocker = proposal_pure.push_blocker(patch, fix.files, secrets)
+    body = conflict_body(job, conflict, fix)
+    if blocker is None and find_secret_in_text(body, secrets) is not None:
+        blocker = f"{proposal_pure.SECRET_BLOCKED} (수정안 본문)"
+    if blocker is not None:
+        log.warning("충돌 해결 PR을 만들지 않음 %s#%s: %s", job.repo, job.pr_number, blocker)
+        return ProposalResult(reason=blocker)
+    branch = proposal_pure.branch_name(job.pr_number, CONFLICT_BUNDLE)
+    title = f"[pipeline] #{job.pr_number} 충돌 {conflict.places}곳 해결"
+    message = f"[pipeline] conflict: #{job.pr_number}에 {conflict.base_ref}를 합치고 충돌 해결"
+    commit = repo.commit_tree(
+        merged, repo.staged_tree(merged, fix.files), (refs.head_sha, conflict.base_sha), message,
+        github.identity(),
+    )  # fmt: skip
+    repo.push_commit(merged, commit, branch)
+    existing = github.open_pr_for_branch(job.repo, branch)
+    if existing is not None:
+        github.update_pr(job.repo, existing, title, body)
+        number = existing
+    else:
+        number = github.create_pr(job.repo, refs.head_ref, branch, title, body)
+    store.record_proposal(
+        job.repo, job.pr_number, CONFLICT_BUNDLE, job.head_sha, branch, number,
         attempt_id=fix.attempt_id,
     )  # fmt: skip
     return ProposalResult(

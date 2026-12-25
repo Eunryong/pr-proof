@@ -1,11 +1,12 @@
 # 수정 단계의 프롬프트
 
-위반을 고칠지 정하고 수정을 쓰는 단계의 지시문(시스템 프롬프트)이다.
+위반을 고칠지 정하고 수정을 쓰고 대상 브랜치와의 충돌을 푸는 단계의 지시문(시스템 프롬프트)이다.
 
 | 단계 | 파일 | 읽는 모듈 (`app/worker/fix/`) |
 | --- | --- | --- |
 | 수정할지 정하기 | `fix_decision.md` | `fix_decision_pure.py` |
 | 수정 작성 | `model_fix.md` | `model_fix_pure.py` |
+| 충돌 해결 | `conflict_fix.md` | `conflict_pure.py` |
 
 조건이 맞을 때만 위 지시문 끝에 빈 줄 하나를 두고 붙는 조각이다.
 

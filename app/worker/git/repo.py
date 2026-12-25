@@ -17,14 +17,14 @@ import re
 import shutil
 import subprocess
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 from app.shared import config, github_auth
-from app.worker.git.git_pure import RawCommit, TreeEntry
+from app.worker.git.git_pure import MergedTree, RawCommit, TreeEntry, parse_merge_tree
 from app.worker.sandbox.container import OUT_DIR
 
 CHANGES_DIFF: Final = f"{OUT_DIR}/changes.diff"
@@ -52,7 +52,9 @@ class Checkout:
     merge_base: str
 
 
-def _git(*args: str, cwd: Path | None = None, network: bool = False) -> str:
+def _git(
+    *args: str, cwd: Path | None = None, network: bool = False, ok: Collection[int] = (0,)
+) -> str:
     """network는 GitHub과 주고받는 명령(clone, fetch, push)이다. 토큰 방식이면 그 명령에만 토큰을
     넘긴다. 자격 증명 도우미(`gh auth git-credential`)가 git의 환경을 물려받아 읽는다."""
     try:
@@ -76,7 +78,7 @@ def _git(*args: str, cwd: Path | None = None, network: bool = False) -> str:
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         raise GitError(f"git {args[0]} 실행 실패: {e}") from e
-    if proc.returncode != 0:
+    if proc.returncode not in ok:
         detail = github_auth.redact(proc.stderr.strip(), env)[-1000:]
         raise GitError(f"git {args[0]} 실패 ({proc.returncode}): {detail}")
     return proc.stdout
@@ -97,15 +99,16 @@ def forget_git_dir(worktree: Path) -> None:
     _git_dir_record(worktree).unlink(missing_ok=True)
 
 
-def _tree_git(worktree: Path, *args: str, network: bool = False) -> str:
+def _tree_git(worktree: Path, *args: str, network: bool = False, ok: Collection[int] = (0,)) -> str:
     """worktree에서 git을 실행한다. worktree 안의 `.git` 대신 만들 때 적어 둔 저장소를 쓴다."""
     try:
         git_dir = _git_dir_record(worktree).read_text().strip()
     except OSError as e:
         raise GitError(f"worktree의 저장소 기록이 없음: {worktree}") from e
     return _git(
-        f"--git-dir={git_dir}", f"--work-tree={worktree}", *args, cwd=worktree, network=network
-    )
+        f"--git-dir={git_dir}", f"--work-tree={worktree}", *args, cwd=worktree, network=network,
+        ok=ok,
+    )  # fmt: skip
 
 
 def worktree_file(worktree: Path, rel: str) -> Path | None:
@@ -546,6 +549,60 @@ def commit_and_push(
     _tree_git(worktree, *_COMMIT_SAFETY, "push", "--quiet", "--force", "origin",
               f"HEAD:refs/heads/{branch}", network=True)  # fmt: skip
     return sha
+
+
+def fetch_branch(worktree: Path, branch: str) -> str:
+    """원격 브랜치의 지금 끝 커밋을 받아 그 해시를 돌려준다. GitHub이 PR에 적어 주는 base 커밋은
+    PR이 마지막으로 바뀐 때의 것이라 브랜치의 지금과 다를 수 있다."""
+    ref = f"refs/heads/{branch}"
+    listed = _tree_git(worktree, "ls-remote", "origin", ref, network=True)
+    for line in listed.splitlines():
+        sha, _, name = line.partition("\t")
+        if name == ref:
+            _tree_git(worktree, "fetch", "--quiet", "--no-tags", "origin", sha, network=True)
+            return sha
+    raise GitError(f"원격에 브랜치가 없음: {branch}")
+
+
+def merge_tree(worktree: Path, ours: str, theirs: str) -> MergedTree:
+    """두 커밋을 합친 트리. 파일도 인덱스도 바꾸지 않는다. 충돌한 곳에는 갈라지기 전의 줄도
+    넣는다."""
+    return parse_merge_tree(_tree_git(
+        worktree, "-c", "merge.conflictStyle=diff3", "merge-tree", "--write-tree", "-z", ours,
+        theirs, ok=(0, 1),
+    ))  # fmt: skip
+
+
+def commit_tree(
+    worktree: Path, tree: str, parents: Sequence[str], message: str, author: tuple[str, str]
+) -> str:
+    """트리와 부모로 커밋 하나를 만들고 해시를 돌려준다. 어느 브랜치도 옮기지 않는다."""
+    name, email = author
+    linked = [arg for p in parents for arg in ("-p", p)]
+    return _tree_git(
+        worktree, *_COMMIT_SAFETY, "-c", f"user.name={name}", "-c", f"user.email={email}",
+        "commit-tree", tree, *linked, "-m", message,
+    ).strip()  # fmt: skip
+
+
+def staged_tree(worktree: Path, paths: Sequence[str]) -> str:
+    """paths의 지금 내용을 스테이징한 트리의 해시."""
+    _tree_git(worktree, "add", "--", *paths)
+    return _tree_git(worktree, "write-tree").strip()
+
+
+def push_commit(worktree: Path, sha: str, branch: str) -> None:
+    """커밋을 파이프라인 브랜치로 강제 푸시한다."""
+    _tree_git(worktree, *_COMMIT_SAFETY, "push", "--quiet", "--force", "origin",
+              f"{sha}:refs/heads/{branch}", network=True)  # fmt: skip
+
+
+def path_commits(worktree: Path, old: str, new: str, paths: Sequence[str], limit: int) -> str:
+    """old..new에서 paths를 바꾼 커밋의 제목과 본문 (새 커밋부터 limit개). 작성자의 글이다."""
+    return _tree_git(
+        worktree, "log", f"--max-count={limit}", "--format=- %s%n%w(0,2,2)%b", f"{old}..{new}",
+        "--", *paths,
+    ).strip()  # fmt: skip
 
 
 def write_changes_diff(worktree: Path, merge_base_sha: str, head_sha: str) -> Path:

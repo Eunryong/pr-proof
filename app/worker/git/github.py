@@ -31,6 +31,7 @@ class PullRefs:
     # PR 작성자와 저장소의 관계, 로그인 이름. 워커가 체크아웃 전에 이 값으로 실행을 정한다 (8.6)
     author_association: str = ""
     author_login: str = ""
+    base_ref: str = ""  # PR이 들어갈 브랜치 이름
 
 
 @dataclass(frozen=True)
@@ -213,17 +214,19 @@ class GitHub:
         """PR의 지금 head·base SHA, 열림 여부, 작성자. 조회 한 번에서 같이 읽는다."""
         jq = (
             '[.head.sha, .base.sha, .state, .head.ref, (.head.repo.full_name // ""), '
-            '(.author_association // ""), (.user.login // "")] | @tsv'
+            '(.author_association // ""), (.user.login // ""), '
+            '(.base.ref // "")] | @tsv'
         )
         out = self._run(["api", f"repos/{repo}/pulls/{pr_number}", "--jq", jq], None)
-        fields = (out.rstrip("\n").split("\t") + [""] * 7)[:7]
-        head, base, state, head_ref, head_repo, association, login = fields
+        fields = (out.rstrip("\n").split("\t") + [""] * 8)[:8]
+        head, base, state, head_ref, head_repo, association, login, base_ref = fields
         # 응답을 읽지 못한 것도 조회 실패다. 빈 head로 판단하거나 안내를 달지 않는다 (8.6)
         if not (_FULL_SHA.fullmatch(head) and _FULL_SHA.fullmatch(base)):
             raise GitHubError(f"PR 조회 응답을 읽지 못함: {repo}#{pr_number}")
         return PullRefs(
             head_sha=head, base_sha=base, open=state == "open", head_ref=head_ref,
             head_repo=head_repo, author_association=association, author_login=login,
+            base_ref=base_ref,
         )  # fmt: skip
 
     def pr_text(self, repo: str, pr_number: int) -> PullText:

@@ -9,3 +9,5 @@ MECHANICAL_BUNDLE: Final = "mechanical"
 MODEL_BUNDLE: Final = "model"
 # 코멘트 수정안 묶음. 브랜치는 pipeline/pr-<n>-fix-feedback. `/fix`의 묶음 인자에는 없다
 FEEDBACK_BUNDLE: Final = "feedback"
+# 대상 브랜치와의 충돌을 푸는 묶음. 브랜치는 pipeline/pr-<n>-fix-conflict
+CONFLICT_BUNDLE: Final = "conflict"

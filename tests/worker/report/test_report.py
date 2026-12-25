@@ -11,6 +11,7 @@ from app.worker.core.tools_pure import RuffConfig, RuffSetup, config_rule
 from app.worker.core.violation_pure import Violation, violation_id
 from app.worker.env.plan_pure import BaseRun
 from app.worker.env.use_pure import EnvView
+from app.worker.fix.conflict_pure import ConflictFix
 from app.worker.fix.fix_decision_pure import Decided, FixDecision
 from app.worker.fix.fix_pure import MechanicalFix
 from app.worker.fix.merged_fix_pure import CarriedFrom
@@ -259,6 +260,22 @@ def test_fix_lines_name_the_proposal_or_what_to_do() -> None:
     assert report.fix_lines({"mechanical": FixView(1, 0, "done", fix=_fix("tests_changed"))}) == [
         "⚠️ 수정안을 만들지 못함: 고친 뒤 테스트 결과가 달라짐"
     ]
+
+
+def _conflict(**view) -> str:
+    return render_result(PASSED, HEAD, fixes={"conflict": FixView(1, 0, **view)})
+
+
+def test_conflict_line_says_solved_or_which_file_is_left() -> None:
+    solved = ConflictFix("ready", ("a.tsx",))
+    text = _conflict(state="done", fix=solved, proposal=ProposalResult(number=9))
+    assert "✅ 충돌 1곳 해결: 수정안 #9" in text
+    failed = ConflictFix("failed", ("a.tsx",), detail="긴 까닭")
+    text = _conflict(state="done", fix=failed)
+    assert "❌ 충돌을 풀지 못함: `a.tsx`" in text and "긴 까닭" not in text
+    assert "❌ 충돌 1곳: 수정안을 만드는 중" in _conflict(state="running")
+    assert "/fix conflict" in _conflict(state="approval")
+    assert "충돌" not in render_result(PASSED, HEAD)
 
 
 def test_patch_is_shown_only_when_no_proposal_could_be_opened() -> None:

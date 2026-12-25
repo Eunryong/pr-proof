@@ -1,8 +1,9 @@
 """워커의 작업 흐름 (LangGraph, docs/DESIGN.md 5.1).
 
     체크아웃 → 규칙 읽기 → 검사 방법 정하기 → 위반 찾기 → 환경 준비 → 모델 판단 → PR 단위 확인
-        → PR 설명 확인 → 이슈 확인 → 테스트 → 수정 판단 → 코멘트
+        → PR 설명 확인 → 이슈 확인 → 테스트 → 수정 판단 → 충돌 찾기 → 코멘트
         ─┬─ (고칠 위반 없음) → 끝
+         ├─ (기본: 바로) 충돌 해결 → 수정안 PR ───┐
          ├─ (기본: 바로) 기계적 수정 → 수정안 PR ─┬→ 수정 코멘트 ─┬─ (남은 묶음 없음) → 끝
          ├─ (기본: 바로) 모델 수정 → 수정안 PR ───┘              └─ 다른 묶음의 대기·수정
          └─ 승인 대기(interrupt, `require_approval: true`) ─ /fix <묶음>
@@ -37,11 +38,14 @@ from app.worker.flow_state import (
     BUNDLES,
     CHECKPOINT_DB,
     DECIDE,
+    DELIVER_CONFLICT,
     DELIVER_MECHANICAL,
     DELIVER_MODEL,
     DELIVER_NODES,
     DETECT,
+    FIND_CONFLICT,
     FIX_COMMENT,
+    FIX_CONFLICT,
     FIX_MECHANICAL,
     FIX_MODEL,
     FIX_NODES,
@@ -83,11 +87,14 @@ __all__ = [
     "BUNDLES",
     "CHECKPOINT_DB",
     "DECIDE",
+    "DELIVER_CONFLICT",
     "DELIVER_MECHANICAL",
     "DELIVER_MODEL",
     "DELIVER_NODES",
     "DETECT",
+    "FIND_CONFLICT",
     "FIX_COMMENT",
+    "FIX_CONFLICT",
     "FIX_MECHANICAL",
     "FIX_MODEL",
     "FIX_NODES",
@@ -228,17 +235,31 @@ def _run_tests(
     )
 
 
+def merged_tests(
+    ctx: FlowContext, job: PRJob, merged: Path, merge_sha: str, env: EnvRef
+) -> TestRun:
+    """대상 브랜치를 합친 worktree(merged, 임시 커밋 merge_sha)의 지금 상태를 PR의 테스트와 같은
+    환경에서 돌린다 (4.12). 의존성 입력은 합친 커밋의 것이고, 쓸지는 PR의 것과 같이 정한다."""
+    ready = _prepared(ctx, job.model_copy(update={"head_sha": merge_sha}), env)
+    with _copied(merged, merge_sha) as side:
+        return _run_tests(ctx, job, side, {"env": ready})
+
+
 @contextmanager
-def shell_for(ctx: FlowContext, job: PRJob, env: EnvRef | None) -> Iterator[PipelineTool | None]:
-    """위반 판단과 수정 작성의 모델이 ctx의 worktree에 대고 명령을 돌리는 함수 (4.5, 4.7). 테스트와
-    같은 환경에서 돈다. 환경을 정하지 못했으면 None이다. 층을 굽고 컨테이너를 띄우는 일은 모델이 첫
+def shell_for(
+    ctx: FlowContext, job: PRJob, env: EnvRef | None, merged: tuple[Path, str] | None = None
+) -> Iterator[PipelineTool | None]:
+    """위반 판단, 수정 작성, 충돌 해결의 모델이 명령을 돌리는 함수 (4.5, 4.7, 4.12). ctx의
+    worktree에 대고, merged(합친 worktree와 그 임시 커밋)가 있으면 그것에 대고 돌린다. 테스트와 같은
+    환경에서 돈다. 환경을 정하지 못했으면 None이다. 층을 굽고 컨테이너를 띄우는 일은 모델이 첫
     명령을 부를 때 한다."""
     if not isinstance(env, EnvPlanned):
         yield None
         return
-    worktree = ctx.worktree
+    worktree, sha = merged or (ctx.worktree, job.head_sha)
+    at = job.model_copy(update={"head_sha": sha})
     with shell.opened(
-        worktree, lambda: _shell_base(ctx, job, worktree, env), names=ctx.sandbox_names,
+        worktree, lambda: _shell_base(ctx, at, worktree, env), names=ctx.sandbox_names,
         is_stale=is_stale_for(ctx, job),
     ) as opened:  # fmt: skip
         yield opened.run
@@ -306,12 +327,13 @@ def pr_suite(
 def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
     tests_for = lambda job, env=None: pr_tests(ctx, job, env=env)  # noqa: E731
     suite_for = lambda job, *args: pr_suite(ctx, job, *args)  # noqa: E731
-    open_shell = lambda job, env: shell_for(ctx, job, env)  # noqa: E731
+    open_shell = lambda job, env, merged=None: shell_for(ctx, job, env, merged)  # noqa: E731
+    merged_for = lambda job, *args: merged_tests(ctx, job, *args)  # noqa: E731
     route = lambda state: flow_nodes.route(ctx, state)  # noqa: E731
     after_doc = lambda state: flow_nodes.after_doc_step(ctx, state)  # noqa: E731
     next_fix = lambda state: flow_nodes.next_fix(ctx, state)  # noqa: E731
 
-    fix_targets = [AWAIT_FIX, FIX_MECHANICAL, FIX_MODEL, END]
+    fix_targets = [AWAIT_FIX, FIX_CONFLICT, FIX_MECHANICAL, FIX_MODEL, END]
     graph = StateGraph(FlowState)
     graph.add_node("checkout", timed(ctx, "checkout", lambda s: flow_nodes.checkout(ctx, s)))
     graph.add_node(LOAD_RULES, timed(ctx, LOAD_RULES, lambda s: flow_nodes.load_rules(ctx, s)))
@@ -338,8 +360,25 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
     )
     graph.add_node(TEST, timed(ctx, TEST, lambda s: flow_nodes.test(ctx, s, tests_for=tests_for)))
     graph.add_node(DECIDE, timed(ctx, DECIDE, lambda s: flow_nodes.decide_fixes(ctx, s)))
+    graph.add_node(
+        FIND_CONFLICT, timed(ctx, FIND_CONFLICT, lambda s: flow_nodes.find_conflict(ctx, s))
+    )
     graph.add_node("comment", timed(ctx, "comment", lambda s: flow_nodes.comment(ctx, s)))
     graph.add_node(AWAIT_FIX, timed(ctx, AWAIT_FIX, lambda s: flow_nodes.await_fix(ctx, s)))
+    graph.add_node(
+        FIX_CONFLICT,
+        timed(
+            ctx,
+            FIX_CONFLICT,
+            lambda s: flow_nodes.fix_conflict(
+                ctx, s, tests_for=merged_for, shell_for=open_shell, builtin=builtin_run(ctx)
+            ),
+        ),  # fmt: skip
+    )
+    graph.add_node(
+        DELIVER_CONFLICT,
+        timed(ctx, DELIVER_CONFLICT, lambda s: flow_nodes.deliver_conflict(ctx, s)),
+    )
     graph.add_node(
         FIX_MECHANICAL,
         timed(
@@ -378,9 +417,14 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
     graph.add_conditional_edges(PR_DESCRIPTION, route, {"next": LINKED_ISSUES, "stop": END})
     graph.add_conditional_edges(LINKED_ISSUES, route, {"next": TEST, "stop": END})
     graph.add_conditional_edges(TEST, route, {"next": DECIDE, "stop": END})
-    graph.add_conditional_edges(DECIDE, route, {"next": "comment", "stop": END})
+    graph.add_conditional_edges(DECIDE, route, {"next": FIND_CONFLICT, "stop": END})
+    graph.add_conditional_edges(FIND_CONFLICT, route, {"next": "comment", "stop": END})
     graph.add_conditional_edges("comment", next_fix, fix_targets)
-    graph.add_conditional_edges(AWAIT_FIX, flow_nodes.after_await, [FIX_MECHANICAL, FIX_MODEL, END])
+    graph.add_conditional_edges(
+        AWAIT_FIX, flow_nodes.after_await, [FIX_CONFLICT, FIX_MECHANICAL, FIX_MODEL, END]
+    )
+    graph.add_conditional_edges(FIX_CONFLICT, route, {"next": DELIVER_CONFLICT, "stop": END})
+    graph.add_conditional_edges(DELIVER_CONFLICT, route, {"next": FIX_COMMENT, "stop": END})
     graph.add_conditional_edges(FIX_MECHANICAL, route, {"next": DELIVER_MECHANICAL, "stop": END})
     graph.add_conditional_edges(DELIVER_MECHANICAL, route, {"next": FIX_COMMENT, "stop": END})
     graph.add_conditional_edges(FIX_MODEL, route, {"next": DELIVER_MODEL, "stop": END})
@@ -438,7 +482,7 @@ def carry_flow(job: PRJob, ctx: FlowContext, values: FlowState) -> FlowState:
     """수정안을 머지한 커밋에 검증한 결과(values)를 옮겨 적는다. 규칙 검사, 테스트, 수정, 모델
     호출은 하지 않는다 (4.9 "수정안 PR 상태 관리").
 
-    이 커밋의 체크포인트를 values로 채워 수정 판단이 끝난 것처럼 두고 코멘트 node만 돌린다. 그래서
+    이 커밋의 체크포인트를 values로 채워 수정 판단이 끝난 것처럼 두고 충돌 찾기부터 돌린다. 그래서
     결과 코멘트는 보통의 검사와 같은 길로 그려지고, 이 커밋의 체크포인트(코멘트 수정이 읽는다)와
     위반 기록(다음 커밋의 "작성자가 고친 위반"이 읽는다)도 보통의 검사처럼 남는다. 체크아웃은 base
     설정과 위반 기록의 앞뒤 줄을 읽으려고 한다.
@@ -474,9 +518,9 @@ def _awaiting_skills(value: object) -> list[str]:
 def _rerun(values: Mapping[str, Any], bundle: str, *, blocked: str = "") -> bool:
     """그 묶음에 `/fix`로 다시 돌릴 것이 있는지.
 
-    기계적 수정은 수정안을 내지 못하고 끝난 경우에만 다시 돌린다. 모델 묶음은 머지된 수정안 커밋이
-    아니면, 실패·호출 상한뿐 아니라 지난 판단이 `skip`했거나 이미 수정안 PR이 열려 있는 커밋도
-    사람이 `/fix`로 다시 시도·갱신할 수 있다 (pr-proof#149).
+    기계적 수정과 충돌 해결은 수정안을 내지 못하고 끝난 경우에만 다시 돌린다. 모델 묶음은 머지된
+    수정안 커밋이 아니면, 실패·호출 상한뿐 아니라 지난 판단이 `skip`했거나 이미 수정안 PR이 열려
+    있는 커밋도 사람이 `/fix`로 다시 시도·갱신할 수 있다 (pr-proof#149).
     """
     fix = values.get(STATE_KEYS[bundle][0])
     failed = fix is not None and not fix.ready

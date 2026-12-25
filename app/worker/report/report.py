@@ -14,10 +14,12 @@ from dataclasses import dataclass, replace
 from typing import Final, Literal
 
 from app.worker.config.base_config import BaseConfig
+from app.worker.core.bundle_pure import CONFLICT_BUNDLE
 from app.worker.core.markdown_pure import code_fence, inline_code
 from app.worker.core.violation_pure import Violation
 from app.worker.env.plan_pure import BaseRun
 from app.worker.env.use_pure import EnvView, ignored_inputs_note
+from app.worker.fix.conflict_pure import ConflictFix
 from app.worker.fix.fix_decision_pure import Decided
 from app.worker.fix.fix_pure import MechanicalFix
 from app.worker.fix.merged_fix_pure import CarriedFrom
@@ -100,7 +102,7 @@ class FixView:
     size_capped: int  # 크기 상한으로 수정안에 넣지 못한 위반 수 (11.2 D6)
     state: FixState
     number: int | None = None  # merged·open·rejected의 수정안 PR 번호
-    fix: ModelFix | MechanicalFix | None = None  # state가 done일 때
+    fix: ModelFix | MechanicalFix | ConflictFix | None = None  # state가 done일 때
     proposal: ProposalResult | None = None
     patch: str = ""  # 검증을 통과한 패치 (`fix_attempts`). 수정안 PR을 열지 못했을 때 보인다
 
@@ -360,6 +362,25 @@ def issue_lines(d: LinkedIssues | None) -> list[str]:
 # --- 수정안 ---------------------------------------------------------------------
 
 
+def conflict_lines(view: FixView | None) -> list[str]:
+    """대상 브랜치와의 충돌 (4.12). 충돌이 없으면 싣지 않는다."""
+    if view is None:
+        return []
+    fix, proposal = view.fix, view.proposal
+    number = proposal.number if proposal is not None else view.number
+    if number is not None and view.state != "rejected":
+        return [f"{OK} 충돌 {view.targets}곳 해결: 수정안 #{number}"]
+    if isinstance(fix, ConflictFix) and view.state == "done":
+        files = ", ".join(inline_code(f, MAX_TEXT_CHARS) for f in fix.files[:MAX_LISTED])
+        if fix.ready and proposal is not None:
+            return [f"{FAILED} 충돌 해결의 수정안 PR을 열지 못함: {proposal.reason}"]
+        if not fix.ready:
+            hint = f" ({_FIX_FAILED['budget']})" if fix.status == "budget" else ""
+            return [f"{FAILED} 충돌을 풀지 못함: {files}{hint}"]
+    lines = _fix_line(CONFLICT_BUNDLE, view)
+    return [f"{FAILED} 충돌 {view.targets}곳: {line}" for line in lines]
+
+
 def fix_lines(fixes: Mapping[str, FixView]) -> list[str]:
     lines: list[str] = []
     for bundle, view in fixes.items():
@@ -472,7 +493,8 @@ def render_result(
         rule_lines(doc_rules, pr, decisions),
         description_lines(description),
         issue_lines(issues),
-        fix_lines(fixes or {}),
+        conflict_lines((fixes or {}).get(CONFLICT_BUNDLE)),
+        fix_lines({b: v for b, v in (fixes or {}).items() if b != CONFLICT_BUNDLE}),
         _config_lines(base),
     )
 

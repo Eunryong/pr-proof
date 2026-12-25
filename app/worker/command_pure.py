@@ -11,7 +11,8 @@ FIX: Final = "/fix"
 # `/fix <인자>` → 다시 돌릴 수정 묶음. 비면 수정할 것이 남은 묶음 전부다 (4.9).
 # v1의 스킬 이름(`lint`, `static`)은 지원하지 않는 명령이다 (12.4)
 FIX_TARGETS: Final[Mapping[str, tuple[str, ...]]] = {
-    "": ("mechanical", "model"),
+    "": ("conflict", "mechanical", "model"),
+    "conflict": ("conflict",),
     "mechanical": ("mechanical",),
     "model": ("model",),
 }
