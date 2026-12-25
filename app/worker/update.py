@@ -63,6 +63,9 @@ def admit(job: PRJob, deps: Deps, final: bool) -> PullRefs | str:
     return refs
 
 
+NEXT: Final = "next"  # 이 커밋의 다음 묶음을 큐에 넣었다
+
+
 def flow_context(
     deps: Deps, run_id: int, comment_id: int | None, author: Author | None = None
 ) -> graph.FlowContext:
@@ -117,6 +120,7 @@ def resume_fix(job: PRJob, deps: Deps, approval: dict[str, Any], author: Author)
         return "no_pending_fix"
     if result.get("stopped"):
         store.finish_run(run_id, "cancelled", comment_id=ctx.comment_id)
+        _push_new_commit(job, deps, result)
         return "stale"
     # 다시 돌린 수정 판단이 모두 skip이면 그 묶음의 수정이 돌지 않는다
     done = result.get(graph.STATE_KEYS[approval["skill"]][0])
@@ -162,11 +166,14 @@ def run_admitted(
         if final:
             store.release(job)  # 아직 runs 기록 전이다 (admit과 같다)
         raise
+    resume = carry and _continues(job, deps)
     if skips(verdict):
         state = ELSEWHERE if verdict.action == "elsewhere" else DEFERRED
         store.finish_run(store.start_run(job, author=guard.author(refs)), state)
         return state
-    run_id = store.start_run(job, author=guard.author(refs))
+    run_id = (store.running_run(job) if resume else None) or store.start_run(
+        job, author=guard.author(refs)
+    )
     # 결과 코멘트를 방금 찾았으면 그것을 고치고, 없었으면 다시 찾지 않고 단다
     if looked:
         comment_id = found.id if found is not None else None
@@ -174,21 +181,24 @@ def run_admitted(
         comment_id = store.last_comment_id(job.repo, job.pr_number)
     ctx = flow_context(deps, run_id, comment_id, guard.author(refs))
     try:
-        ctx.comment_id = github.upsert_comment(
-            job.repo, job.pr_number, report.render_progress(job.head_sha, "체크아웃"), comment_id,
-            head_sha=job.head_sha, search=not looked,
-        )  # fmt: skip
+        if not resume:
+            ctx.comment_id = github.upsert_comment(
+                job.repo, job.pr_number, report.render_progress(job.head_sha, "체크아웃"),
+                comment_id, head_sha=job.head_sha, search=not looked,
+            )  # fmt: skip
         # 이전 커밋의 열린 제안을 정리한다. 머지됐는지도 여기서 알게 된다 (루프 방지에 쓴다)
         proposal.refresh(store, github, job.repo, job.pr_number)
-        plan = carry_plan(job, ctx) if carry else "/recheck"
+        plan = "이어서 돎" if resume else carry_plan(job, ctx) if carry else "/recheck"
         proposal.supersede(store, github, job.repo, job.pr_number, job.head_sha)
         if isinstance(plan, Carry):
             result = graph.carry_flow(job, ctx, plan.values)
         else:
-            if carry and plan != merged_fix_pure.NOT_MERGE_COMMIT:
+            if carry and not resume and plan != merged_fix_pure.NOT_MERGE_COMMIT:
                 log.info("수정안의 머지 커밋이지만 처음부터 검사함 %s#%s %s: %s",
                          job.repo, job.pr_number, job.head_sha[:7], plan)  # fmt: skip
-            result = graph.run_flow(job, ctx, retry=attempt > 1)
+            result = graph.run_flow(
+                job, ctx, retry=attempt > 1, resume=resume, staged=deps.push_next is not None
+            )
     except DependencyInstallError as e:
         if install_failure_outcome(e.kind, attempt) == "unrunnable":
             body = report.render_install_failure(
@@ -210,12 +220,39 @@ def run_admitted(
         retry.unexpected_error(job, ctx, run_id, final, e)
         raise
 
+    if result.get("stopped") == "next":
+        store.heartbeat(run_id)
+        deps.push_next(job, held=True)
+        return NEXT
     if result.get("stopped"):
         store.finish_run(run_id, "cancelled", comment_id=ctx.comment_id)
+        _push_new_commit(job, deps, result)
         return "stale"  # 새 커밋의 작업이 코멘트를 이어서 고친다
     run = result["test_run"]
     store.finish_run(run_id, "done", test_status=run.status, comment_id=ctx.comment_id)
     return run.status
+
+
+def _continues(job: PRJob, deps: Deps) -> bool:
+    """이 커밋의 검사를 멈춘 곳부터 이어 갈지. 파이프라인의 코드가 그 뒤 바뀌었으면 저장된 상태의
+    모양이 다를 수 있어 처음부터 한다."""
+    runs = [r for r in deps.store.runs(job.repo, job.pr_number, job.head_sha) if r.kind == "update"]
+    if (
+        deps.push_next is None
+        or not runs
+        or runs[-1].pipeline_commit != (version.current() or None)
+    ):
+        return False
+    return graph.unfinished(job, flow_context(deps, run_id=0, comment_id=None))
+
+
+def _push_new_commit(job: PRJob, deps: Deps, result: graph.FlowState) -> None:
+    """충돌이나 테스트를 고친 커밋을 올렸으면 그 커밋의 검사를 바로 큐에 넣는다."""
+    if result.get("stopped") != "pushed" or deps.push_next is None:
+        return
+    commit = next((p.commit for p in result.get("proposals", {}).values() if p.commit), "")
+    base_sha = deps.github.pr_refs(job.repo, job.pr_number).base_sha
+    deps.push_next(job.model_copy(update={"head_sha": commit, "base_sha": base_sha}), held=False)
 
 
 def other_server(

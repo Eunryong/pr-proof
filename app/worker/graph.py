@@ -60,6 +60,7 @@ from app.worker.flow_state import (
     PR_CHECK,
     PR_DESCRIPTION,
     RESUMABLE,
+    STAGE_ENDS,
     STATE_KEYS,
     TEST,
     TOOL_DIR,
@@ -446,24 +447,48 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
     return graph.compile(checkpointer=checkpointer)
 
 
-def run_flow(job: PRJob, ctx: FlowContext, *, retry: bool = False) -> FlowState:
-    """새 검사를 처음부터 실행한다. 같은 커밋의 이전 체크포인트는 지운다 (/recheck 등).
+def unfinished(job: PRJob, ctx: FlowContext) -> bool:
+    """이 커밋의 검사가 도중에 멈춰 있어 이어서 돌 수 있는지. `/fix` 승인을 기다리는 것은 아니다."""
+    with ExitStack() as stack:
+        flow = build_graph(ctx, open_checkpointer(ctx.data_dir, stack))
+        waiting = set(flow.get_state(thread_config(job)).next)
+    return bool(waiting - {START, AWAIT_FIX, "checkout"})
 
-    retry는 같은 작업을 RQ가 다시 시도하는 것이다. 지난 시도가 전달(`deliver_*`)에서 실패해
-    멈췄으면 처음부터 하지 않고 그 node부터 이어 간다 (5.6). 끝난 node는 다시 돌지 않으므로 모델
-    호출 기록도 늘지 않는다.
+
+def run_flow(
+    job: PRJob, ctx: FlowContext, *, retry: bool = False, resume: bool = False, staged: bool = False
+) -> FlowState:
+    """검사를 실행한다. resume이면 저장된 상태에서 멈춘 node부터 이어 가고, 아니면 같은 커밋의 이전
+    체크포인트를 지우고 처음부터 한다.
+
+    staged면 한 묶음(`STAGE_ENDS`)만 돌고 멈춘다. 남은 것이 있으면 stopped가 "next"다. retry는 같은
+    작업을 RQ가 다시 시도하는 것이고, 전달(`deliver_*`)에서 실패했으면 그 node부터 이어 간다 (5.6).
 
     코멘트까지 가지 못했으면 stopped가 들어 있다. 승인 대기로 멈추면 commented만 있다.
     """
+    ends = list(STAGE_ENDS) if staged else None
     with ctx.stack:
         saver = open_checkpointer(ctx.data_dir, ctx.stack)
         config = thread_config(job)
         flow = build_graph(ctx, saver)
-        if retry and RESUMABLE & set(flow.get_state(config).next):
-            result = flow.invoke(None, config)
+        if resume:
+            values = flow.get_state(config).values
+            enter_checkout(ctx, job)
+            # 의존성 설치가 실패했을 때의 코멘트가 보는 앞 묶음의 결과
+            ctx.doc_rules = values.get("doc_rules")
+            ctx.pr_checks = values.get("pr_checks")
+            ctx.pr_description = values.get("pr_description")
+            ctx.linked_issues = values.get("linked_issues")
+        if resume or (retry and RESUMABLE & set(flow.get_state(config).next)):
+            result = flow.invoke(None, config, interrupt_after=ends)
         else:
             saver.delete_thread(config["configurable"]["thread_id"])
-            result = flow.invoke({"job": job}, config)
+            result = flow.invoke({"job": job}, config, interrupt_after=ends)
+        waiting = set(flow.get_state(config).next)
+        if staged and waiting == {AWAIT_FIX}:  # 승인 대기는 그 node가 돌아야 기록된다
+            result, waiting = flow.invoke(None, config), set()
+    if staged and waiting and not result.get("stopped"):
+        result["stopped"] = "next"
     if not result.get("commented"):
         result.setdefault("stopped", "stale")
     return result

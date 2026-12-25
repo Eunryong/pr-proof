@@ -20,8 +20,7 @@ RUN_COMMAND: Final = "run_command"
 TOOL_NAMES: Final = (f"mcp__{SERVER}__{CHECK_RULES}", f"mcp__{SERVER}__{RUN_TESTS}")
 COMMAND_TOOL_NAME: Final = f"mcp__{SERVER}__{RUN_COMMAND}"
 STATE_TYPES: Final = (("app.worker.model.mcp_pure", "ToolUsage"),)
-# 호출 하나(claude 한 번) 안의 상한 (9.2). 넘으면 도구를 돌리지 않고 "상한에 닿음"을 돌려준다
-MAX_TOOL_CALLS: Final = 24
+# 호출 하나 안의 도구 시간의 상한 (9.2). 넘으면 도구를 돌리지 않고 "상한에 닿음"을 돌려준다
 MAX_TOOL_SECONDS: Final = 900.0
 MAX_RESULT_CHARS: Final = 8000
 LIMIT_REACHED: Final = "상한에 닿음"
@@ -72,7 +71,7 @@ TOOLS: Final = (
 
 @dataclass(frozen=True)
 class ToolLimits:
-    calls: int = MAX_TOOL_CALLS
+    calls: int | None = None  # None이면 횟수로 막지 않는다
     seconds: float = MAX_TOOL_SECONDS
 
 
@@ -100,7 +99,7 @@ class ToolUsage:
 
 def limit_reason(calls: int, seconds: float, limits: ToolLimits) -> str | None:
     """지금까지 돌린 도구 호출 수와 시간으로 다음 호출을 돌리지 않을 이유."""
-    if calls >= limits.calls:
+    if limits.calls is not None and calls >= limits.calls:
         return f"{LIMIT_REACHED}: 도구 호출 {limits.calls}회. 더 부르지 말고 마무리한다"
     if seconds >= limits.seconds:
         return f"{LIMIT_REACHED}: 도구 시간 {limits.seconds:g}초. 더 부르지 말고 마무리한다"

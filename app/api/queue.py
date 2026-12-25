@@ -1,17 +1,13 @@
 """작업 등록: 최신 head 기록(닫힘 소식이면 닫힘 표시), delivery·작업 키 중복 방지, RQ 큐 등록."""
 
-from typing import Final, Literal
+from typing import Literal
 
 from redis import Redis
 from rq import Queue, Retry
 
 from app.shared import state_keys_pure
 from app.shared.job_pure import PRJob
-
-WORKER_FUNCTION: Final = "app.worker.main.handle"
-# 환경 오류는 워커가 예외를 올려 이 간격으로 다시 시도한다. 상한이 있어 무한 반복하지 않는다
-RETRY_INTERVALS: Final = (60, 300, 900)
-JOB_TIMEOUT_SECONDS: Final = 30 * 60
+from app.shared.state_keys_pure import JOB_TIMEOUT_SECONDS, RETRY_INTERVALS, WORKER_FUNCTION
 
 EnqueueResult = Literal["queued", "duplicate"]
 

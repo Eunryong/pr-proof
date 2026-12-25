@@ -1,15 +1,33 @@
 """워커 작업이 쓰는 의존 객체."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 
 from redis import Redis
+from rq import Queue, Retry
 
-from app.shared import config, server
+from app.shared import config, server, state_keys_pure
+from app.shared.job_pure import PRJob
 from app.worker.config.repo_config_pure import ForcedModel
 from app.worker.git.github import GitHub
 from app.worker.model import backends, usage_fallback
 from app.worker.model.model_backend import ModelBackend
 from app.worker.store.state import Store
+
+
+def push_next(redis: Redis, job: PRJob, *, held: bool) -> None:
+    """이어서 할 작업을 큐의 맨 앞에 넣는다. 한 PR의 검사가 끝난 뒤 다음 PR로 간다. held는 이
+    작업의 키를 지금 작업이 쥐고 있는지다. 아니면 이미 대기 중인 같은 작업은 다시 넣지 않는다."""
+    key = state_keys_pure.job(job.dedup_key)
+    if not redis.set(key, "1", nx=not held, ex=state_keys_pure.JOB_TTL_SECONDS):
+        return
+    intervals = list(state_keys_pure.RETRY_INTERVALS)
+    Queue(state_keys_pure.QUEUE_NAME, connection=redis).enqueue(
+        state_keys_pure.WORKER_FUNCTION, job.model_dump_json(),
+        retry=Retry(max=len(intervals), interval=intervals),
+        job_timeout=state_keys_pure.JOB_TIMEOUT_SECONDS, at_front=True,
+    )  # fmt: skip
 
 
 @dataclass
@@ -19,6 +37,8 @@ class Deps:
     settings: config.PipelineConfig
     # 모델 구현 (`app/worker/model/model_backend.py`). 호출하는 쪽은 이것만 안다
     backend: ModelBackend = field(default_factory=lambda: backends.default_backend())
+    # 검사의 다음 묶음을 큐에 넣는 함수. 없으면 한 작업에서 끝까지 돈다
+    push_next: Callable[..., None] | None = None
 
     @classmethod
     def from_config(cls) -> "Deps":
@@ -35,4 +55,6 @@ class Deps:
             settings = settings.model_copy(
                 update={"model": settings.model.model_copy(update={"default": forced})}
             )
-        return cls(Store(settings.db_path, redis), github, settings, backend)
+        return cls(
+            Store(settings.db_path, redis), github, settings, backend, partial(push_next, redis)
+        )

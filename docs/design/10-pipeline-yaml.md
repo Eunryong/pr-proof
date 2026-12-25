@@ -29,7 +29,7 @@ model:
   light: sonnet                        # 수정 작성의 가벼운 모델. heavy와 같으면 올리지 않는다
   heavy: sonnet                        # 수정 작성에서 실패가 이어지면 한 번 올리는 모델
   env: sonnet                          # 환경 처방 정하기 (4.5). base를 읽고 빌드·테스트 환경을 쓴다
-  calls:                               # 모델 호출 수 상한 (9.2). 넉넉한 초깃값이고 측정 뒤 조정한다
+  calls:                               # 모델 호출 수 상한 (9.2). 기본은 상한이 없다. 걸고 싶을 때만 적는다 (아래는 예)
     pr_base: 20                        # PR 상한 = pr_base + 위반 판단에 드는 호출 수 + 대상 위반 수 × per_violation, 최대 pr_max
     per_violation: 4
     pr_max: 150
@@ -90,7 +90,7 @@ sandbox:
 model:
   default: opus                        # 없으면(기본) 쓰지 않는다. 이 컴퓨터가 처리하는 모든 저장소의 모든 단계에 쓸 모델.
                                        # 저장소가 단계별로 적은 값이 앞선다 (아래). `pr-proof model`과 configure가 적는다
-  calls:                               # 저장소가 정할 수 있는 각 값의 최댓값
+  calls:                               # 저장소가 정할 수 있는 각 값의 최댓값. 적지 않으면 없다 (아래는 예)
     max_pr_max: 500
     max_ruleset_max: 300
     max_repo_daily: 2000

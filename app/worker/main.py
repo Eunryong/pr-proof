@@ -49,7 +49,9 @@ def handle(
             run_checks = checks or partial(preflight.run_checks, backend=deps.backend)
             preflight.alert(run_checks(deps.store.redis), deps.settings.data_dir)
         raise
-    deps.store.release(job)
+    # 같은 작업의 다음 묶음이 큐에 있으면 키를 넘겨준다
+    if job.kind != "update" or result != update.NEXT:
+        deps.store.release(job)
     return result
 
 

@@ -56,7 +56,6 @@ SERVER_CHECK: Final = "Vertex AI 자격 증명"
 MAX_TIMEOUT_S: Final = 1200.0  # 호출 시간 상한 20분
 DEFAULT_MAX_TOOL_USES: Final = 20
 MAX_READING_TURNS: Final = 25
-MAX_FIX_TURNS: Final = 40
 
 ChatPoster = Callable[..., Mapping[str, object]]
 
@@ -384,7 +383,7 @@ class VertexBackend:
             detail = ""
             environment = ""
 
-            for _ in range(MAX_FIX_TURNS):
+            while True:  # 끝은 모델이 정하고, 시간 상한만 건다
                 if time.monotonic() >= deadline:
                     error, detail = AIErrorKind.TIMEOUT, f"수정 호출 시간 초과 ({limit:g}초)"
                     break
@@ -436,9 +435,6 @@ class VertexBackend:
                         unexpected[tc.name] = unexpected.get(tc.name, 0) + 1
                         output = sandbox.execute(tc.name, args or {})
                         messages.append(chat_pure.tool_message(tc.id, output))
-            else:
-                error = AIErrorKind.TIMEOUT
-                detail = f"수정 턴 상한({MAX_FIX_TURNS})을 넘음"
 
             patch, rest = folder.patch(), folder.rest()
 

@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict
 from app.worker.core.cache_key_pure import model_cache_key, prompt_version, text_hash
 from app.worker.core.prompt_text_pure import load
 from app.worker.core.rule_pure import CheckMethod, Rule, RuleSource
-from app.worker.model.mcp_pure import COMMAND_TOOL_NAME, MAX_TOOL_CALLS
+from app.worker.model.mcp_pure import COMMAND_TOOL_NAME
 
 # 바뀐 줄 앞뒤로 보이는 줄 수 (4.5)
 HUNK_RADIUS: Final = 20
@@ -45,8 +45,8 @@ MAX_PATH_CHARS: Final = 300
 CALL_BUDGET_USD: Final = 1.00
 # 호출 하나에서 읽기 도구를 부를 수 있는 횟수. 넘으면 호출을 멈추고 그 묶음은 "판단하지 못함"이다
 MAX_TOOL_USES: Final = 20
-# 명령 실행 도구도 준 호출의 횟수. 읽기의 상한에 명령의 상한(`mcp_pure.MAX_TOOL_CALLS`)을 더한다
-MAX_COMMAND_TOOL_USES: Final = MAX_TOOL_USES + MAX_TOOL_CALLS
+# 명령 실행 도구도 준 호출의 횟수. 읽기의 상한에 명령의 몫을 더한다
+MAX_COMMAND_TOOL_USES: Final = MAX_TOOL_USES + 24
 
 
 @dataclass(frozen=True)

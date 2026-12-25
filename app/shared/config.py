@@ -55,11 +55,12 @@ class SandboxConfig(BaseModel):
 
 
 class CallMaxima(BaseModel):
-    """리포의 `.pipeline.yaml`이 `model.calls`로 정할 수 있는 각 값의 최댓값 (DESIGN.md 10절)."""
+    """리포의 `.pipeline.yaml`이 `model.calls`로 정할 수 있는 각 값의 최댓값. 적지 않으면
+    걸지 않는다 (DESIGN.md 10절)."""
 
-    max_pr_max: int = 500
-    max_ruleset_max: int = 300
-    max_repo_daily: int = 2000
+    max_pr_max: int | None = None
+    max_ruleset_max: int | None = None
+    max_repo_daily: int | None = None
 
 
 class VertexSettings(BaseModel):

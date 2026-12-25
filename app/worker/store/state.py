@@ -142,6 +142,15 @@ class Store:
             session.commit()
             return run.id
 
+    def running_run(self, job: PRJob) -> int | None:
+        """이 커밋의 검사가 끝나지 않은 채 다음 묶음을 기다리는 줄."""
+        with Session(self.engine) as session:
+            stmt = select(Run.id).where(
+                Run.repo == job.repo, Run.pr_number == job.pr_number,
+                Run.head_sha == job.head_sha, Run.kind == job.kind, Run.state == "running",
+            )  # fmt: skip
+            return session.exec(stmt.order_by(Run.id.desc())).first()
+
     def record_blocked(
         self, job: PRJob, head_sha: str, author: Author, comment_id: int | None
     ) -> None:

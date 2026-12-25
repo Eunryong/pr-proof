@@ -227,7 +227,7 @@ def test_recheck_never_carries(merge_env, tmp_path: Path) -> None:
     merged = _merged(merge_env, tmp_path, job, "merge")
     mp, ran = merge_env["monkeypatch"], []
     mp.setattr(update, "carry_plan", _fail)
-    mp.setattr(graph, "run_flow", lambda j, ctx, retry=False: ran.append(j) or {"test_run": PASSED})
+    mp.setattr(graph, "run_flow", lambda j, ctx, **_: ran.append(j) or {"test_run": PASSED})
     refs = merge_env["deps"].github.pr_refs("o/r", 1)
     assert update.run_admitted(merged, merge_env["deps"], refs, carry=False) == "passed"
     assert ran == [merged]

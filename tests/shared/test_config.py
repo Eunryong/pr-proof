@@ -74,10 +74,10 @@ def test_test_names_differ_from_production() -> None:
 
 def test_call_maxima_default_and_override(tmp_path: Path) -> None:
     (tmp_path / "config.yaml").write_text("repos: [o/r]\n")
-    assert config.load_config(tmp_path).model.calls.max_repo_daily == 2000
+    assert config.load_config(tmp_path).model.calls.max_repo_daily is None
     (tmp_path / "config.yaml").write_text("repos: [o/r]\nmodel:\n  calls:\n    max_pr_max: 7\n")
     calls = config.load_config(tmp_path).model.calls
-    assert (calls.max_pr_max, calls.max_ruleset_max) == (7, 300)
+    assert (calls.max_pr_max, calls.max_ruleset_max) == (7, None)
 
 
 def test_default_model_is_optional_and_checked(tmp_path: Path) -> None:

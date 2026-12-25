@@ -125,6 +125,9 @@ STATE_KEYS: Final[Mapping[str, tuple[str, str]]] = {
 }
 # 작업을 다시 시도할 때 처음부터 하지 않고 이어 가는 node. 앞 node의 결과(검증한 패치)가 저장돼 있다
 RESUMABLE: Final = frozenset({DELIVER_CONFLICT, DELIVER_TESTS, DELIVER_MECHANICAL, DELIVER_MODEL})
+# 큐의 작업 하나가 여기까지 돌고 다음 작업에 넘긴다: 충돌, 환경 준비, 검수, 테스트와 결과 코멘트,
+# 수정 묶음마다 하나 (5.6)
+STAGE_ENDS: Final = (DELIVER_CONFLICT, PLAN_ENV, LINKED_ISSUES, "comment", FIX_COMMENT)
 TOOL_DIR: Final = "tools"  # 도구 캐시 (data_dir 아래, venvs와 같은 자리)
 # 긴 단계(환경 준비)가 생존 확인을 남기는 간격. 동기화가 죽은 워커로 보는 기준
 # (`sync.heartbeat_timeout_minutes`, 기본 20분)보다 훨씬 짧으면 된다
@@ -183,7 +186,7 @@ class FlowState(TypedDict, total=False):
     proposals: dict[str, ProposalResult]  # 묶음 → 수정안 PR
     # 수정안을 머지한 커밋이라 검사하지 않고 검증한 결과를 옮겨 적었다 (`carry_flow`)
     carried: CarriedFrom
-    stopped: Literal["stale", "cancelled", "pushed"]
+    stopped: Literal["stale", "cancelled", "pushed", "next"]
 
 
 @dataclass

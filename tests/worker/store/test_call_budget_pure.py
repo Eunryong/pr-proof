@@ -14,7 +14,9 @@ from app.worker.store.call_budget_pure import (
     limits_for,
 )
 
-DEFAULTS: Final = CallSettings()
+DEFAULTS: Final = CallSettings(
+    pr_base=20, pr_max=150, ruleset_base=10, ruleset_max=100, repo_daily=500
+)
 
 
 @pytest.mark.parametrize(
@@ -55,7 +57,7 @@ def test_low_pr_max_caps_even_without_violations() -> None:
 def test_each_fix_command_grants_pr_max_once_more(grants: int, targets: int, expected: int) -> None:
     """9.2: `/fix`는 PR 상한을 한 번 더(pr_max만큼) 받는다. 저장소 하루 상한과 규칙 묶음 상한은
     그대로다."""
-    settings = CallSettings(pr_base=0, per_violation=1, pr_max=3)
+    settings = DEFAULTS.model_copy(update={"pr_base": 0, "per_violation": 1, "pr_max": 3})
     assert limits_for(settings, PrScope(), grants, targets) == CallLimits("pr", expected, 500)
     assert limits_for(settings, RulesetScope("k", 0), grants).scope == 10
 
