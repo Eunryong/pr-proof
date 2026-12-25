@@ -7,6 +7,7 @@
 """
 
 import json
+import threading
 from collections.abc import Callable, Mapping
 from typing import Final, Protocol
 
@@ -115,6 +116,7 @@ class VertexClient:
         self._read = read_credentials
         self._generate = generate
         self._sdk: genai.Client | None = None
+        self._making = threading.Lock()
 
     def _credentials(self) -> Credentials:
         try:
@@ -126,15 +128,16 @@ class VertexClient:
         return user_credentials(raw)
 
     def _generator(self) -> GenerateContent:
-        if self._generate is None:
-            # 클라이언트가 지워지면 연결을 닫으므로 메서드만이 아니라 클라이언트를 붙잡아 둔다
-            self._sdk = genai.Client(
-                enterprise=True,
-                project=self.settings.project,
-                location=self.settings.location,
-                credentials=self._credentials(),
-            )
-            self._generate = self._sdk.models.generate_content
+        with self._making:  # 나란히 도는 호출이 저마다 만들면 버려진 쪽의 연결이 닫힌다
+            if self._generate is None:
+                # 클라이언트가 지워지면 연결을 닫으므로 메서드만이 아니라 클라이언트를 붙잡아 둔다
+                self._sdk = genai.Client(
+                    enterprise=True,
+                    project=self.settings.project,
+                    location=self.settings.location,
+                    credentials=self._credentials(),
+                )
+                self._generate = self._sdk.models.generate_content
         return self._generate
 
     def __call__(
