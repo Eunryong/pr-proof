@@ -129,13 +129,13 @@ def run_lines(run: TestRun, memory_gb: float = MEMORY_LIMIT_GB) -> list[str]:
 
 
 def _scope(run: TestRun) -> str:
-    """골라 돌렸으면 그 범위."""
+    """관련 테스트만 골라 돌려 모두 통과했을 때, 그 파일의 수. 전체 수는 실패로 읽혀 적지 않는다."""
     scopes = [s for u in (*run.units, run) if (s := u.scope) is not None]
-    files, total = sum(s.files for s in scopes), sum(s.total for s in scopes)
-    if not scopes or files == total and not any(s.reused for s in scopes):
+    files = sum(s.files for s in scopes)
+    if files == sum(s.total for s in scopes) and not any(s.reused for s in scopes):
         return ""
     reused = ", 바뀌지 않은 것은 지난 결과" if any(s.reused for s in scopes) else ""
-    return f" · 바뀐 파일에 닿는 테스트 파일 {files}/{total}개{reused}"
+    return f" · 관련 테스트 파일 {files}/{files}{reused}"
 
 
 def _unit_lines(run: TestRun, memory_gb: float) -> list[str]:
