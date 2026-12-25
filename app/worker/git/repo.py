@@ -587,7 +587,8 @@ def commit_tree(
 
 def staged_tree(worktree: Path, paths: Sequence[str]) -> str:
     """paths의 지금 내용을 스테이징한 트리의 해시."""
-    _tree_git(worktree, "add", "--", *paths)
+    if paths:
+        _tree_git(worktree, "add", "--", *paths)
     return _tree_git(worktree, "write-tree").strip()
 
 

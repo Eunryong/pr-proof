@@ -310,7 +310,8 @@ def reapply(store: Store, attempt_id: int | None, worktree: Path) -> FixAttempt 
     if attempt is None or attempt.patch is None or attempt.file_hashes_json is None:
         return "검증을 통과한 수정안을 저장한 기록이 없음"
     try:
-        repo.apply_patch(worktree, attempt.patch.encode())
+        if attempt.patch:
+            repo.apply_patch(worktree, attempt.patch.encode())
     except repo.GitError as e:
         log.warning("저장한 수정안을 다시 적용하지 못함 (시도 %s): %s", attempt_id, e)
         return "저장한 수정안을 새 worktree에 다시 적용하지 못함"

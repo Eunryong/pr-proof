@@ -28,6 +28,7 @@ from app.shared.db_pure import (
     RulesetEntry,
     Run,
     SeenViolation,
+    TestFixTry,
 )
 from app.shared.job_pure import PRJob
 from app.worker.config.access_pure import Author
@@ -391,6 +392,18 @@ class Store:
     def fix_attempt(self, attempt_id: int) -> FixAttempt | None:
         with Session(self.engine) as session:
             return session.get(FixAttempt, attempt_id)
+
+    def add_test_fix_try(self, row: TestFixTry) -> None:
+        row.created_at = _now()
+        with Session(self.engine) as session:
+            session.add(row)
+            session.commit()
+
+    def test_fix_tries(self, repo: str) -> list[TestFixTry]:
+        """그 저장소에서 실패한 테스트를 고치려던 회차 (새것부터)."""
+        with Session(self.engine) as session:
+            stmt = select(TestFixTry).where(TestFixTry.repo == repo)
+            return list(session.exec(stmt.order_by(TestFixTry.id.desc())))
 
     def replace_violations(
         self, repo: str, pr_number: int, head_sha: str, rows: Iterable[SeenViolation]

@@ -300,12 +300,12 @@ def test_v1_skill_names_are_not_supported(mech_env, text: str) -> None:
 
 
 def test_failing_tests_block_the_fix(mech_env) -> None:
-    _open(mech_env)
+    _open(mech_env, {**BASE_FILES, **APPROVAL})  # 테스트 수정은 승인을 기다린다
     failed = pytest_run(1, TestReport(passed=8, failed=1, total=9))
     use_runner(mech_env, lambda *a, **k: failed)
     assert _update(mech_env) == "failed"
     body = _comment(mech_env)
-    assert "❌ 테스트 1개 실패" in body and "수정안" not in body
+    assert "❌ 테스트 1개 실패" in body and "/fix tests" in body and "수정안" not in body
     assert mech_env["pushes"] == []
 
 

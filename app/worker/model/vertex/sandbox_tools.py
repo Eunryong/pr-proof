@@ -166,6 +166,10 @@ class SandboxTools:
             if not self._allow_write:
                 return self._deny(name, args, "이 호출에서는 쓰기 도구를 쓸 수 없다")
             return self._edit_file(args)
+        if name == chat_pure.DELETE_FILE:
+            if not self._allow_write:
+                return self._deny(name, args, "이 호출에서는 쓰기 도구를 쓸 수 없다")
+            return self._delete_file(args)
         reason = f"허용 목록에 없는 도구: {name}"
         if self._available_tools:
             allowed = ", ".join(self._available_tools)
@@ -284,6 +288,19 @@ class SandboxTools:
             return self._deny(chat_pure.WRITE_FILE, args, "심볼릭 링크에는 쓸 수 없음")
         target.write_text(content, encoding="utf-8")
         return f"작성함: {_rel_label(self._root, target)} ({len(content)}자)"
+
+    def _delete_file(self, args: Mapping[str, object]) -> str:
+        raw_path = args.get("path")
+        if not isinstance(raw_path, str) or not raw_path:
+            return self._deny(chat_pure.DELETE_FILE, args, "path가 없거나 문자열이 아님")
+        target = _inside(self._root, raw_path)
+        if target is None or target == self._root or _has_symlink_component(self._root, target):
+            return self._deny(chat_pure.DELETE_FILE, args, "작업 폴더 밖의 경로 또는 심볼릭 링크")
+        self.tool_uses += 1
+        if not target.is_file():
+            return f"파일이 없음: {raw_path}"
+        target.unlink()
+        return f"지움: {_rel_label(self._root, target)}"
 
     def _edit_file(self, args: Mapping[str, object]) -> str:
         raw_path = args.get("path")

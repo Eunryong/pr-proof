@@ -6,7 +6,7 @@
 flowchart TD
     S([START]) --> checkout["checkout<br/>worktree, merge-base, base 설정"]
     checkout --> findc{"find_conflict<br/>대상 브랜치와 충돌?"}
-    findc -->|"있음"| conf[["fix_conflict<br/>충돌 해결 (모델 + 도구: 명령),<br/>합친 코드의 테스트 한 번"]]
+    findc -->|"있음"| conf[["fix_conflict<br/>충돌한 파일만 고침 (모델)"]]
     findc -->|"없음 · 승인 필요"| load_rules
     conf -->|"커밋을 올림"| E
     conf -->|"풀지 못함"| load_rules
@@ -26,8 +26,12 @@ flowchart TD
     report --> gate{"route_fix"}
     gate -->|"fix 없음"| final
     gate -->|"require_approval: true"| wait[/"await_approval<br/>interrupt"/]
-    gate -->|"기본: 바로"| fixm
-    wait -->|"/fix"| fixm
+    gate -->|"기본: 바로"| fixt
+    wait -->|"/fix"| fixt
+    fixt{"테스트 실패?"} -->|"있음"| tfix[["fix_tests<br/>기록, 원인 찾고 고치기 (모델), 다시 테스트<br/>최대 3번"]]
+    fixt -->|"없음"| fixm
+    tfix -->|"통과: 커밋을 올림"| E
+    tfix -->|"3번 실패: 원인을 적음"| fixm
     fixm{"기계적 수정 대상?"} -->|"있음"| mech["fix_mechanical<br/>적용, 검증"]
     fixm -->|"없음"| fixa
     mech --> fixa{"모델 수정 대상?<br/>테스트 상태 충족, 호출 상한 남음"}
@@ -131,7 +135,8 @@ class FlowState(TypedDict, total=False):
     linked_issues: LinkedIssues                         # 이슈 확인의 결과 (4.5 끝). 알리기만 한다. 체크포인트 타입으로 등록 (LinkedIssues, IssueGap)
     env: EnvPlanned | EnvSkipped                        # 환경 준비의 결과 (4.5). 처방 id 또는 처방이 없는 까닭의 글. 체크포인트 타입으로 등록 (env/use_pure.py)
     commented: bool
-    stopped: Literal["stale", "cancelled"]
+    test_fix: TestFix                                   # 실패한 테스트와 회차마다의 원인·결과 (4.13)
+    stopped: Literal["stale", "cancelled", "pushed"]
 ```
 
 - 패치 본문, 모델의 응답, 검사기 본문은 상태에 넣지 않는다. 테이블에 두고 id나 키만 넣는다.

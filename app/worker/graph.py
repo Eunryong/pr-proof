@@ -42,6 +42,7 @@ from app.worker.flow_state import (
     DELIVER_MECHANICAL,
     DELIVER_MODEL,
     DELIVER_NODES,
+    DELIVER_TESTS,
     DETECT,
     FIND_CONFLICT,
     FIX_COMMENT,
@@ -49,6 +50,7 @@ from app.worker.flow_state import (
     FIX_MECHANICAL,
     FIX_MODEL,
     FIX_NODES,
+    FIX_TESTS,
     JUDGE,
     LINKED_ISSUES,
     LOAD_RULES,
@@ -235,16 +237,6 @@ def _run_tests(
     )
 
 
-def merged_tests(
-    ctx: FlowContext, job: PRJob, merged: Path, merge_sha: str, env: EnvRef
-) -> TestRun:
-    """대상 브랜치를 합친 worktree(merged, 임시 커밋 merge_sha)의 지금 상태를 PR의 테스트와 같은
-    환경에서 돌린다 (4.12). 의존성 입력은 합친 커밋의 것이고, 쓸지는 PR의 것과 같이 정한다."""
-    ready = _prepared(ctx, job.model_copy(update={"head_sha": merge_sha}), env)
-    with _copied(merged, merge_sha) as side:
-        return _run_tests(ctx, job, side, {"env": ready})
-
-
 @contextmanager
 def shell_for(
     ctx: FlowContext, job: PRJob, env: EnvRef | None, merged: tuple[Path, str] | None = None
@@ -328,12 +320,11 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
     tests_for = lambda job, env=None: pr_tests(ctx, job, env=env)  # noqa: E731
     suite_for = lambda job, *args: pr_suite(ctx, job, *args)  # noqa: E731
     open_shell = lambda job, env, merged=None: shell_for(ctx, job, env, merged)  # noqa: E731
-    merged_for = lambda job, *args: merged_tests(ctx, job, *args)  # noqa: E731
     route = lambda state: flow_nodes.route(ctx, state)  # noqa: E731
     after_doc = lambda state: flow_nodes.after_doc_step(ctx, state)  # noqa: E731
     next_fix = lambda state: flow_nodes.next_fix(ctx, state)  # noqa: E731
 
-    fix_targets = [AWAIT_FIX, FIX_CONFLICT, FIX_MECHANICAL, FIX_MODEL, END]
+    fix_targets = [AWAIT_FIX, FIX_CONFLICT, FIX_TESTS, FIX_MECHANICAL, FIX_MODEL, END]
     graph = StateGraph(FlowState)
     graph.add_node("checkout", timed(ctx, "checkout", lambda s: flow_nodes.checkout(ctx, s)))
     graph.add_node(LOAD_RULES, timed(ctx, LOAD_RULES, lambda s: flow_nodes.load_rules(ctx, s)))
@@ -373,8 +364,6 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
             lambda s: flow_nodes.fix_conflict(
                 ctx,
                 s,
-                tests_for=tests_for,
-                merged_for=merged_for,
                 shell_for=open_shell,
                 builtin=builtin_run(ctx),
             ),
@@ -383,6 +372,17 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
     graph.add_node(
         DELIVER_CONFLICT,
         timed(ctx, DELIVER_CONFLICT, lambda s: flow_nodes.deliver_conflict(ctx, s)),
+    )
+    graph.add_node(
+        FIX_TESTS,
+        timed(
+            ctx,
+            FIX_TESTS,
+            lambda s: flow_nodes.fix_tests(ctx, s, tests_for=tests_for, shell_for=open_shell),
+        ),
+    )
+    graph.add_node(
+        DELIVER_TESTS, timed(ctx, DELIVER_TESTS, lambda s: flow_nodes.deliver_tests(ctx, s))
     )
     graph.add_node(
         FIX_MECHANICAL,
@@ -428,7 +428,7 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
     graph.add_conditional_edges(DECIDE, route, {"next": "comment", "stop": END})
     graph.add_conditional_edges("comment", next_fix, fix_targets)
     graph.add_conditional_edges(
-        AWAIT_FIX, flow_nodes.after_await, [FIX_CONFLICT, FIX_MECHANICAL, FIX_MODEL, END]
+        AWAIT_FIX, flow_nodes.after_await, [FIX_CONFLICT, FIX_TESTS, FIX_MECHANICAL, FIX_MODEL, END]
     )
     graph.add_conditional_edges(FIX_CONFLICT, route, {"next": DELIVER_CONFLICT, "stop": END})
     graph.add_conditional_edges(
@@ -436,6 +436,8 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
         lambda s: flow_nodes.after_conflict(ctx, s),
         [FIX_COMMENT, LOAD_RULES, END],
     )
+    graph.add_conditional_edges(FIX_TESTS, route, {"next": DELIVER_TESTS, "stop": END})
+    graph.add_conditional_edges(DELIVER_TESTS, route, {"next": FIX_COMMENT, "stop": END})
     graph.add_conditional_edges(FIX_MECHANICAL, route, {"next": DELIVER_MECHANICAL, "stop": END})
     graph.add_conditional_edges(DELIVER_MECHANICAL, route, {"next": FIX_COMMENT, "stop": END})
     graph.add_conditional_edges(FIX_MODEL, route, {"next": DELIVER_MODEL, "stop": END})

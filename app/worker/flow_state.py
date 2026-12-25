@@ -24,7 +24,12 @@ from app.worker.config import base_config
 from app.worker.config.access_pure import Author
 from app.worker.config.base_config import BaseConfig
 from app.worker.config.repo_config_pure import call_limits
-from app.worker.core.bundle_pure import CONFLICT_BUNDLE, MECHANICAL_BUNDLE, MODEL_BUNDLE
+from app.worker.core.bundle_pure import (
+    CONFLICT_BUNDLE,
+    MECHANICAL_BUNDLE,
+    MODEL_BUNDLE,
+    TESTS_BUNDLE,
+)
 from app.worker.env import use_pure
 from app.worker.env.use_pure import EnvRef
 from app.worker.fix import (
@@ -34,6 +39,7 @@ from app.worker.fix import (
     merged_fix_pure,
     model_fix_pure,
     proposal,
+    test_fix_pure,
 )
 from app.worker.fix.conflict_pure import Conflict, ConflictFix
 from app.worker.fix.fix_decision_pure import Decided
@@ -41,6 +47,7 @@ from app.worker.fix.fix_pure import MechanicalFix
 from app.worker.fix.merged_fix_pure import CarriedFrom
 from app.worker.fix.model_fix_pure import ModelFix
 from app.worker.fix.proposal_pure import ProposalResult
+from app.worker.fix.test_fix_pure import TestFix
 from app.worker.git import repo
 from app.worker.git.github import GitHub
 from app.worker.git.repo import CHANGES_DIFF
@@ -89,6 +96,8 @@ DECIDE: Final = "decide"
 FIND_CONFLICT: Final = "find_conflict"
 FIX_CONFLICT: Final = "fix_conflict"
 DELIVER_CONFLICT: Final = "deliver_conflict"
+FIX_TESTS: Final = "fix_tests"
+DELIVER_TESTS: Final = "deliver_tests"
 FIX_MECHANICAL: Final = "fix_mechanical"
 DELIVER_MECHANICAL: Final = "deliver_mechanical"
 FIX_MODEL: Final = "fix_model"
@@ -96,23 +105,26 @@ DELIVER_MODEL: Final = "deliver_model"
 MECHANICAL: Final = MECHANICAL_BUNDLE
 MODEL: Final = MODEL_BUNDLE
 CONFLICT: Final = CONFLICT_BUNDLE
-# 고치는 순서. PR을 머지할 수 없게 막는 충돌이 먼저이고, 그다음은 싼 쪽부터 (9.3)
-BUNDLES: Final = (CONFLICT, MECHANICAL, MODEL)
+TESTS: Final = TESTS_BUNDLE
+# 고치는 순서. 충돌, 실패한 테스트가 먼저이고, 그다음은 싼 쪽부터 (9.3)
+BUNDLES: Final = (CONFLICT, TESTS, MECHANICAL, MODEL)
 # 묶음 → 수정 node, 전달 node. `/fix <묶음>`이 승인하거나 다시 돌린다
 FIX_NODES: Final[Mapping[str, str]] = {
-    CONFLICT: FIX_CONFLICT, MECHANICAL: FIX_MECHANICAL, MODEL: FIX_MODEL,
+    CONFLICT: FIX_CONFLICT, TESTS: FIX_TESTS, MECHANICAL: FIX_MECHANICAL, MODEL: FIX_MODEL,
 }  # fmt: skip
 DELIVER_NODES: Final[Mapping[str, str]] = {
-    CONFLICT: DELIVER_CONFLICT, MECHANICAL: DELIVER_MECHANICAL, MODEL: DELIVER_MODEL,
+    CONFLICT: DELIVER_CONFLICT, TESTS: DELIVER_TESTS, MECHANICAL: DELIVER_MECHANICAL,
+    MODEL: DELIVER_MODEL,
 }  # fmt: skip
 # 묶음 → (결과의 상태 키, `/fix`로 승인했거나 다시 돌리게 한 표시의 상태 키)
 STATE_KEYS: Final[Mapping[str, tuple[str, str]]] = {
     CONFLICT: ("conflict_fix", "conflict_requested"),
+    TESTS: ("test_fix", "tests_requested"),
     MECHANICAL: ("mechanical_fix", "mechanical_requested"),
     MODEL: ("model_fix", "model_requested"),
 }
 # 작업을 다시 시도할 때 처음부터 하지 않고 이어 가는 node. 앞 node의 결과(검증한 패치)가 저장돼 있다
-RESUMABLE: Final = frozenset({DELIVER_CONFLICT, DELIVER_MECHANICAL, DELIVER_MODEL})
+RESUMABLE: Final = frozenset({DELIVER_CONFLICT, DELIVER_TESTS, DELIVER_MECHANICAL, DELIVER_MODEL})
 TOOL_DIR: Final = "tools"  # 도구 캐시 (data_dir 아래, venvs와 같은 자리)
 # 긴 단계(환경 준비)가 생존 확인을 남기는 간격. 동기화가 죽은 워커로 보는 기준
 # (`sync.heartbeat_timeout_minutes`, 기본 20분)보다 훨씬 짧으면 된다
@@ -125,6 +137,7 @@ _STATE_TYPES: Final = (
     *fix_decision_pure.STATE_TYPES,
     *model_fix_pure.STATE_TYPES,
     *conflict_pure.STATE_TYPES,
+    *test_fix_pure.STATE_TYPES,
     *generated_tests_pure.STATE_TYPES,
     *test_run_pure.STATE_TYPES,
     *mcp_pure.STATE_TYPES,
@@ -156,6 +169,8 @@ class FlowState(TypedDict, total=False):
     conflict: Conflict | None  # 대상 브랜치와의 충돌 (4.12). 없으면 None
     conflict_fix: ConflictFix | None  # 충돌 해결 묶음의 결과
     conflict_requested: bool
+    test_fix: TestFix | None  # 실패한 테스트와 회차마다의 원인·결과 (4.13)
+    tests_requested: bool
     mechanical_fix: MechanicalFix | None  # 기계적 수정 묶음의 결과. 수정안 PR은 proposals에
     mechanical_requested: bool  # 사람이 `/fix`로 이 커밋의 기계적 묶음을 승인했거나 다시 돌림
     model_fix: ModelFix | None  # 모델 수정 묶음의 결과 (4.7, 4.8)

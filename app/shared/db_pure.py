@@ -295,6 +295,26 @@ class FixAttempt(SQLModel, table=True):
     references_json: str | None = None
 
 
+class TestFixTry(SQLModel, table=True):
+    """실패한 빌드·테스트와 그것을 고치려던 회차 (DESIGN.md 4.13). attempt 0은 고치기 전의 실패다.
+    같은 실패를 다시 만나면 모델에게 자료로 준다. 출력과 모델의 글이라 믿지 않는다."""
+
+    __tablename__ = "test_fix_tries"
+    __test__ = False
+
+    id: int | None = Field(default=None, primary_key=True)
+    repo: str = Field(index=True)
+    pr_number: int = Field(index=True)
+    head_sha: str
+    attempt: int
+    failed_json: str  # 이 회차가 고치려던 실패의 이름 (JSON 배열)
+    output: str  # 그 실패의 출력
+    cause: str  # 모델이 찾은 원인
+    diff: str  # 이 회차까지 바꾼 내용
+    result: str  # 통과하지 못한 까닭. 통과했으면 ""
+    created_at: datetime
+
+
 class RagAutoOff(SQLModel, table=True):
     """`rag.enabled: auto`가 검색을 다시 끈 저장소 (DESIGN.md 6.7 "검색을 켜는 조건").
 

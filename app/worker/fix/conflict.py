@@ -24,7 +24,6 @@ from app.worker.fix.conflict_pure import CONFLICT_POLICY, Conflict, ConflictFix,
 from app.worker.fix.model_fix import FIX_CALL_BUDGET_USD, MAX_FILE_BYTES, file_hashes
 from app.worker.fix.model_fix_pure import Written, written_from_json, written_to_json
 from app.worker.fix.proposal_pure import SECRET_BLOCKED
-from app.worker.fix.scope_pure import parse_porcelain
 from app.worker.git import repo
 from app.worker.model import mcp_pure
 from app.worker.model.loop import (
@@ -46,14 +45,9 @@ from app.worker.sandbox.safe_read import read_regular_file
 from app.worker.store.budget import CallBudget
 from app.worker.store.call_budget_pure import Denied, PrScope
 from app.worker.store.state import Store
-from app.worker.testing.test_lines import format_test_line
-from app.worker.testing.test_run_pure import TestRun
 
 MAX_COMMITS: Final = 30  # 한쪽마다 모델에게 보이는 커밋 수
 _TEMPORARY: Final = ("pr-proof", "pr-proof@localhost")
-
-# 이 상태면 고쳐서 나아질 것이 없다. 충돌만 풀고 돌리지 못했다고 알린다
-_UNTESTED: Final = frozenset({"no_env", "unrunnable", "no_tests"})
 
 log = logging.getLogger(__name__)
 
@@ -63,24 +57,10 @@ class ConflictTools:
     """충돌 해결이 쓰는 외부 동작."""
 
     run_model: EditCode
-    # 합친 worktree의 지금 상태를 빌드·테스트한다
-    run_tests: Callable[[], TestRun]
-    # 합치기 전 PR의 빌드·테스트. 합친 코드가 실패했을 때만 한 번 부른다
-    run_before: Callable[[], TestRun]
     max_diff_chars: int
     command: PipelineTool | None = None
     is_stale: Callable[[], bool] = lambda: False
     secrets: Sequence[str] = ()
-
-
-@dataclass(frozen=True)
-class _Solved:
-    """충돌을 푼 상태 하나: 모델의 글, 패치, 합친 코드의 실행, 새로 실패한 것."""
-
-    text: str
-    patch: str
-    run: TestRun
-    broken: tuple[str, ...]
 
 
 class _Cancelled(Exception):
@@ -105,7 +85,8 @@ def find(worktree: Path, head_sha: str, base_ref: str) -> Conflict | None:
     except UnicodeDecodeError:
         return Conflict(base_ref, base_sha, merged.files, unsupported="글로 읽을 수 없는 파일")
     places = sum(conflict_pure.count_places(t) for t in texts)
-    return Conflict(base_ref, base_sha, merged.files, places)
+    notes = conflict_pure.other_conflicts(merged)
+    return Conflict(base_ref, base_sha, merged.files, places or len(notes), notes=notes)
 
 
 def _text_at(worktree: Path, commit: str, path: str) -> str:
@@ -196,12 +177,10 @@ def resolve(
     tools: ConflictTools,
     generation: int,
 ) -> ConflictFix | None:
-    """merged(`merged_worktree`)의 충돌을 모델이 풀고 출구 검사를 한다. 새 커밋이 와서 멈추면 None.
+    """merged(`merged_worktree`)의 충돌한 파일을 모델이 고친다. 새 커밋이 와서 멈추면 None.
 
     앞서 푼 같은 충돌(다른 PR, 대상 브랜치가 나아가기 전)은 저장한 답을 넣고, 모두 채워졌으면 모델을
-    부르지 않는다. 충돌이 풀리면 프로그램이 합친 코드의 빌드·테스트를 한 번 돌린다. 새로 실패한 것이
-    있으면 실패한 글을 넘겨 모델이 고치게 하고 다시 한 번 돌린다. 이때는 충돌하지 않은 파일도 바꿀
-    수 있다. 끝내 고치지 못하면 충돌만 푼 것을 돌려주고 실패한 것을 broken에 적는다.
+    부르지 않는다. 규칙과 테스트는 보지 않는다. 올린 커밋의 검사가 본다.
     """
     files = conflict.files
     used: list[str] = []
@@ -225,9 +204,7 @@ def resolve(
         f: [_text_at(merged, sha, f) for sha in (head_sha, conflict.base_sha)] for f in files
     }
     marked = {f: _read(merged, f) for f in files}
-    tracked = set(repo.list_files(merged))
-    solved: list[_Solved] = []  # 충돌이 풀린 회차. 첫 번째는 충돌한 파일만 바꾼 것이다
-    before: list[TestRun] = []
+    explanation = ""
 
     def left() -> list[str]:
         return [f for f in files if conflict_pure.leftover(_read(merged, f), originals[f])]
@@ -238,7 +215,7 @@ def resolve(
 
     pipeline_tools: dict[str, PipelineTool] = {
         mcp_pure.CHECK_RULES: check_tool,
-        mcp_pure.RUN_TESTS: lambda args: "네가 끝내면 프로그램이 한 번 돌린다",
+        mcp_pure.RUN_TESTS: lambda args: "이 단계에서는 돌리지 않는다. 커밋을 올린 뒤에 돌린다",
     }
     if tools.command is not None:
         pipeline_tools[mcp_pure.RUN_COMMAND] = tools.command
@@ -266,7 +243,8 @@ def resolve(
         result = tools.run_model(
             merged,
             conflict_pure.build_prompt(
-                files, sides, max_chars=tools.max_diff_chars, feedback=feedback
+                files, sides, max_chars=tools.max_diff_chars, feedback=feedback,
+                notes=conflict.notes,
             ),
             system_prompt=conflict_pure.SYSTEM_PROMPT, model=model,
             max_budget_usd=FIX_CALL_BUDGET_USD[tier], tools=pipeline_tools,
@@ -302,52 +280,25 @@ def resolve(
         return check(written_from_json(entry.result_json).text)
 
     def check(text: str) -> Verdict:
-        # 충돌이 풀린 뒤 합친 코드가 실패하면 그것을 고치는 데 필요한 다른 파일도 바꿀 수 있다
-        allowed = tracked if solved else set(files)
-        checked = scope.check_scope(merged, allowed, ignored_before, policy=CONFLICT_POLICY)
+        nonlocal explanation
+        changed = scope.track_changes(merged)
+        checked = scope.check_scope(merged, set(files), ignored_before, policy=CONFLICT_POLICY)
         if not checked.ok:
-            return Verdict("drop", f"허용 범위 밖의 변경: {checked.detail}")
-        patch = repo.head_diff(merged)
+            return Verdict("retry", f"충돌한 파일이 아닌 변경 (되돌린다): {checked.detail}")
+        patch = repo.head_diff(merged) if changed else ""
         kind = find_secret(patch, tools.secrets) or find_secret_in_text(text, tools.secrets)
         if kind is not None:
             return Verdict("drop", f"{SECRET_BLOCKED} ({kind})")
         if remaining := left():
             return Verdict("retry", f"충돌 표시가 남음: {', '.join(remaining)}")
-        run = tools.run_tests()
-        if run.cancelled or tools.is_stale():
-            raise _Cancelled
-        if run.status in _UNTESTED:
-            solved.append(_Solved(text, patch, run, ()))
-            return Verdict("pass")
-        if not run.ok and not before:
-            before.append(tools.run_before())
-        broken = conflict_pure.broken_by_merge(
-            run, before[0] if before else None, format_test_line(run)
-        )
-        if not broken and solved and conflict_pure.tests_lost(solved[0].run, run):
-            return Verdict("retry", "테스트를 없애거나 건너뛰게 했다. 되살리고 원인을 고친다")
-        solved.append(_Solved(text, patch, run, broken))
-        if not broken:
-            return Verdict("pass")
-        log.info("합친 코드에서 새로 실패함: %s", ", ".join(broken))
-        why = f"충돌은 풀렸지만 합친 코드에서 새로 실패함: {', '.join(broken)}\n{run.output}"
-        return Verdict("retry", why)
+        explanation = text
+        return Verdict("pass")
 
     def ready(attempts: int) -> ConflictFix:
-        """마지막 회차가 통과했으면 그것, 아니면 충돌만 푼 첫 회차로 되돌린 것."""
-        last = solved[-1]
-        if last.broken:
-            last = solved[0]
-            repo.reset_worktree(merged)
-            repo.apply_patch(merged, last.patch.encode())
         _save_places(store, budget.repo, merged, marked, used[-1] if used else models.light)
-        changed = {e.path for e in parse_porcelain(repo.status(merged))}
         return replace(
-            outcome("ready", attempts, "", last.text),
-            extra=tuple(sorted(changed - set(files))), tests=last.run.passed_count,
-            broken=last.broken,
-            untested=format_test_line(last.run) if last.run.status in _UNTESTED else "",
-        )  # fmt: skip
+            outcome("ready", attempts, "", explanation), changed=scope.track_changes(merged)
+        )
 
     policy = LoopPolicy(
         max_attempts=max_attempts, may_call=budget.may_call(PrScope()),
@@ -358,7 +309,7 @@ def resolve(
         reused = _reuse(store, budget.repo, merged, files)
         if reused:
             log.info("앞서 푼 같은 충돌의 답을 씀: %d곳 중 %d곳", conflict.places, reused)
-        if reused and not left():
+        if reused and not left() and not conflict.notes:
             verdict = check("")
             if verdict.status == "pass":
                 return ready(0)
@@ -371,11 +322,11 @@ def resolve(
     except _Cancelled:
         return None
     except _CapHit as e:
-        return ready(len(used)) if solved else outcome("budget", len(used), str(e))
+        return outcome("budget", len(used), str(e))
     attempts, detail = final.get("attempt", 0), final.get("detail", "")
-    if solved:
-        return ready(attempts)
     match final["outcome"]:
+        case "accepted":
+            return ready(attempts)
         case "dropped":
             return outcome("dropped", attempts, detail)
         case "budget":
@@ -390,7 +341,7 @@ def save_attempt(
     """결과를 `fix_attempts`에 저장하고 그 id를 붙인다. merge_base 자리에는 합친 대상 브랜치의
     커밋을 적는다. 패치는 충돌 표시가 든 임시 커밋과의 차이다."""
     ready = fix.ready
-    hashes = file_hashes(merged, (*fix.files, *fix.extra))
+    hashes = file_hashes(merged, fix.changed)
     attempt_id = store.save_fix_attempt(FixAttempt(
         repo=job.repo, pr_number=job.pr_number, head_sha=job.head_sha,
         merge_base=conflict.base_sha, bundle=CONFLICT_BUNDLE, status=fix.status,

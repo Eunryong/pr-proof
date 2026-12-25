@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from typing import Final, Literal
 
 from app.worker.config.base_config import BaseConfig
-from app.worker.core.bundle_pure import CONFLICT_BUNDLE
+from app.worker.core.bundle_pure import CONFLICT_BUNDLE, TESTS_BUNDLE
 from app.worker.core.markdown_pure import code_fence, inline_code
 from app.worker.core.violation_pure import Violation
 from app.worker.env.plan_pure import BaseRun
@@ -25,6 +25,7 @@ from app.worker.fix.fix_pure import MechanicalFix
 from app.worker.fix.merged_fix_pure import CarriedFrom
 from app.worker.fix.model_fix_pure import ModelFix
 from app.worker.fix.proposal_pure import ProposalResult
+from app.worker.fix.test_fix_pure import TestFix
 from app.worker.lang.install_pure import InstallFailureKind
 from app.worker.rules.doc_rules_pure import (
     DocRules,
@@ -54,6 +55,7 @@ MAX_LISTED: Final = 10
 MAX_RULES: Final = 30
 MAX_TEXT_CHARS: Final = 300
 MAX_PATCH_CHARS: Final = 6000
+_COMMITTED: Final = (CONFLICT_BUNDLE, TESTS_BUNDLE)  # 수정안 PR 없이 커밋으로 올리는 묶음
 NO_RULES: Final = (
     "규칙 문서가 없어 규칙을 확인하지 않음 (`CONTRIBUTING.md`나 `README.md`에 적으면 확인합니다)"
 )
@@ -102,7 +104,7 @@ class FixView:
     size_capped: int  # 크기 상한으로 수정안에 넣지 못한 위반 수 (11.2 D6)
     state: FixState
     number: int | None = None  # merged·open·rejected의 수정안 PR 번호
-    fix: ModelFix | MechanicalFix | ConflictFix | None = None  # state가 done일 때
+    fix: ModelFix | MechanicalFix | ConflictFix | TestFix | None = None  # state가 done일 때
     proposal: ProposalResult | None = None
     patch: str = ""  # 검증을 통과한 패치 (`fix_attempts`). 수정안 PR을 열지 못했을 때 보인다
 
@@ -382,6 +384,36 @@ def conflict_lines(view: FixView | None) -> list[str]:
     return [f"{FAILED} 충돌 해결 커밋을 올리지 못함: {proposal.reason}"]
 
 
+def test_fix_lines(view: FixView | None) -> list[str]:
+    """실패한 테스트를 고친 결과 (4.13). 끝내 고치지 못했으면 원인을 적는다."""
+    if view is None:
+        return []
+    fix, proposal = view.fix, view.proposal
+    if view.state == "approval":
+        return [f"`/fix {TESTS_BUNDLE}`을 달면 실패한 테스트를 고칩니다"]
+    if not isinstance(fix, TestFix):
+        return ["실패의 원인을 찾아 고치는 중"]
+    cause = f"원인: {inline_code(fix.cause, MAX_TEXT_CHARS)}" if fix.cause else ""
+    if fix.ready:
+        if proposal is None:
+            return ["고친 커밋을 올리는 중"]
+        if proposal.commit:
+            return [f"{OK} 실패한 테스트를 고침: 커밋 {proposal.commit}", cause]
+        return [f"{FAILED} 고친 커밋을 올리지 못함: {proposal.reason}", cause]
+    if not fix.tries:
+        why = _FIX_FAILED["budget"] if fix.status == "budget" else fix.detail
+        return [f"{FAILED} 고치지 못함: {inline_code(why, MAX_TEXT_CHARS)}"]
+    lines = [f"{FAILED} {fix.attempts}번 고쳐 봤지만 통과하지 못함"]
+    if cause:
+        lines.append(cause)
+    if fix.left and fix.left != fix.failed:
+        lines += [
+            "마지막에 남은 실패",
+            *_listed([inline_code(t, MAX_TEXT_CHARS) for t in fix.left]),
+        ]
+    return lines
+
+
 def fix_lines(fixes: Mapping[str, FixView]) -> list[str]:
     lines: list[str] = []
     for bundle, view in fixes.items():
@@ -491,11 +523,12 @@ def render_result(
         head_sha,
         carried_lines(carried),
         [*run_lines(run, base.memory_gb if base else MEMORY_LIMIT_GB), *env_lines(env)],
+        test_fix_lines((fixes or {}).get(TESTS_BUNDLE)),
         rule_lines(doc_rules, pr, decisions),
         description_lines(description),
         issue_lines(issues),
         conflict_lines((fixes or {}).get(CONFLICT_BUNDLE)),
-        fix_lines({b: v for b, v in (fixes or {}).items() if b != CONFLICT_BUNDLE}),
+        fix_lines({b: v for b, v in (fixes or {}).items() if b not in _COMMITTED}),
         _config_lines(base),
     )
 

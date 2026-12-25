@@ -10,7 +10,7 @@
 - 저장소에 맞는 도구(언어, 빌드·테스트·린트 도구와 명령)는 모델이 정하고, 프로그램은 그것을 필요할 때 설치해 캐시하고 샌드박스에서 돌린다(DESIGN 2.3, pr-proof#107). 코드에 도구·판·해시의 목록과 손으로 짠 언어 프로필을 두지 않는다.
 - 지금 코드에 남은 고정(`toolcache.TOOLS`, `tools_pure.TOOL_LIST`, `lang/python.py`)은 지킬 규칙이 아니라 없앨 대상이다(DESIGN 12.2, 13절 7단계). 못 돌리는 저장소가 나왔을 때 목록에 도구나 해시를 더하기, 언어 프로필을 하나 더 짜기, 결과 코멘트의 글만 고치기를 해법으로 내지 않는다. "돌릴 수 없다"로 끝내지 않고 돌리는 길을 만든다(필요한 것을 설치하기, 저장소에 없는 CI·빌드 설정을 넣는 PR을 올리기). 보안의 경계가 정해지지 않았으면 그것을 주인에게 묻는다(DESIGN 11.3). 목록을 지킬 이유로 쓰지 않는다.
 - 웹(api)과 worker는 메모리를 공유하지 않는다. 넘길 값은 `app/shared/job_pure.py`의 `PRJob`으로만, 상태는 Redis(임시)·SQLite(영구)에 둔다.
-- PR에서 온 코드와 모델이 쓴 코드(수정안, 검사기, 만든 테스트)는 Docker 샌드박스에서만 실행한다. 호스트에서 대상 리포의 pytest를 돌리지 않는다. 모델에게 샌드박스를 준다는 것은 그 안에서 명령을 자유롭게 실행할 권한을 준다는 뜻이다(`run_command`). 호스트에서 도는 명령 실행 도구(CLI의 Bash)는 주지 않고, 샌드박스에 비밀값을 넣지 않는다. 이 도구를 받는 단계는 환경 처방 정하기(`env/workbench.py`, base만, 프록시로만 밖에 닿음), 위반 판단, 수정 작성, 충돌 해결(`env/shell.py`, PR의 코드라 네트워크 없음)이다(DESIGN 8.4).
+- PR에서 온 코드와 모델이 쓴 코드(수정안, 검사기, 만든 테스트)는 Docker 샌드박스에서만 실행한다. 호스트에서 대상 리포의 pytest를 돌리지 않는다. 모델에게 샌드박스를 준다는 것은 그 안에서 명령을 자유롭게 실행할 권한을 준다는 뜻이다(`run_command`). 호스트에서 도는 명령 실행 도구(CLI의 Bash)는 주지 않고, 샌드박스에 비밀값을 넣지 않는다. 이 도구를 받는 단계는 환경 처방 정하기(`env/workbench.py`, base만, 프록시로만 밖에 닿음), 위반 판단, 수정 작성, 충돌 해결, 테스트 수정(`env/shell.py`, PR의 코드라 네트워크 없음)이다(DESIGN 8.4).
 - 대상 리포의 설정과 규칙은 PR head가 아니라 base 브랜치에서 읽는다.
 - 비밀값은 코드·환경변수에 넣지 않는다. `app/shared/config.py`의 파일 읽기 함수로만 접근한다.
 - subprocess에는 최소 환경만 넘긴다.
@@ -59,7 +59,7 @@ BACKLOG.md 형식:
 ## 지금의 방향과 상태
 
 - 원칙(DESIGN 2절): 모델이 일을 쥐고, 프로그램(저장소의 도구, 검사기, 샌드박스 테스트)은 모델이 필요할 때 부르는 도구다. 프로그램이 모델 밖에서 하는 것은 올리기 직전의 출구 검사와 경계(샌드박스, 허용 범위, 비밀값, 호출·시간·크기 상한)다. 머지는 사람이 한다.
-- PR 하나의 순서: 작성자 확인(가드레일) → 대상 브랜치와의 충돌 해결(있을 때만, 원래 PR의 브랜치에 커밋으로 올리고 끝낸다. 검사는 올린 커밋에서 한다, DESIGN 4.12) → 규칙 읽기(모델, base의 문서와 도구 설정) → 규칙마다 확인 방법(저장소의 도구 / 모델이 쓴 검사기 / 모델 판단) → 위반 찾기(도구와 검사기) → 환경 준비(모델이 base를 읽고 샌드박스에서 돌려 보며 정한 환경, 저장한 것이 있으면 다시 씀) → 모델 판단 → 테스트 기준선 → 수정 판단(정해진 것은 프로그램, 나머지는 모델) → 수정 작성 → 출구 검사 → 수정안 PR과 결과 코멘트.
+- PR 하나의 순서: 작성자 확인(가드레일) → 대상 브랜치와의 충돌 해결(있을 때만, 원래 PR의 브랜치에 커밋으로 올리고 끝낸다. 검사는 올린 커밋에서 한다, DESIGN 4.12) → 규칙 읽기(모델, base의 문서와 도구 설정) → 규칙마다 확인 방법(저장소의 도구 / 모델이 쓴 검사기 / 모델 판단) → 위반 찾기(도구와 검사기) → 환경 준비(모델이 base를 읽고 샌드박스에서 돌려 보며 정한 환경, 저장한 것이 있으면 다시 씀) → 모델 판단 → 테스트 기준선(실패하면 원인을 찾아 최대 3번 고치고 원래 PR에 커밋, DESIGN 4.13) → 수정 판단(정해진 것은 프로그램, 나머지는 모델) → 수정 작성 → 출구 검사 → 수정안 PR과 결과 코멘트.
 - 수정 작성(DESIGN 4.7)은 모델이 한 호출 안에서 한다: 있던 테스트가 위반 줄을 실행하지 않으면 테스트(`tests/test_pipeline_<이름>.py`)를 먼저 쓰고, 도구 `run_tests`(샌드박스)와 `check_rules`(검사기), 샌드박스의 명령 실행 `run_command`로 돌려 보며 고치고 다시 확인한다.
 - 테스트 기준선(DESIGN 4.5)은 `plan_env` node에서 모델이 정한 것으로 돈다. 언어나 파일 이름으로 프로그램이 길을 가르지 않는다. 모델이 파이프라인의 Python 실행 방법(`python_builtin`)을 고른 저장소는 `lang/python.py`(pytest, coverage.py)로 돌고, 나머지는 환경 처방의 층 위에서 묶음(`units`)마다 빌드·테스트한다(`env/use.py`). 의존성 층의 입력은 base의 것이고 믿는 작성자의 PR이 바꿨을 때만 PR의 것을 쓴다. 처방으로 돈 저장소는 린트 단계를 아직 돌리지 않는다(DESIGN 12.2). 수정은 같은 처방으로 확인하고, 실행한 줄을 잴 수 없어 만든 테스트가 고치기 전과 후에 모두 통과하면 받아들이고 "확인 못 함"을 적는다(DESIGN 4.8).
 - 출구 검사(DESIGN 4.8)는 프로그램이 같은 검사를 한 번 더 돌린다: 허용 범위, 비밀값, 설명 확인, 규칙 재검사, 만든 테스트의 조건(고치기 전 통과, 위반 줄 실행, 겹치지 않음, 고친 뒤 통과, 빈 테스트 아님), 테스트, 크기. 맞지 않는 만든 테스트는 그 파일만 뺀다.
@@ -126,7 +126,7 @@ tests/          코드와 같은 이름의 폴더 (tests/api, tests/worker, test
 
 - 맨 위(뼈대): 진입점(`main.py`), 작업 흐름(`graph.py`, `flow_state.py`, `flow_nodes.py`, LangGraph), 작업 종류(`update.py`: 규칙 검사, `command.py`와 `command_pure.py`: PR 코멘트 명령, `feedback_job.py`: 리뷰 코멘트 작업과 머지 뒤 스레드 해결), 가드레일(`guard.py`), 재시도와 실패 기록(`retry.py`), 작업이 쓰는 의존 객체(`deps.py`), 시작 점검(`preflight.py`), 단계의 결과를 기록으로 바꾸기(`records.py`), 수동 명령(`cli.py`: reindex, eval). 단계를 부르기만 한다
 - `rules/`: 규칙 경로(`doc_rules.py`) → 규칙 읽기(`rules.py`) → 검사 방법 정하기(`checkers.py`: 도구 설정의 규칙 묶음, 문서 규칙의 도구 선택, 검사기 작성) → 위반 찾기(`detect.py`) · 모델의 직접 판단(`judge.py`) · PR 단위 확인(`pr_check.py`, 알리기만) · PR 설명 확인(`pr_description.py`) · 이슈 확인(`linked_issues.py`)
-- `fix/`: 수정 판단(`decide.py`) → 기계적 수정(`mechanical_fix.py`) · 모델 수정(`model_fix.py`: 수정 작성과 도구 둘의 구현, 출구 검사) · 대상 브랜치와의 충돌 해결(`conflict.py`, 올리기는 `proposal.push_conflict_commit`) · 허용 범위(`scope.py`) → 수정안 PR(`proposal.py`). 만든 테스트의 판정은 `app/worker/testing/generated_tests_pure.py`, 만든 테스트의 자리는 `scope_pure.is_generated_test`
+- `fix/`: 수정 판단(`decide.py`) → 기계적 수정(`mechanical_fix.py`) · 모델 수정(`model_fix.py`: 수정 작성과 도구 둘의 구현, 출구 검사) · 대상 브랜치와의 충돌 해결(`conflict.py`, 올리기는 `proposal.push_conflict_commit`) · 실패한 테스트 고치기(`test_fix.py`, 올리기는 `proposal.push_test_fix`) · 허용 범위(`scope.py`) → 수정안 PR(`proposal.py`). 만든 테스트의 판정은 `app/worker/testing/generated_tests_pure.py`, 만든 테스트의 자리는 `scope_pure.is_generated_test`
 - `feedback/`: 리뷰 코멘트 가리기(`feedback_triage.py`)와 답글 만들기(`feedback_report_pure.py`). 코멘트 작업의 흐름은 맨 위의 `feedback_job.py`다. 뼈대를 import하지 않는다
 - `report/`: 결과 코멘트 만들기(`report.py` 하나. 성공과 실패만 적는다, DESIGN 4.9). 다른 단계를 읽기만 하고 뼈대만 부른다
 - `evaluation/`: 평가 세트 실행(`evaluation.py`)과 결과·기준선 비교(`eval_run_pure.py`)
@@ -145,7 +145,7 @@ tests/          코드와 같은 이름의 폴더 (tests/api, tests/worker, test
 
 **순수 모듈.** 이름이 `_pure.py`로 끝나는 모듈은 바깥에 손대지 않는다: 파일, 프로세스, 네트워크, Redis, DB 연결을 쓰지 않고 받은 값으로 계산만 한다(데이터 정의, 판정, 프롬프트 만들기, 답 읽기). 순수 모듈은 그것이 속한 단계 폴더나 공용 폴더에 두고(`app/worker/fix/fix_decision_pure.py`, `app/worker/git/git_pure.py`), 어느 한 폴더에 속하지 않으면서 여러 단계가 쓰는 데이터 정의와 도구만 `app/worker/core/`에 둔다(`app/worker/core/bundle_pure.py`). 웹과 워커가 같이 쓰면 `app/shared/`, 웹만 쓰면 `app/api/`. `app/worker/` 맨 위의 순수 모듈은 `command_pure.py` 하나다.
 
-같은 폴더에 같은 이름의 실행 코드 `x.py`가 있는 순수 모듈: `command_pure`, `env/install_pure`, `env/plan_pure`, `env/run_pure`, `env/use_pure`, `sandbox/egress_pure`, `feedback/feedback_triage_pure`, `fix/conflict_pure`, `fix/model_fix_pure`, `fix/proposal_pure`, `fix/scope_pure`, `rules/diff_batches_pure`, `rules/doc_rules_pure`, `rules/judge_pure`, `rules/linked_issues_pure`, `rules/pr_check_pure`, `rules/pr_description_pure`, `rules/run_check_pure`, `store/records_pure`. 아래는 주로 부르는 실행 코드와 이름이 다른 것이다.
+같은 폴더에 같은 이름의 실행 코드 `x.py`가 있는 순수 모듈: `command_pure`, `env/install_pure`, `env/plan_pure`, `env/run_pure`, `env/use_pure`, `sandbox/egress_pure`, `feedback/feedback_triage_pure`, `fix/conflict_pure`, `fix/model_fix_pure`, `fix/proposal_pure`, `fix/scope_pure`, `fix/test_fix_pure`, `rules/diff_batches_pure`, `rules/doc_rules_pure`, `rules/judge_pure`, `rules/linked_issues_pure`, `rules/pr_check_pure`, `rules/pr_description_pure`, `rules/run_check_pure`, `store/records_pure`. 아래는 주로 부르는 실행 코드와 이름이 다른 것이다.
 
 | 실행 코드 | 순수 모듈 |
 | --- | --- |

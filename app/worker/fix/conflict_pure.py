@@ -12,7 +12,6 @@ from app.worker.core.prompt_text_pure import load
 from app.worker.fix.scope_pure import GITHUB_DIR, ScopePolicy
 from app.worker.git.git_pure import REGULAR_FILE_MODES, MergedTree
 from app.worker.model.mcp_pure import COMMAND_TOOL_NAME, TOOL_NAMES
-from app.worker.testing.test_run_pure import TestRun
 
 ConflictStatus = Literal["ready", "failed", "dropped", "budget", "refused"]
 
@@ -20,8 +19,8 @@ STATE_TYPES: Final = (
     ("app.worker.fix.conflict_pure", "Conflict"),
     ("app.worker.fix.conflict_pure", "ConflictFix"),
 )
-# 충돌한 파일의 내용만 바꾼다. 테스트 파일도 충돌할 수 있어 막지 않는다
-CONFLICT_POLICY: Final = ScopePolicy(modify_only=True, protect_tests=False, protect_github=True)
+# 충돌한 파일만 바꾼다(허용 목록). 한쪽이 지우거나 옮긴 파일이면 지울 수도 있다
+CONFLICT_POLICY: Final = ScopePolicy(modify_only=False, protect_tests=False, protect_github=True)
 _TEXT_CONFLICT: Final = "CONFLICT (contents)"
 _START: Final = re.compile(r"^<{7}(?: |$)", re.MULTILINE)
 _PLACE: Final = re.compile(
@@ -49,6 +48,7 @@ class Conflict:
     files: tuple[str, ...]
     places: int = 0  # 충돌한 곳의 수. 셀 수 없으면 0
     unsupported: str = ""
+    notes: tuple[str, ...] = ()  # 내용이 아닌 충돌(한쪽이 지움, 이름 변경 등)의 종류와 파일
 
 
 @dataclass(frozen=True)
@@ -60,10 +60,7 @@ class ConflictFix:
     models: tuple[str, ...] = ()
     attempts: int = 0
     reused: int = 0  # 앞서 푼 같은 충돌의 답을 쓴 곳의 수
-    extra: tuple[str, ...] = ()  # 합친 뒤 실패한 것을 고치려고 바꾼 충돌하지 않은 파일
-    tests: int = 0  # 합친 코드에서 통과한 테스트 수
-    broken: tuple[str, ...] = ()  # 합친 뒤 새로 실패했고 고치지 못한 것
-    untested: str = ""  # 합친 코드의 테스트를 돌리지 못한 까닭
+    changed: tuple[str, ...] = ()  # 모델이 바꾼 파일. git이 합쳐 둔 그대로가 맞으면 비어 있다
     attempt_id: int | None = None
 
     @property
@@ -81,10 +78,7 @@ class Side:
 
 
 def unsupported(merged: MergedTree) -> str:
-    """모델에게 맡기지 않는 충돌이면 그 까닭. 두 쪽이 같은 글 파일의 내용을 바꾼 것만 맡긴다."""
-    others = sorted({kind for kind, _ in merged.problems if kind != _TEXT_CONFLICT})
-    if others:
-        return f"파일 내용의 충돌이 아님: {', '.join(others)}"
+    """풀지 않는 충돌이면 그 까닭."""
     if not merged.files:
         return "충돌한 파일을 알 수 없음"
     if merged.modes - REGULAR_FILE_MODES:
@@ -92,6 +86,13 @@ def unsupported(merged: MergedTree) -> str:
     if any(f.startswith(GITHUB_DIR) for f in merged.files):
         return "`.github/` 파일이 충돌함"
     return ""
+
+
+def other_conflicts(merged: MergedTree) -> tuple[str, ...]:
+    """내용이 아닌 충돌마다 종류와 파일."""
+    return tuple(
+        f"{kind}: {', '.join(paths)}" for kind, paths in merged.problems if kind != _TEXT_CONFLICT
+    )
 
 
 def count_places(text: str) -> int:
@@ -176,30 +177,19 @@ def leftover(text: str, sides: Sequence[str]) -> int:
     return (marks(text) - original).total()
 
 
-def broken_by_merge(run: TestRun, before: TestRun | None, line: str) -> tuple[str, ...]:
-    """합친 코드(run)에서 새로 실패한 것. before는 합치기 전 PR의 실행이고, 거기서도 실패한 것은
-    뺀다. 실패한 테스트의 이름이 없으면(빌드 실패 등) line이 그 실패의 이름이다."""
-    if run.ok:
-        return ()
-    if run.report is None or not run.report.failed_tests:
-        same = before is not None and before.status == run.status
-        return () if same else (line,)
-    known = before.report.failed_tests if before is not None and before.report is not None else ()
-    return tuple(t for t in run.report.failed_tests if t not in known)
-
-
-def tests_lost(first: TestRun, now: TestRun) -> bool:
-    """실패한 것을 고친다면서 테스트를 없애거나 건너뛰게 했는지."""
-    a, b = first.report, now.report
-    return a is not None and (b is None or b.total < a.total or b.skipped > a.skipped)
-
-
 def build_prompt(
-    files: Sequence[str], sides: Sequence[Side], *, max_chars: int, feedback: Sequence[str] = ()
+    files: Sequence[str],
+    sides: Sequence[Side],
+    *,
+    max_chars: int,
+    feedback: Sequence[str] = (),
+    notes: Sequence[str] = (),
 ) -> str:
     """사용자 메시지. 모두 자료다. 두 쪽의 diff가 max_chars를 넘으면 빼고, 모델이 파일의 충돌
     표시와 저장소를 읽게 한다."""
     data = ["충돌한 파일:", *(f"- {f}" for f in files)]
+    if notes:
+        data += ["", "내용이 아닌 충돌 (git의 종류와 파일):", *(f"- {n}" for n in notes)]
     with_diff = sum(len(s.diff) for s in sides) <= max_chars
     for side in sides:
         data += ["", f"{side.label}의 커밋:", side.commits or "(없음)"]
@@ -217,7 +207,9 @@ def build_prompt(
 
 
 PROMPT_VERSION: Final = prompt_version(
-    SYSTEM_PROMPT, {}, build_prompt(["f"], [Side("s", "c", "d")], max_chars=1, feedback=["x"])
+    SYSTEM_PROMPT,
+    {},
+    build_prompt(["f"], [Side("s", "c", "d")], max_chars=1, feedback=["x"], notes=["n"]),
 )
 
 

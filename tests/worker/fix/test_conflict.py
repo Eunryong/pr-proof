@@ -15,14 +15,12 @@ from app.worker.git import repo
 from app.worker.git.github import GitHub
 from app.worker.store.budget import CallBudget
 from app.worker.store.state import Store
-from app.worker.testing.test_run_pure import StepRun, TestReport, TestRun
 
 from ...redis_stand_ins import MemoryKeys
 from ..git.test_github import FakeGh
 
 BASE_TEXT = "one\ntwo\nthree\n"
 SOLVED = "one\nTWO base\nthree\n"
-OK = TestRun(test=StepRun("t", 0), verdict="passed", report=TestReport(passed=5, total=5))
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -81,15 +79,16 @@ def test_a_missing_target_branch_is_a_git_error(pr) -> None:
         conflict.find(pr.worktree, pr.head, "gone")
 
 
-def test_a_deleted_file_is_found_but_not_supported(pr) -> None:
+def test_a_deleted_file_is_found_and_given_to_the_model(pr) -> None:
     _git(pr.remote, "checkout", "-q", "-b", "deleted", pr.old_base)
     _git(pr.remote, "rm", "-q", "app.py")
     _git(pr.remote, "commit", "-q", "-m", "지움")
     found = conflict.find(pr.worktree, pr.head, "deleted")
-    assert found is not None and "modify/delete" in found.unsupported
+    assert found is not None and not found.unsupported
+    assert "modify/delete" in found.notes[0]
 
 
-def _resolve(pr, side: Path, text: str, runs: list[TestRun], known=None, extra: str = ""):
+def _resolve(pr, side: Path, text: str, extra: str = ""):
     """app.py를 text로 바꾼 회차를 저장해 두고 한 회차만 돌린다."""
     found = conflict.find(pr.worktree, pr.head, "main")
     models = ModelSettings()
@@ -111,55 +110,35 @@ def _resolve(pr, side: Path, text: str, runs: list[TestRun], known=None, extra: 
         found, merged=side, head_sha=pr.head, store=pr.store,
         budget=CallBudget(pr.store, "o/r", 1, pr.head, CallSettings()), models=models,
         max_attempts=1, generation=0,
-        tools=conflict.ConflictTools(
-            no_model, lambda: runs.pop(0), lambda: known or OK, max_diff_chars=1000
-        ),
+        tools=conflict.ConflictTools(no_model, max_diff_chars=1000),
     )  # fmt: skip
     return found, fix
 
 
-def test_a_resolved_conflict_passes_with_the_merged_tests(pr) -> None:
+def test_a_resolved_conflict_is_ready(pr) -> None:
     with conflict.merged_worktree(pr.worktree, pr.head, pr.tip) as (side, _):
         assert (side / "other.py").exists() and "<<<<<<<" in (side / "app.py").read_text()
-        _, fix = _resolve(pr, side, SOLVED, [OK])
-    assert fix.ready and fix.tests == 5 and fix.explanation == "두 쪽을 합침"
+        _, fix = _resolve(pr, side, SOLVED)
+    assert fix.ready and fix.changed == ("app.py",) and fix.explanation == "두 쪽을 합침"
 
 
-def test_leftover_markers_fail_before_the_tests_run(pr) -> None:
+def test_leftover_markers_fail(pr) -> None:
     with conflict.merged_worktree(pr.worktree, pr.head, pr.tip) as (side, _):
-        _, fix = _resolve(pr, side, "one\n=======\nTWO base\nthree\n", [])
+        _, fix = _resolve(pr, side, "one\n=======\nTWO base\nthree\n")
     assert fix.status == "failed" and "충돌 표시" in fix.detail
 
 
-def test_changing_another_file_is_dropped(pr) -> None:
+def test_changing_another_file_is_refused(pr) -> None:
     with conflict.merged_worktree(pr.worktree, pr.head, pr.tip) as (side, _):
-        _, fix = _resolve(pr, side, SOLVED, [], extra="other.py")
-    assert fix.status == "dropped" and "other.py" in fix.detail
-
-
-def test_a_failure_that_stays_keeps_the_solved_conflict_and_is_named(pr) -> None:
-    report = TestReport(passed=4, failed=1, total=5, failed_tests=("t1",))
-    failed = TestRun(test=StepRun("t", 1), verdict="failed", report=report)
-    with conflict.merged_worktree(pr.worktree, pr.head, pr.tip) as (side, _):
-        _, new = _resolve(pr, side, SOLVED, [failed])
-        assert (side / "app.py").read_text() == SOLVED
-        repo.reset_worktree(side)
-        _, known = _resolve(pr, side, SOLVED, [failed], known=failed)
-    assert new.ready and new.broken == ("t1",)
-    assert known.ready and known.broken == ()
-
-
-def test_a_stopped_run_returns_nothing(pr) -> None:
-    stopped = TestRun(test=StepRun("t", None, cancelled=True))
-    with conflict.merged_worktree(pr.worktree, pr.head, pr.tip) as (side, _):
-        assert _resolve(pr, side, SOLVED, [stopped])[1] is None
+        _, fix = _resolve(pr, side, SOLVED, extra="other.py")
+    assert fix.status == "failed" and "other.py" in fix.detail
 
 
 def test_the_delivered_commit_merges_cleanly_into_the_target_branch(pr) -> None:
     gh = FakeGh(head=pr.head)
     gh.head_ref = "feature"
     with conflict.merged_worktree(pr.worktree, pr.head, pr.tip) as (side, _):
-        found, fix = _resolve(pr, side, SOLVED, [OK])
+        found, fix = _resolve(pr, side, SOLVED)
         fix = conflict.save_attempt(pr.store, pr.job, found, fix, side)
     # 전달은 새로 합친 worktree에 저장한 패치를 적용해서 한다
     with conflict.merged_worktree(pr.worktree, pr.head, pr.tip) as (side, _):

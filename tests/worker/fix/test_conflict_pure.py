@@ -34,14 +34,12 @@ def test_parse_merge_tree_keeps_conflicts_and_drops_auto_merges() -> None:
 @pytest.mark.parametrize(
     "merged",
     [
-        _merged(kind="CONFLICT (modify/delete)"),
-        _merged(kind="CONFLICT (binary)"),
         _merged(modes=("120000",)),
         _merged(files=(".github/workflows/ci.yml",)),
         MergedTree("t", (), frozenset(), ((CONTENTS, ()),)),
     ],
 )
-def test_only_text_conflicts_are_given_to_the_model(merged: MergedTree) -> None:
+def test_conflicts_that_are_not_given_to_the_model(merged: MergedTree) -> None:
     assert unsupported(merged)
 
 

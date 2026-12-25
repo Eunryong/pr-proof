@@ -34,8 +34,8 @@ def fix_unsupported_message(word: str, arg: str) -> str:
     target = f"{word} {arg}".strip()
     return (
         f"> {target}\n\n`{target}`는 지원하지 않습니다. "
-        "`/fix`, `/fix conflict`(충돌 해결), `/fix mechanical`(도구의 자동 수정), "
-        "`/fix model`(모델 수정)을 쓸 수 있습니다."
+        "`/fix`, `/fix conflict`(충돌 해결), `/fix tests`(실패한 테스트), "
+        "`/fix mechanical`(도구의 자동 수정), `/fix model`(모델 수정)을 쓸 수 있습니다."
     )
 
 

@@ -19,9 +19,10 @@ GREP: Final = "grep"
 GLOB: Final = "glob"
 WRITE_FILE: Final = "write_file"
 EDIT_FILE: Final = "edit_file"
+DELETE_FILE: Final = "delete_file"
 
 READ_TOOL_NAMES: Final[frozenset[str]] = frozenset({READ_FILE, GREP, GLOB})
-WRITE_TOOL_NAMES: Final[frozenset[str]] = frozenset({WRITE_FILE, EDIT_FILE})
+WRITE_TOOL_NAMES: Final[frozenset[str]] = frozenset({WRITE_FILE, EDIT_FILE, DELETE_FILE})
 FILE_TOOL_NAMES: Final[frozenset[str]] = READ_TOOL_NAMES | WRITE_TOOL_NAMES
 
 MAX_TOOL_RESULT_CHARS: Final = 16000
@@ -130,6 +131,18 @@ WRITE_TOOL_SCHEMAS: Final[tuple[dict[str, object], ...]] = (
                 },
             },
             "required": ["path", "old_string", "new_string"],
+            "additionalProperties": False,
+        },
+    ),
+    _fn(
+        DELETE_FILE,
+        "작업 폴더 안의 파일 하나를 지운다. 폴더 밖 경로나 심볼릭 링크는 거부된다.",
+        {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "작업 폴더 기준 상대 경로"},
+            },
+            "required": ["path"],
             "additionalProperties": False,
         },
     ),
