@@ -268,12 +268,12 @@ def _conflict(**view) -> str:
 
 def test_conflict_line_says_solved_or_which_file_is_left() -> None:
     solved = ConflictFix("ready", ("a.tsx",))
-    text = _conflict(state="done", fix=solved, proposal=ProposalResult(number=9))
-    assert "✅ 충돌 1곳 해결: 수정안 #9" in text
+    text = _conflict(state="done", fix=solved, proposal=ProposalResult(commit="c" * 40))
+    assert f"✅ 충돌 1곳 해결: 커밋 {'c' * 40}" in text
     failed = ConflictFix("failed", ("a.tsx",), detail="긴 까닭")
     text = _conflict(state="done", fix=failed)
     assert "❌ 충돌을 풀지 못함: `a.tsx`" in text and "긴 까닭" not in text
-    assert "❌ 충돌 1곳: 수정안을 만드는 중" in _conflict(state="running")
+    assert "❌ 충돌 1곳: 푸는 중" in _conflict(state="running")
     assert "/fix conflict" in _conflict(state="approval")
     assert "충돌" not in render_result(PASSED, HEAD)
 

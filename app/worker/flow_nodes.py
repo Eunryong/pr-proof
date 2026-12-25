@@ -376,11 +376,11 @@ def fix_view(ctx: FlowContext, state: FlowState, bundle: str) -> FixView | None:
         patch = (attempt.patch or "") if attempt is not None else ""
         return FixView(**counts, state="done", fix=done, proposal=result, patch=patch)
     job, requested = state["job"], state.get(requested_key, False)
-    history, number = proposal.blocked_by_history(
-        ctx.store, job.repo, job.pr_number, bundle, job.head_sha
-    )
-    if bundle == CONFLICT and history == "merged":  # 머지한 뒤 대상 브랜치가 나아가 다시 충돌했다
-        history = ""
+    history, number = "", None
+    if bundle != CONFLICT:  # 충돌 해결은 수정안 PR이 없어 막을 이력도 없다
+        history, number = proposal.blocked_by_history(
+            ctx.store, job.repo, job.pr_number, bundle, job.head_sha
+        )
     # `/fix`로 다시 돌리면 이 커밋의 열린 수정안 PR을 같은 브랜치로 갱신한다
     if history and not (history == "open" and requested):
         return FixView(**counts, state=history, number=number)
@@ -424,6 +424,9 @@ def comment(ctx: FlowContext, state: FlowState) -> FlowState:
 def next_fix(ctx: FlowContext, state: FlowState) -> str:
     """코멘트 뒤: 바로 고칠 묶음이 있으면 그 수정, 승인을 기다릴 묶음이 있으면 대기."""
     if ctx.store.is_stale(state["job"]):
+        return END
+    pushed = state.get("proposals", {}).get(CONFLICT)
+    if pushed is not None and pushed.commit:  # 나머지는 올린 커밋의 검사가 한다
         return END
     for bundle in BUNDLES:
         view = fix_view(ctx, state, bundle)
@@ -538,21 +541,21 @@ def _known_failures(ctx: FlowContext, run: TestRun, env: EnvRef) -> frozenset[st
 
 
 def deliver_conflict(ctx: FlowContext, state: FlowState) -> FlowState:
-    """확인을 통과한 충돌 해결만 수정안 PR로 올린다 (4.12). 두 커밋을 새로 합치고 저장한 패치를
-    적용해 파일 해시를 맞춰 본 뒤 올린다."""
+    """확인을 통과한 충돌 해결만 원래 PR의 브랜치에 커밋으로 올린다 (4.12). 두 커밋을 새로
+    합치고 저장한 패치를 적용해 파일 해시를 맞춰 본 뒤 올린다."""
     fix, found = state["conflict_fix"], state["conflict"]
     if not fix.ready:
         return {}
     job = state["job"]
     fresh_worktree(ctx, job)
-    progress(ctx, job, "수정안 PR (충돌 해결)")
+    progress(ctx, job, "충돌 해결 커밋")
     with conflict.merged_worktree(ctx.worktree, job.head_sha, found.base_sha) as (merged, _):
         stored = model_fix.reapply(ctx.store, fix.attempt_id, merged)
         if isinstance(stored, str):
             result = ProposalResult(reason=stored)
         else:
-            result = proposal.open_conflict_proposal(
-                job, merged, ctx.store, ctx.github, found, fix, patch=stored.patch or ""
+            result = proposal.push_conflict_commit(
+                job, merged, ctx.github, found, fix, patch=stored.patch or ""
             )
     return {"proposals": {**state.get("proposals", {}), CONFLICT: result}}
 

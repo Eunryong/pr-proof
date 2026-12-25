@@ -79,12 +79,13 @@ def tests_line(count: int) -> str:
 
 @dataclass(frozen=True)
 class ProposalResult:
-    """제안 PR을 열었으면 number, 못 열었으면 reason."""
+    """제안 PR을 열었으면 number, 원래 PR에 커밋을 올렸으면(충돌 해결) commit, 못 했으면 reason."""
 
     number: int | None = None
     url: str = ""
     reason: str = ""
     updated: bool = False  # 같은 브랜치의 열린 제안을 새 커밋으로 바꿈
+    commit: str = ""
 
     @property
     def secret_blocked(self) -> bool:

@@ -592,8 +592,8 @@ def staged_tree(worktree: Path, paths: Sequence[str]) -> str:
 
 
 def push_commit(worktree: Path, sha: str, branch: str) -> None:
-    """커밋을 파이프라인 브랜치로 강제 푸시한다."""
-    _tree_git(worktree, *_COMMIT_SAFETY, "push", "--quiet", "--force", "origin",
+    """커밋을 원격 브랜치의 끝에 잇는다. 강제로 올리지 않아, 원격이 나아갔으면 GitError다."""
+    _tree_git(worktree, *_COMMIT_SAFETY, "push", "--quiet", "origin",
               f"{sha}:refs/heads/{branch}", network=True)  # fmt: skip
 
 

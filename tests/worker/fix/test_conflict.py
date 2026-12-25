@@ -164,20 +164,14 @@ def test_the_delivered_commit_merges_cleanly_into_the_target_branch(pr) -> None:
     with conflict.merged_worktree(pr.worktree, pr.head, pr.tip) as (side, _):
         stored = model_fix.reapply(pr.store, fix.attempt_id, side)
         assert not isinstance(stored, str)
-        result = proposal.open_conflict_proposal(
-            pr.job, side, pr.store, GitHub(gh), found, fix, patch=stored.patch, secrets=[]
+        result = proposal.push_conflict_commit(
+            pr.job, side, GitHub(gh), found, fix, patch=stored.patch, secrets=[]
         )
-    assert result.number is not None
-    branch = "pipeline/pr-1-fix-conflict"
-    assert _git(pr.remote, "show", f"{branch}:app.py") == SOLVED.strip()
-    parents = _git(pr.remote, "rev-list", "--parents", "-n", "1", branch).split()[1:]
+    assert _git(pr.remote, "rev-parse", "feature") == result.commit
+    assert _git(pr.remote, "show", "feature:app.py") == SOLVED.strip()
+    parents = _git(pr.remote, "rev-list", "--parents", "-n", "1", "feature").split()[1:]
     assert parents == [pr.head, pr.tip]
-    # 수정안을 병합 커밋으로 머지한 브랜치는 대상 브랜치와 충돌하지 않는다
-    _git(pr.remote, "checkout", "-q", "feature")
-    _git(pr.remote, "merge", "-q", "--no-ff", "-m", "m", branch)
     _git(pr.remote, "merge-tree", "--write-tree", "feature", "main")
-    assert gh.pulls[result.number]["base"] == "feature"
-    assert "병합 커밋으로 머지" in gh.pulls[result.number]["body"]
 
 
 def test_a_fork_gets_no_proposal(pr) -> None:
@@ -185,7 +179,7 @@ def test_a_fork_gets_no_proposal(pr) -> None:
     gh.head_repo = "someone/r"
     found = conflict_pure.Conflict("main", pr.tip, ("app.py",), 1)
     fix = conflict_pure.ConflictFix("ready", ("app.py",))
-    result = proposal.open_conflict_proposal(
-        pr.job, pr.worktree, pr.store, GitHub(gh), found, fix, patch="+x\n", secrets=[]
+    result = proposal.push_conflict_commit(
+        pr.job, pr.worktree, GitHub(gh), found, fix, patch="+x\n", secrets=[]
     )
     assert result.reason == proposal.FORK_NO_PR

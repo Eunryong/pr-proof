@@ -367,18 +367,19 @@ def conflict_lines(view: FixView | None) -> list[str]:
     if view is None:
         return []
     fix, proposal = view.fix, view.proposal
-    number = proposal.number if proposal is not None else view.number
-    if number is not None and view.state != "rejected":
-        return [f"{OK} 충돌 {view.targets}곳 해결: 수정안 #{number}"]
-    if isinstance(fix, ConflictFix) and view.state == "done":
+    if view.state == "approval":
+        return [f"{FAILED} 충돌 {view.targets}곳: `/fix {CONFLICT_BUNDLE}`을 달면 풉니다"]
+    if not isinstance(fix, ConflictFix):
+        return [f"{FAILED} 충돌 {view.targets}곳: 푸는 중"]
+    if not fix.ready:
         files = ", ".join(inline_code(f, MAX_TEXT_CHARS) for f in fix.files[:MAX_LISTED])
-        if fix.ready and proposal is not None:
-            return [f"{FAILED} 충돌 해결의 수정안 PR을 열지 못함: {proposal.reason}"]
-        if not fix.ready:
-            hint = f" ({_FIX_FAILED['budget']})" if fix.status == "budget" else ""
-            return [f"{FAILED} 충돌을 풀지 못함: {files}{hint}"]
-    lines = _fix_line(CONFLICT_BUNDLE, view)
-    return [f"{FAILED} 충돌 {view.targets}곳: {line}" for line in lines]
+        hint = f" ({_FIX_FAILED['budget']})" if fix.status == "budget" else ""
+        return [f"{FAILED} 충돌을 풀지 못함: {files}{hint}"]
+    if proposal is None:
+        return [f"{FAILED} 충돌 {view.targets}곳: 푸는 중"]
+    if proposal.commit:
+        return [f"{OK} 충돌 {view.targets}곳 해결: 커밋 {proposal.commit}"]
+    return [f"{FAILED} 충돌 해결 커밋을 올리지 못함: {proposal.reason}"]
 
 
 def fix_lines(fixes: Mapping[str, FixView]) -> list[str]:
