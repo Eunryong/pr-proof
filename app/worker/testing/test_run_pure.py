@@ -139,8 +139,13 @@ class TestRun:
 
     @property
     def failed_build(self) -> StepRun | None:
-        """처음 실패한 빌드 단계. 빌드 단계는 처음 실패에서 멈춘다."""
-        return next((s for s in self.build if s.exit_code != 0), None)
+        """처음 실패한 빌드 단계."""
+        return next(iter(self.failed_builds), None)
+
+    @property
+    def failed_builds(self) -> tuple[StepRun, ...]:
+        """실패한 빌드 단계 전부."""
+        return tuple(s for s in self.build if s.exit_code != 0)
 
     @property
     def cancelled(self) -> bool:
@@ -148,7 +153,9 @@ class TestRun:
 
     @property
     def output(self) -> str:
-        """상태를 설명하는 출력: 빌드가 실패했으면 그 단계의 것, 아니면 테스트 단계의 것."""
+        """상태를 설명하는 출력: 빌드가 실패했으면 실패한 단계마다의 것, 아니면 테스트 단계의 것."""
+        if len(self.failed_builds) > 1:
+            return "\n\n".join(f"[{s.name}]\n{s.output}" for s in self.failed_builds)
         step = self.failed_build or self.test
         return step.output if step is not None else ""
 

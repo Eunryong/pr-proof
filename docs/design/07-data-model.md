@@ -241,7 +241,7 @@ EnvRecipe
 ├─ overlays: Overlay            path, content, why. /opt/env/overlay/<path>에 쓴다
 ├─ env: (이름, 값)               빌드·테스트 단계의 환경 변수
 ├─ units: Unit(name, …)         빌드·테스트 묶음. 차례로, 묶음마다 새 컨테이너에서 돌린다
-│   ├─ build: Step(name, command)  차례로 돌리고 처음 실패에서 그 묶음을 멈춘다
+│   ├─ build: Step(name, command)  차례로 모두 돌리고, 하나라도 실패하면 test를 돌리지 않는다
 │   └─ test: TestStep | None       report는 junit(결과 파일 .pipeline-out/<이름>) 또는 exit
 └─ outputs                      빌드 산출물 폴더 (저장소 기준)
 ```

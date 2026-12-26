@@ -156,8 +156,8 @@ def _unit_lines(run: TestRun, memory_gb: float) -> list[str]:
             return [f"{FAILED} {name}테스트{count} 실패",
                     *_listed([inline_code(t, MAX_TEXT_CHARS) for t in failed])]  # fmt: skip
         case "build_failed":
-            step = run.failed_build
-            return [f"{FAILED} {name}빌드 실패{f': {inline_code(step.name, 100)}' if step else ''}"]
+            steps = ", ".join(inline_code(s.name, 100) for s in run.failed_builds)
+            return [f"{FAILED} {name}빌드 실패{f': {steps}' if steps else ''}"]
         case "no_tests" if run.units and all(u.scope for u in run.units):
             built = [u for u in run.units if u.build]
             return [f"{OK} 바뀐 파일에 닿는 테스트 없음{', 빌드 통과' if built else ''}"]

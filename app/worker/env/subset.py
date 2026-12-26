@@ -1,5 +1,5 @@
-"""바뀐 파일에 닿는 테스트만 돌리고, 읽는 파일이 모두 같은 묶음은 지난 통과를 다시 쓴다
-(docs/DESIGN.md 4.14)."""
+"""바뀐 파일에 닿는 테스트만 돌리고, 읽는 파일이 모두 같은 묶음은 지난 통과를 다시 쓴다.
+빌드는 묶음마다 항상 돌린다 (docs/DESIGN.md 4.14)."""
 
 import json
 import logging
@@ -95,8 +95,8 @@ def run_chosen(
     c: Chooser,
     run_units: Callable[[tuple[Unit, ...]], list[TestRun]],
 ) -> list[TestRun]:
-    """묶음마다 고른 것을 돌린 결과. 건너뛴 묶음은 넣지 않는다. 고른 실행이 결과를 내지 못하면
-    그 묶음을 전부 돌린다."""
+    """묶음마다 고른 것을 돌린 결과. 테스트를 돌리지 않는 묶음도 빌드는 돌린다. 고른
+    실행이 결과를 내지 못하면 그 묶음을 전부 돌린다."""
     blobs = repo.tree_blobs(worktree, "HEAD")
     files = tuple(blobs)
     changed = repo.changed_paths(worktree, c.since, "HEAD")
@@ -107,8 +107,11 @@ def run_chosen(
     for picked, m in zip(picks, maps, strict=True):
         name = picked.unit.name
         if picked.skip:
-            log.info("테스트 고르기 %s: 바뀐 것이 닿지 않아 돌리지 않음", name)
-            out.append(TestRun(verdict="no_tests", unit=name, scope=TestScope(0, picked.total)))
+            log.info("테스트 고르기 %s: 바뀐 것이 닿지 않아 빌드만 돌림", name)
+            built = _build(picked.unit, run_units)
+            out.append(replace(built, scope=TestScope(0, picked.total)))
+            if built.cancelled:
+                break
             continue
         unit = picked.narrowed(m.command)
         count = picked.total if picked.files is None else len(picked.files)
@@ -117,8 +120,13 @@ def run_chosen(
         reads |= {p for p in files if subset_pure.inside(p, m.paths)}
         key = subset_pure.content_key(plan_id, unit, reads, blobs)
         if (known := c.store.tested_unit(key)) is not None:
-            log.info("테스트 고르기 %s: 읽는 파일이 모두 같아 지난 통과를 씀", name)
-            out.append(_known(known, name, replace(scope, reused=True)))
+            log.info("테스트 고르기 %s: 읽는 파일이 모두 같아 지난 통과를 쓰고 빌드만 돌림", name)
+            built = _build(picked.unit, run_units)
+            passed = _known(known, name, replace(scope, reused=True))
+            ok = built.status == "no_tests"
+            out.append(replace(passed, build=built.build) if ok else replace(built, scope=scope))
+            if built.cancelled:
+                break
             continue
         log.info("테스트 고르기 %s: 테스트 파일 %d개 중 %d개", name, picked.total, count)
         run = run_units((unit,))[0]
@@ -133,6 +141,13 @@ def run_chosen(
         if run.cancelled:
             break
     return out
+
+
+def _build(unit: Unit, run_units: Callable[[tuple[Unit, ...]], list[TestRun]]) -> TestRun:
+    """묶음의 빌드 단계만 돌린 결과. 빌드 단계가 없는 묶음은 컨테이너를 띄우지 않는다."""
+    if not unit.build:
+        return TestRun(verdict="no_tests", unit=unit.name)
+    return replace(run_units((replace(unit, test=None),))[0], unit=unit.name)
 
 
 def _keep(c: Chooser, key: str, run: TestRun) -> None:

@@ -51,7 +51,7 @@ PLAN_LINT: Final = "이 저장소의 린트 단계는 아직 돌리지 않음 (�
 
 
 def build_lines(run: TestRun) -> tuple[str, ...]:
-    """빌드 단계마다 한 줄. 빌드는 처음 실패에서 멈추므로 실패한 단계가 마지막 줄이다."""
+    """빌드 단계마다 한 줄."""
     out = []
     for step in run.build:
         if step.cancelled:

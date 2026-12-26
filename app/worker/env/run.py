@@ -39,7 +39,9 @@ class Environment:
     limits: Limits
 
     def run(self, *, is_stale: Callable[[], bool] | None = None) -> TestRun:
-        """빌드 단계를 차례로 돌리고(처음 실패에서 멈춤) 테스트 단계를 돌린다."""
+        """빌드 단계를 차례로 모두 돌리고, 다 통과하면 테스트 단계를 돌린다. 한 단계가 실패해도
+        다음 빌드 단계를 돌려 오류를 한 번에 모은다. 시간 초과, 취소, 메모리 한도는 컨테이너가
+        사라지는 끝이라 거기서 멈춘다."""
         test, name = self.unit.test, self.unit.name
         report = None if test is None or not test.report_path else self.worktree / test.report_path
         _clear_out_dir(self.worktree, report)
@@ -47,8 +49,10 @@ class Environment:
         for step in self.unit.build:
             ran = self._step(step, is_stale)
             build.append(ran)
-            if ran.exit_code != 0 or ran.timed_out or ran.cancelled:
-                return TestRun(build=tuple(build), unit=name)
+            if ran.timed_out or ran.cancelled or ran.oom_killed:
+                break
+        if any(s.exit_code != 0 or s.timed_out or s.cancelled for s in build):
+            return TestRun(build=tuple(build), unit=name)
         if test is None:
             return TestRun(build=tuple(build), verdict="no_tests", unit=name)
         ran = self._step(test, is_stale)
