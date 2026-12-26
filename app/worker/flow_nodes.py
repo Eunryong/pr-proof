@@ -32,7 +32,7 @@ from app.worker.fix import (
     test_fix,
     test_fix_pure,
 )
-from app.worker.fix.conflict_pure import ConflictFix
+from app.worker.fix.conflict_pure import ConflictFix, merge_title
 from app.worker.fix.fix_decision_pure import SafetyNet, open_targets
 from app.worker.fix.model_fix_pure import Picked
 from app.worker.fix.proposal_pure import ProposalResult
@@ -549,6 +549,10 @@ def fix_conflict(
     """대상 브랜치와 충돌한 파일을 모델이 고친다 (4.12). 규칙과 테스트는 올린 커밋에서 본다."""
     job, found = state["job"], state["conflict"]
     fresh_worktree(ctx, job)
+    if not found.files:  # 고칠 것 없이 합친 커밋만 올린다
+        with conflict.merged_worktree(ctx.worktree, job.head_sha, found.base_sha) as (merged, _):
+            ready = ConflictFix("ready", ())
+            return {"conflict_fix": conflict.save_attempt(ctx.store, job, found, ready, merged)}
     env = state.get("env") or environment_for(ctx, state, builtin=builtin)
     progress(ctx, job, "충돌 해결")
     rt = doc_runtime(ctx, state)
@@ -608,7 +612,7 @@ def deliver_conflict(ctx: FlowContext, state: FlowState) -> FlowState:
     out: FlowState = {"proposals": {**state.get("proposals", {}), CONFLICT: result}}
     if result.commit:  # 나머지 검사는 올린 커밋에서 한다
         if not ctx.predicted:
-            progress(ctx, job, f"충돌을 푼 커밋 {result.commit}을 올림. 그 커밋을 검사합니다")
+            progress(ctx, job, f"{merge_title(found)}: 커밋 {result.commit}. 그 커밋을 검사합니다")
         out["stopped"] = "pushed"
     return out
 

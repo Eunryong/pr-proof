@@ -42,7 +42,8 @@ SYSTEM_PROMPT: Final = load(
 
 @dataclass(frozen=True)
 class Conflict:
-    """PR head와 대상 브랜치의 끝(base_sha)을 합칠 때의 충돌. unsupported는 풀지 않는 까닭이다."""
+    """PR head와 대상 브랜치의 끝(base_sha)을 합칠 때의 충돌. unsupported는 풀지 않는 까닭이다.
+    files가 비면 내용은 깨끗이 합쳐지지만 갈라진 커밋이 여럿이라 GitHub만 충돌로 보는 것이다."""
 
     base_ref: str
     base_sha: str
@@ -50,6 +51,13 @@ class Conflict:
     places: int = 0  # 충돌한 곳의 수. 셀 수 없으면 0
     unsupported: str = ""
     notes: tuple[str, ...] = ()  # 내용이 아닌 충돌(한쪽이 지움, 이름 변경 등)의 종류와 파일
+
+
+def merge_title(conflict: Conflict) -> str:
+    """합친 것을 한 줄로."""
+    if not conflict.files:
+        return f"{conflict.base_ref}를 합침"
+    return f"{conflict.base_ref}를 합치고 충돌 {conflict.places}곳 해결"
 
 
 @dataclass(frozen=True)

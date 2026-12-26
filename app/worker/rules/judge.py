@@ -7,8 +7,9 @@ claude 구현은 읽기 도구 Read, Grep, Glob을 준다, 8.4). hunk 밖을 봐
 호출은 `PARALLEL`개까지 나란히 돌고 폴더는 나란히 도는 호출마다 하나다(묻는 호출이 있을 때만
 연다). 모델이 무엇을 써도 worktree에 반영하지 않는다. 호출은
 여러 파일의 hunk를 `MAX_HUNKS_PER_CALL`개씩 묶고 답은 (규칙, hunk)
-쌍마다 `model_cache`에 모델이 읽은 경로들의 해시와 함께 저장한다. 저장된 쌍은 읽은 경로가 모두
-그대로일 때만 다시 쓴다. 답은 결정적으로 확인해 PR이 바꾼 줄을 그 줄의 내용 그대로 인용한 것만
+쌍마다 `model_cache`에 모델이 읽은 경로들의 해시와 함께 저장한다. 저장된 쌍은 모델이 연 파일이 모두
+그대로면 다시 쓴다(검색하거나 훑은 폴더는 보지 않는다).
+답은 결정적으로 확인해 PR이 바꾼 줄을 그 줄의 내용 그대로 인용한 것만
 위반으로 남긴다.
 
 저장한 값에는 모델의 근거 메모와 답을 낸 PR·커밋도 둔다. 같은 PR의 저장된 쌍이 읽은 곳이 바뀌어
@@ -204,12 +205,21 @@ class CodeReader:
         return {p: self._digests[p] for p in paths}
 
     def unchanged(self, reads: Mapping[str, str]) -> bool:
-        """저장한 답을 낼 때 읽은 경로들이 모두 그대로인지. 확인하지 못하면 그대로가 아니다."""
+        """저장한 답을 낼 때 모델이 연 파일이 모두 그대로인지. 검색하거나 훑은 폴더는 보지 않는다:
+        다른 PR이 머지될 때마다 바뀌어 이미 한 판단을 모두 버리게 된다. 확인하지 못하면 그대로가
+        아니다."""
         try:
-            return self.digests(sorted(reads)) == dict(reads)
+            if reads and self._files is None:
+                self._files = repo.list_files(self.worktree)
+            opened = {p: d for p, d in reads.items() if not self._is_folder(p)}
+            return self.digests(sorted(opened)) == opened
         except repo.GitError as e:
             log.warning("모델 판단이 읽은 파일을 확인하지 못함: %s", e)
             return False
+
+    def _is_folder(self, path: str) -> bool:
+        prefix = path.rstrip("/") + "/"
+        return path == "." or any(f.startswith(prefix) for f in self._files or ())
 
     def moved(self, reads: Mapping[str, str]) -> tuple[str, ...]:
         """reads 중 지금 해시가 저장한 해시와 다른 경로. 확인하지 못하면 빈 튜플이다."""
@@ -258,8 +268,8 @@ def judge(
 
     known은 이 검사에서 도구·검사기가 이미 찾은 위반 수다. PR 상한의 대상 위반 수에 더한다 (9.2).
     새 커밋이 와서 낡았으면 남은 파일은 묻지 않는다 (결과는 쓰이지 않는다). command는 샌드박스에서
-    명령을 돌리는 함수다. 돌릴 환경이 없으면 None이고 모델은 읽기만 한다. 명령을 돌린 답은 무엇을
-    읽었는지 알 수 없어 저장소 전체가 그대로일 때만 다시 쓴다.
+    명령을 돌리는 함수다. 돌릴 환경이 없으면 None이고 모델은 읽기만 한다. 명령이
+    읽은 것은 저장소 전체를 훑은 것으로 적는다.
     """
     with ExitStack() as stack:
         code = CodeReader(worktree, read_code, stack, command)

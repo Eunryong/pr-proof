@@ -301,7 +301,8 @@ def _run_ahead(job: PRJob, deps: Deps, refs: PullRefs, target: ahead.Target) -> 
         store.finish_run(run_id, "cancelled", comment_id=ctx.comment_id)
         kind, made = next((k, p) for k, p in result["proposals"].items() if p.commit)
         note = (
-            f"충돌 {result['conflict'].places}곳 해결" if kind == CONFLICT_BUNDLE
+            (f"충돌 {result['conflict'].places}곳 해결" if result["conflict"].files
+             else "커밋 기록을 이음") if kind == CONFLICT_BUNDLE
             else f"실패한 테스트 {len(result['test_fix'].failed)}개 고침"
         )  # fmt: skip
         state = state.model_copy(update={"tip": made.commit, "notes": [*state.notes, note]})

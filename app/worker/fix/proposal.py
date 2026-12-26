@@ -24,7 +24,7 @@ from app.worker.core.bundle_pure import (
 from app.worker.core.markdown_pure import code_fence, inline_code
 from app.worker.core.secret_pure import find_secret, find_secret_in_text
 from app.worker.fix import proposal_pure
-from app.worker.fix.conflict_pure import Conflict, ConflictFix
+from app.worker.fix.conflict_pure import Conflict, ConflictFix, merge_title
 from app.worker.fix.feedback_fix_pure import Accepted, comment_lines, proposal_title
 from app.worker.fix.fix_pure import MechanicalFix
 from app.worker.fix.model_fix_pure import Explanation, ModelFix
@@ -507,6 +507,11 @@ def open_feedback_proposal(
 
 def conflict_comment(conflict: Conflict, fix: ConflictFix, commit: str) -> str:
     """충돌 해결 커밋을 올린 뒤 원래 PR에 다는 코멘트 (4.12). 모델의 글은 코드 울타리 안에 둔다."""
+    if not conflict.files:
+        return (
+            f"✅ {inline_code(conflict.base_ref, 200)}를 합쳐 GitHub의 충돌 표시를 없앰: "
+            f"커밋 {commit}\n\n- 내용이 충돌한 곳은 없어 고친 파일이 없음\n"
+        )
     files = ", ".join(inline_code(f, 200) for f in fix.files)
     lines = [
         f"✅ {inline_code(conflict.base_ref, 200)}와의 충돌 {conflict.places}곳 해결: "
@@ -537,7 +542,7 @@ def push_conflict_commit(
     대상 브랜치의 끝이다. 강제로 올리지 않으므로 그 사이 브랜치가 바뀌었으면 올라가지 않는다."""
     result = _push_commit(
         job, merged, github, files=fix.changed, extra_parents=(conflict.base_sha,),
-        message=f"{conflict.base_ref}를 합치고 충돌 {conflict.places}곳 해결 (pr-proof)",
+        message=f"{merge_title(conflict)} (pr-proof)",
         patch=patch, explanation=fix.explanation, secrets=secrets,
     )  # fmt: skip
     if result.commit:

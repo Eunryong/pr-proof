@@ -76,6 +76,8 @@ def find(worktree: Path, head_sha: str, base_ref: str) -> Conflict | None:
     base_sha = repo.fetch_branch(worktree, base_ref)
     merged = repo.merge_tree(worktree, head_sha, base_sha)
     if not merged.files and not merged.problems:
+        if repo.crossed(worktree, head_sha, base_sha):
+            return Conflict(base_ref, base_sha, ())
         return None
     why = conflict_pure.unsupported(merged)
     if why:

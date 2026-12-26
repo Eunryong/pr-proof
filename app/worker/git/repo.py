@@ -400,6 +400,21 @@ def merge_base(worktree: Path, base_sha: str, head_sha: str) -> str:
     return _tree_git(worktree, "merge-base", base_sha, head_sha).strip()
 
 
+def crossed(worktree: Path, ours: str, theirs: str) -> bool:
+    """두 커밋이 갈라진 커밋이 둘 이상이고, 그중 하나만 기준으로 합치면 충돌하는지. git은 여럿을
+    같이 써서 깨끗이 합쳐도 GitHub은 하나만 써서 충돌로 본다."""
+    bases = _tree_git(worktree, "merge-base", "--all", ours, theirs).split()
+    if len(bases) < 2:
+        return False
+    return any(
+        any(_tree_git(
+            worktree, "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z",
+            f"--merge-base={base}", ours, theirs, ok=(0, 1),
+        ).split("\0")[1:])
+        for base in bases
+    )  # fmt: skip
+
+
 def changed_paths(worktree: Path, merge_base_sha: str, head_sha: str) -> tuple[str, ...]:
     """PR이 바꾼 파일의 경로 (4.5 PR 사실). 추가·수정·삭제이고, 이름을 바꾸면 옛 경로와 새 경로
     둘 다다."""
