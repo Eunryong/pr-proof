@@ -13,10 +13,12 @@ from app.worker.model.mcp_pure import COMMAND_TOOL_NAME, TOOL_NAMES
 from app.worker.testing.test_run_pure import TestRun
 
 TestFixStatus = Literal["ready", "failed", "dropped", "budget", "refused"]
+Stage = Literal["build", "test"]
 
 STATE_TYPES: Final = (
     ("app.worker.fix.test_fix_pure", "TestFix"),
     ("app.worker.fix.test_fix_pure", "TestTry"),
+    ("app.worker.fix.test_fix_pure", "TestWork"),
 )
 # 코드를 고쳐 나아질 수 있는 상태. 나머지(환경 없음, 실행 불가)는 결과 코멘트가 까닭을 알린다
 FIXABLE: Final = frozenset({"failed", "build_failed", "timeout"})
@@ -76,6 +78,53 @@ class TestFix:
 
 
 @dataclass(frozen=True)
+class TestWork:
+    """고치는 중인 상태. 그래프가 수정 → 빌드 → 테스트를 도는 동안 이 값이 오간다. 다른 프로세스가
+    이어 받으면 base를 합친 코드에 patch를 적용해 같은 자리에서 시작한다."""
+
+    __test__ = False
+
+    base: str  # 합친 대상 브랜치의 커밋. 비면 PR의 코드 그대로다
+    first: tuple[str, ...]  # 고치기 전에 실패한 것
+    failed: tuple[str, ...]  # 지금 실패하는 것
+    output: str  # 지금 실패의 출력
+    stage: Stage  # 지금 고치는 실패가 난 곳
+    next: Literal["fix", "build", "test", "done"] = "fix"
+    used: tuple[Stage, ...] = ()  # 회차마다 무엇을 고쳤는지
+    tiers: tuple[str, ...] = ()  # 회차마다 부른 모델 단계
+    tries: tuple[TestTry, ...] = ()
+    models: tuple[str, ...] = ()
+    feedback: tuple[str, ...] = ()  # 앞 회차가 통과하지 못한 까닭
+    patch: str = ""  # 지금까지 고친 내용
+    files: tuple[str, ...] = ()
+    explanation: str = ""  # 모델의 마지막 답 (믿지 않는 글)
+    tests: int = 0
+    status: TestFixStatus = "failed"  # next가 done일 때의 결과
+    detail: str = ""
+
+    @property
+    def attempt(self) -> int:
+        return len(self.used)
+
+    def left(self, stage: Stage, most: int) -> bool:
+        """그 단계의 실패를 더 고쳐 볼 수 있는지. 횟수는 단계마다 센다."""
+        return self.used.count(stage) < most
+
+    def result(self) -> TestFix:
+        ready = self.status == "ready"
+        return TestFix(
+            self.status, self.first, self.tries, self.detail,
+            explanation=self.explanation if ready else "", files=self.files if ready else (),
+            tests=self.tests, models=tuple(dict.fromkeys(self.models)),
+            attempts=len(self.tries), base=self.base,
+        )  # fmt: skip
+
+
+def stage_of(run: TestRun) -> Stage:
+    return "build" if run.status == "build_failed" else "test"
+
+
+@dataclass(frozen=True)
 class PastTry:
     """앞선 커밋이나 다른 PR에서 같은 실패를 고치려던 기록."""
 
@@ -87,9 +136,11 @@ class PastTry:
 
 
 def failed_names(run: TestRun, line: str) -> tuple[str, ...]:
-    """실패한 테스트의 이름. 이름이 없는 실패(빌드 실패, 시간 초과)는 line이 그 이름이다."""
+    """실패한 것의 이름. 빌드 실패와 시간 초과는 line이 그 이름이고, 다른 묶음의 실패한 테스트와
+    같이 적는다."""
     names = run.report.failed_tests if run.report is not None else ()
-    return tuple(t for t in names if t not in run.flaky) or (line,)
+    tests = tuple(t for t in names if t not in run.flaky)
+    return (line, *tests) if run.status != "failed" or not tests else tests
 
 
 def failure_output(run: TestRun) -> str:
@@ -102,6 +153,9 @@ def failure_output(run: TestRun) -> str:
 
 def tests_lost(first: TestRun, now: TestRun) -> bool:
     """실패한 것을 고친다면서 테스트를 없애거나 건너뛰게 했는지."""
+    if first.units:  # 묶음마다 견준다. 처음에 빌드가 실패해 테스트하지 못한 묶음은 견줄 것이 없다
+        after = {u.unit: u for u in now.units}
+        return any(tests_lost(u, after.get(u.unit, TestRun())) for u in first.units)
     a, b = first.report, now.report
     return a is not None and (b is None or b.total < a.total or b.skipped > a.skipped)
 

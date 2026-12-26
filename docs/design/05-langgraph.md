@@ -20,18 +20,24 @@ flowchart TD
     plan -->|"확인 대상이 pr·run: 방법 = none<br/>(PR 단위 확인, 실행 결과의 규칙이 봄)"| detect
     detect["detect<br/>도구·검사기 (샌드박스)"] --> plan_env["plan_env<br/>환경 처방 또는 Python 실행 방법 (모델이 정함)"]
     plan_env --> judge["judge<br/>모델 판단 (읽기, 샌드박스의 명령)"]
-    judge --> baseline["baseline<br/>테스트 기준선, 커버리지 (샌드박스)"]
-    baseline --> decide["decide<br/>수정 판단: 파이프라인 먼저, 나머지는 모델"]
+    judge --> build["build<br/>빌드 단계 전부 (샌드박스)"]
+    build -->|"처음 검사"| test["test<br/>빌드한 컨테이너에서 테스트, 커버리지"]
+    test -->|"처음 검사"| decide["decide<br/>수정 판단: 파이프라인 먼저, 나머지는 모델"]
     decide --> report["report<br/>결과 코멘트 갱신"]
     report --> gate{"route_fix"}
     gate -->|"fix 없음"| final
     gate -->|"require_approval: true"| wait[/"await_approval<br/>interrupt"/]
     gate -->|"기본: 바로"| fixt
     wait -->|"/fix"| fixt
-    fixt{"테스트 실패?"} -->|"있음"| tfix[["fix_tests<br/>기록, 원인 찾고 고치기 (모델), 다시 테스트<br/>최대 3번"]]
+    fixt{"테스트 실패?"} -->|"있음"| tfix["fix_tests<br/>원인 찾고 한 번 고치기 (모델), 기록"]
     fixt -->|"없음"| fixm
-    tfix -->|"통과: 커밋을 올림"| E
-    tfix -->|"3번 실패: 원인을 적음"| fixm
+    tfix -->|"고친 코드"| build
+    build -->|"고친 코드의 빌드 실패"| tfix
+    build -->|"고친 코드의 빌드 통과"| test
+    test -->|"고친 코드의 테스트 실패"| tfix
+    test -->|"고친 코드가 통과"| dtests["deliver_tests<br/>커밋을 올림"]
+    dtests --> E
+    tfix -->|"횟수를 다 씀: 원인을 적음"| fixm
     fixm{"기계적 수정 대상?"} -->|"있음"| mech["fix_mechanical<br/>적용, 검증"]
     fixm -->|"없음"| fixa
     mech --> fixa{"모델 수정 대상?<br/>테스트 상태 충족, 호출 상한 남음"}
@@ -135,6 +141,7 @@ class FlowState(TypedDict, total=False):
     linked_issues: LinkedIssues                         # 이슈 확인의 결과 (4.5 끝). 알리기만 한다. 체크포인트 타입으로 등록 (LinkedIssues, IssueGap)
     env: EnvPlanned | EnvSkipped                        # 환경 준비의 결과 (4.5). 처방 id 또는 처방이 없는 까닭의 글. 체크포인트 타입으로 등록 (env/use_pure.py)
     commented: bool
+    test_work: TestWork                                 # 고치는 중인 실패: 지금 실패하는 것, 고친 내용, 회차, 다음 node (4.13)
     test_fix: TestFix                                   # 실패한 테스트와 회차마다의 원인·결과 (4.13)
     stopped: Literal["stale", "cancelled", "pushed"]
 ```

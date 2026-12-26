@@ -10,7 +10,7 @@ import shutil
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
@@ -39,33 +39,39 @@ class Environment:
     limits: Limits
 
     def run(self, *, is_stale: Callable[[], bool] | None = None) -> TestRun:
-        """빌드 단계를 차례로 모두 돌리고, 다 통과하면 테스트 단계를 돌린다. 한 단계가 실패해도
-        다음 빌드 단계를 돌려 오류를 한 번에 모은다. 시간 초과, 취소, 메모리 한도는 컨테이너가
-        사라지는 끝이라 거기서 멈춘다."""
-        test, name = self.unit.test, self.unit.name
-        report = None if test is None or not test.report_path else self.worktree / test.report_path
-        _clear_out_dir(self.worktree, report)
+        """빌드하고, 통과하면 테스트한다."""
+        return self.test(self.build(is_stale=is_stale), self.unit.test, is_stale=is_stale)
+
+    def build(self, *, is_stale: Callable[[], bool] | None = None) -> TestRun:
+        """빌드 단계를 차례로 모두 돌린다. 한 단계가 실패해도 다음 단계를 돌려 오류를 한 번에
+        모은다. 시간 초과, 취소, 메모리 한도는 컨테이너가 사라지는 끝이라 거기서 멈춘다."""
+        _clear_out_dir(self.worktree, None)
         build: list[StepRun] = []
         for step in self.unit.build:
             ran = self._step(step, is_stale)
             build.append(ran)
             if ran.timed_out or ran.cancelled or ran.oom_killed:
                 break
-        if any(s.exit_code != 0 or s.timed_out or s.cancelled for s in build):
-            return TestRun(build=tuple(build), unit=name)
-        if test is None:
-            return TestRun(build=tuple(build), verdict="no_tests", unit=name)
-        ran = self._step(test, is_stale)
+        return TestRun(build=tuple(build), verdict="no_tests", unit=self.unit.name)
+
+    def test(
+        self, built: TestRun, step: TestStep | None, *, is_stale: Callable[[], bool] | None = None
+    ) -> TestRun:
+        """빌드한 컨테이너에서 테스트 단계를 돌린다. 빌드가 실패했거나 step이 없으면 built다."""
+        if step is None or built.status != "no_tests":
+            return built
+        report = self.worktree / step.report_path if step.report_path else None
+        _clear_out_dir(self.worktree, report)
+        ran = self._step(step, is_stale)
         data = None if report is None else _read_report(self.worktree, report)
-        verdict, why, summary = judge_test(test.report, ran.exit_code, data, test.report_path)
-        return TestRun(
-            build=tuple(build),
+        verdict, why, summary = judge_test(step.report, ran.exit_code, data, step.report_path)
+        return replace(
+            built,
             test=ran,
             verdict=verdict,
             unrunnable_why=why,
             report=summary,
             report_path=report if summary is not None else None,
-            unit=name,
         )
 
     def _step(self, step: Step | TestStep, is_stale: Callable[[], bool] | None) -> StepRun:

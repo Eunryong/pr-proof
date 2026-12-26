@@ -1,11 +1,13 @@
-"""실패한 빌드·테스트의 원인을 모델이 찾아 고치고 프로그램이 다시 돌려 확인한다
-(docs/DESIGN.md 4.13). 실패와 회차마다의 원인·바꾼 내용·결과는 `test_fix_tries`에 남고, 같은 실패를
-다시 만나면 모델에게 자료로 준다."""
+"""실패한 빌드·테스트의 원인을 모델이 한 회차씩 고친다 (docs/DESIGN.md 4.13). 수정 → 빌드 →
+테스트를 도는 선은 그래프(`graph.py`)에 있고, 여기에는 회차 하나와 그 뒤의 판정만 있다. 실패와
+회차마다의 원인·바꾼 내용·결과는 `test_fix_tries`에 남고, 같은 실패를 다시 만나면 모델에게
+자료로 준다."""
 
 import json
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Final
 
@@ -19,18 +21,10 @@ from app.worker.fix.conflict import done_fixes
 from app.worker.fix.model_fix import FIX_CALL_BUDGET_USD, file_hashes
 from app.worker.fix.model_fix_pure import Written, written_from_json, written_to_json
 from app.worker.fix.proposal_pure import SECRET_BLOCKED
-from app.worker.fix.test_fix_pure import TEST_FIX_POLICY, PastTry, TestFix, TestTry
+from app.worker.fix.test_fix_pure import TEST_FIX_POLICY, PastTry, TestFix, TestTry, TestWork
 from app.worker.git import repo
 from app.worker.model import mcp_pure
-from app.worker.model.loop import (
-    HEAVY_AFTER_FAILURES,
-    LoopPolicy,
-    LoopState,
-    Verdict,
-    WriteFailed,
-    WriteResult,
-    build_loop,
-)
+from app.worker.model.loop import HEAVY_AFTER_FAILURES, LoopPolicy, choose_tier
 from app.worker.model.model_backend import (
     FIX_TOOLS_TIMEOUT_S,
     AIEnvironmentError,
@@ -55,20 +49,11 @@ class TestFixTools:
     __test__ = False
 
     run_model: EditCode
-    run_tests: Callable[[], TestRun]  # worktree의 지금 상태를 빌드·테스트한다
     max_diff_chars: int
     command: PipelineTool | None = None
     is_stale: Callable[[], bool] = lambda: False
     secrets: Sequence[str] = ()
     commands: Sequence[str] = ()  # 빌드와 테스트가 돌리는 명령
-
-
-class _Cancelled(Exception):
-    pass
-
-
-class _CapHit(Exception):
-    pass
 
 
 def _names(run: TestRun) -> tuple[str, ...]:
@@ -85,11 +70,66 @@ def _past(store: Store, repo_name: str, failed: Sequence[str]) -> list[PastTry]:
     return found
 
 
-def fix_tests(
+def start(
+    job: PRJob, before: TestRun, *, base: str, worktree: Path, store: Store, secrets: Sequence[str]
+) -> TestWork:
+    """실패를 `test_fix_tries`에 남기고 고치기를 시작하는 상태를 만든다."""
+    failed, output = _names(before), test_fix_pure.failure_output(before)
+    work = TestWork(base, failed, failed, output, test_fix_pure.stage_of(before))
+    _keep(store, job, work, 0, "", "", _FOUND, secrets)
+    outside = repo.outside_symlinks(worktree)
+    if outside:
+        why = f"worktree 밖을 가리키는 심볼릭 링크: {', '.join(outside[:5])}"
+        return replace(work, next="done", status="refused", detail=why)
+    return work
+
+
+def _clean(text: str, secrets: Sequence[str]) -> str:
+    """비밀값이 보이는 글은 비운다."""
+    return "" if find_secret_in_text(text, secrets) else text
+
+
+def _keep(
+    store: Store, job: PRJob, work: TestWork, attempt: int, cause: str, diff: str, result: str,
+    secrets: Sequence[str],
+) -> None:  # fmt: skip
+    """실패나 회차 하나를 남긴다."""
+    store.add_test_fix_try(TestFixTry(
+        repo=job.repo, pr_number=job.pr_number, head_sha=job.head_sha, attempt=attempt,
+        failed_json=json.dumps(list(work.failed), ensure_ascii=False),
+        output=_clean(work.output, secrets), cause=_clean(cause, secrets),
+        diff=_clean(diff, secrets), result=_clean(result, secrets),
+    ))  # fmt: skip
+
+
+def _again(
+    job: PRJob, work: TestWork, why: str, *, store: Store, secrets: Sequence[str],
+    max_attempts: int, run: TestRun | None = None,
+) -> TestWork:  # fmt: skip
+    """통과하지 못한 회차를 남기고 다시 고치러 보낸다. run은 이번에 실패한 빌드나 테스트다. 그
+    단계의 횟수를 다 썼으면 끝낸다."""
+    cause = _clean(test_fix_pure.cause_of(work.explanation), secrets)
+    log.info("테스트 수정 %d회차 실패: %s (원인: %s)", work.attempt, why, cause)
+    _keep(store, job, work, work.attempt, cause, work.patch, why, secrets)
+    if run is not None:
+        output, stage = test_fix_pure.failure_output(run), test_fix_pure.stage_of(run)
+        work = replace(work, failed=_names(run), output=output, stage=stage)
+    work = replace(
+        work,
+        tries=(*work.tries, TestTry(work.attempt, work.failed, cause, _clean(why, secrets))),
+        feedback=(_clean(f"{why}\n찾은 원인: {cause}", secrets),),
+    )
+    if work.left(work.stage, max_attempts):
+        return replace(work, next="fix")
+    return replace(work, next="done", status="failed", detail=_clean(why, secrets))
+
+
+def write(
     job: PRJob,
-    before: TestRun,
+    work: TestWork,
     *,
     worktree: Path,
+    ignored_before: frozenset[str],
     pr_diff: str,
     store: Store,
     budget: CallBudget,
@@ -97,82 +137,44 @@ def fix_tests(
     max_attempts: int,
     tools: TestFixTools,
     generation: int,
-) -> TestFix | None:
-    """before에서 실패한 것을 고친다. 회차마다 모델이 고치면 프로그램이 전체를 한 번 돌리고, 또
-    실패하면 그 출력을 넘겨 다시 고치게 한다(max_attempts회까지). 새 커밋이 와서 멈추면 None."""
-    failed = _names(before)
-    past = _past(store, job.repo, failed)
-    done = done_fixes(store, job.repo)
-    used: list[str] = []
-    tries: list[TestTry] = []
-    last = {"names": failed, "output": test_fix_pure.failure_output(before)}
-
-    def clean(text: str) -> str:
-        return "" if find_secret_in_text(text, tools.secrets) else text
-
-    def keep(attempt: int, cause: str, diff: str, result: str, run: TestRun | None) -> None:
-        """실패나 회차 하나를 남긴다. 비밀값이 보이는 글은 비운다."""
-        store.add_test_fix_try(TestFixTry(
-            repo=job.repo, pr_number=job.pr_number, head_sha=job.head_sha, attempt=attempt,
-            failed_json=json.dumps(list(last["names"]), ensure_ascii=False),
-            output=clean(last["output"]), cause=clean(cause), diff=clean(diff),
-            result=clean(result),
-        ))  # fmt: skip
-        if run is not None:
-            last["names"] = () if run.ok else _names(run)
-            last["output"] = test_fix_pure.failure_output(run)
-        if attempt:
-            tries.append(TestTry(attempt, tuple(last["names"]), clean(cause), clean(result)))
-
-    def outcome(status: test_fix_pure.TestFixStatus, detail: str = "") -> TestFix:
-        return TestFix(
-            status, failed, tuple(tries), detail, models=tuple(dict.fromkeys(used)),
-            attempts=len(tries),
-        )  # fmt: skip
-
-    keep(0, "", "", _FOUND, None)
-    outside = repo.outside_symlinks(worktree)
-    if outside:
-        return outcome("refused", f"worktree 밖을 가리키는 심볼릭 링크: {', '.join(outside[:5])}")
-    ignored_before = scope.snapshot_ignored(worktree)
-
-    def not_here(args: object) -> str:
-        return "이 단계에서는 쓰지 않는다. 네가 끝내면 프로그램이 전체를 돌린다"
-
-    pipeline_tools: dict[str, PipelineTool] = {
-        mcp_pure.CHECK_RULES: not_here, mcp_pure.RUN_TESTS: not_here,
-    }  # fmt: skip
-    if tools.command is not None:
-        pipeline_tools[mcp_pure.RUN_COMMAND] = tools.command
-
-    def write(state: LoopState) -> WriteResult:
-        attempt, tier = state["attempt"], state["tier"]
-        model = models.heavy if tier == "heavy" else models.light
-        feedback = state.get("feedback", [])
-        current = repo.head_diff(worktree)
-        key = test_fix_pure.write_key(job.head_sha, current, feedback, model, generation)
-        entry = store.cached_result(key)
-        if entry is not None:
-            written = written_from_json(entry.result_json)
-            if written.patch:
-                try:
-                    repo.apply_patch(worktree, written.patch)
-                except repo.GitError as e:
-                    raise WriteFailed(f"저장한 수정을 적용하지 못함: {e}") from e
-            budget.record_hit(PrScope(), stage="fix", tier=tier, model=model)
-            return WriteResult(artifact=key)
+) -> TestWork | None:
+    """모델이 지금의 실패를 한 회차 고친다. 고쳤으면 다음은 빌드다. 새 커밋이 와서 멈추면 None."""
+    policy = LoopPolicy(
+        max_attempts=max_attempts, may_call=budget.may_call(PrScope()),
+        heavy_after=None if models.heavy == models.light else HEAVY_AFTER_FAILURES,
+    )  # fmt: skip
+    tier = choose_tier([{"tier": t} for t in work.tiers], policy)
+    if tier is None:
+        return replace(work, next="done", status="budget", detail="호출 상한")
+    model = models.heavy if tier == "heavy" else models.light
+    seen = (*work.feedback, work.output) if work.tries else ()
+    key = test_fix_pure.write_key(job.head_sha, work.patch, seen, model, generation)
+    entry = store.cached_result(key)
+    again = partial(_again, job, store=store, secrets=tools.secrets, max_attempts=max_attempts)
+    attempt = work.attempt + 1
+    if entry is not None:
+        written = written_from_json(entry.result_json)
+        budget.record_hit(PrScope(), stage="fix", tier=tier, model=model)
+        work = replace(work, used=(*work.used, work.stage), tiers=(*work.tiers, tier))
+        if written.patch:
+            try:
+                repo.apply_patch(worktree, written.patch)
+            except repo.GitError as e:
+                return again(work, f"저장한 수정을 적용하지 못함: {e}")
+        text = written.text
+    else:
         call = budget.begin(PrScope(), stage="fix", tier=tier, model=model, attempt=attempt)
         if isinstance(call, Denied):
-            raise _CapHit(call.reason)
+            return replace(work, next="done", status="budget", detail=call.reason)
         result = tools.run_model(
             worktree,
             test_fix_pure.build_prompt(
-                failed, test_fix_pure.failure_output(before), pr_diff=pr_diff,
-                max_chars=tools.max_diff_chars, past=past, feedback=feedback, current=current,
-                done=done, commands=tools.commands,
+                work.failed, work.output, pr_diff=pr_diff, max_chars=tools.max_diff_chars,
+                past=_past(store, job.repo, work.failed), feedback=work.feedback,
+                current=work.patch, done=done_fixes(store, job.repo), commands=tools.commands,
             ),
             system_prompt=test_fix_pure.SYSTEM_PROMPT, model=model,
-            max_budget_usd=FIX_CALL_BUDGET_USD[tier], tools=pipeline_tools,
+            max_budget_usd=FIX_CALL_BUDGET_USD[tier], tools=_pipeline_tools(tools),
             timeout=FIX_TOOLS_TIMEOUT_S,
         )  # fmt: skip
         failure = None if result.ok else f"모델 호출 실패: {result.error}: {result.detail}"
@@ -181,82 +183,81 @@ def fix_tests(
             input_tokens=result.input_tokens, output_tokens=result.output_tokens,
             permission_denials=len(result.permission_denials),
         )  # fmt: skip
-        used.append(result.model_id or model)
         log.info("테스트 수정 %d회차: 명령 %d회, %.0f초", attempt, result.tool_usage.run_command,
                  result.tool_usage.seconds)  # fmt: skip
         if result.environment:
             raise AIEnvironmentError(result.environment)
         if tools.is_stale():
-            raise _Cancelled
-        if failure is not None:
-            keep(attempt, "", repo.head_diff(worktree), failure, None)
-            raise WriteFailed(failure)
-        store.save_result(
-            key, stage="fix", model=result.model_id or model,
-            prompt_version=test_fix_pure.PROMPT_VERSION,
-            result_json=written_to_json(Written(result.applied, result.text)),
+            return None
+        text = result.text or ""
+        work = replace(
+            work, used=(*work.used, work.stage), tiers=(*work.tiers, tier),
+            models=(*work.models, result.model_id or model),
         )  # fmt: skip
-        return WriteResult(artifact=key)
+        if failure is None:
+            store.save_result(
+                key, stage="fix", model=result.model_id or model,
+                prompt_version=test_fix_pure.PROMPT_VERSION,
+                result_json=written_to_json(Written(result.applied, text)),
+            )  # fmt: skip
+    changed = scope.track_changes(worktree)
+    checked = scope.check_scope(worktree, set(changed), ignored_before, policy=TEST_FIX_POLICY)
+    patch = repo.head_diff(worktree)
+    kind = find_secret(patch, tools.secrets) or find_secret_in_text(text, tools.secrets)
+    if kind is not None:
+        why = f"{SECRET_BLOCKED} ({kind})"
+        _keep(store, job, work, attempt, "", "", why, tools.secrets)
+        return replace(work, next="done", status="dropped", detail=why, patch="")
+    work = replace(work, patch=patch, files=tuple(changed), explanation=text)
+    if entry is None and failure is not None:
+        return again(work, failure)
+    if not changed:
+        return again(work, "아무 파일도 바꾸지 않음")
+    if not checked.ok:
+        return again(work, f"바꿀 수 없는 것을 바꿈 (되돌린다): {checked.detail}")
+    return replace(work, next="build")
 
-    def verify(state: LoopState) -> Verdict:
-        entry = store.cached_result(state["artifact"])
-        if entry is None:
-            raise LookupError(f"저장한 수정이 없다: {state['artifact']}")
-        text, attempt = written_from_json(entry.result_json).text, state["attempt"]
-        cause = test_fix_pure.cause_of(text)
 
-        def retry(why: str, patch: str, run: TestRun | None = None) -> Verdict:
-            log.info("테스트 수정 %d회차 실패: %s (원인: %s)", attempt, why, cause)
-            keep(attempt, cause, patch, why, run)
-            shown = f"{why}\n찾은 원인: {cause}"
-            if run is not None:
-                shown += f"\n{test_fix_pure.failure_output(run)}"
-            return Verdict("retry", shown)
+def _pipeline_tools(tools: TestFixTools) -> dict[str, PipelineTool]:
+    def not_here(args: object) -> str:
+        return "이 단계에서는 쓰지 않는다. 네가 끝내면 프로그램이 빌드하고 테스트한다"
 
-        changed = scope.track_changes(worktree)
-        patch = repo.head_diff(worktree)
-        if not changed:
-            return retry("아무 파일도 바꾸지 않음", patch)
-        checked = scope.check_scope(worktree, set(changed), ignored_before, policy=TEST_FIX_POLICY)
-        if not checked.ok:
-            return retry(f"바꿀 수 없는 것을 바꿈 (되돌린다): {checked.detail}", patch)
-        kind = find_secret(patch, tools.secrets) or find_secret_in_text(text, tools.secrets)
-        if kind is not None:
-            why = f"{SECRET_BLOCKED} ({kind})"
-            keep(attempt, "", "", why, None)
-            return Verdict("drop", why)
-        run = tools.run_tests()
-        if run.cancelled or tools.is_stale():
-            raise _Cancelled
-        if not run.ok:
-            return retry(f"아직 실패함: {', '.join(_names(run))}", patch, run)
-        if test_fix_pure.tests_lost(before, run):
-            return retry("테스트를 없애거나 건너뛰게 함. 되살리고 원인을 고친다", patch)
-        keep(attempt, cause, patch, "", run)
-        passed.update(explanation=text, files=changed, tests=run.passed_count)
-        return Verdict("pass")
+    out: dict[str, PipelineTool] = {
+        mcp_pure.CHECK_RULES: not_here, mcp_pure.RUN_TESTS: not_here,
+    }  # fmt: skip
+    if tools.command is not None:
+        out[mcp_pure.RUN_COMMAND] = tools.command
+    return out
 
-    passed: dict[str, object] = {}
-    policy = LoopPolicy(
-        max_attempts=max_attempts, may_call=budget.may_call(PrScope()),
-        heavy_after=None if models.heavy == models.light else HEAVY_AFTER_FAILURES,
+
+def after_build(
+    job: PRJob, work: TestWork, run: TestRun, *, store: Store, secrets: Sequence[str],
+    max_attempts: int,
+) -> TestWork:  # fmt: skip
+    """고친 코드의 빌드가 끝난 뒤: 통과하면 테스트로, 실패하면 그 오류를 들고 수정으로."""
+    if run.status == "no_tests":
+        return replace(work, next="test")
+    return _again(job, work, f"아직 실패함: {', '.join(_names(run))}", run=run, store=store,
+                  secrets=secrets, max_attempts=max_attempts)  # fmt: skip
+
+
+def after_test(
+    job: PRJob, work: TestWork, before: TestRun, run: TestRun, *, store: Store,
+    secrets: Sequence[str], max_attempts: int,
+) -> TestWork:  # fmt: skip
+    """고친 코드의 테스트가 끝난 뒤: 통과하면 끝내고, 실패하면 그 출력을 들고 수정으로."""
+    if run.status not in ("passed", "no_tests"):
+        return _again(job, work, f"아직 실패함: {', '.join(_names(run))}", run=run, store=store,
+                      secrets=secrets, max_attempts=max_attempts)  # fmt: skip
+    if test_fix_pure.tests_lost(before, run):
+        why = "테스트를 없애거나 건너뛰게 함. 되살리고 원인을 고친다"
+        return _again(job, work, why, store=store, secrets=secrets, max_attempts=max_attempts)
+    cause = _clean(test_fix_pure.cause_of(work.explanation), secrets)
+    _keep(store, job, work, work.attempt, cause, work.patch, "", secrets)
+    return replace(
+        work, next="done", status="ready", tests=run.passed_count, failed=(),
+        tries=(*work.tries, TestTry(work.attempt, (), cause, "")),
     )  # fmt: skip
-    try:
-        final = build_loop("tests", write, verify, policy).invoke({"task": {}})
-    except _Cancelled:
-        return None
-    except _CapHit as e:
-        return outcome("budget", str(e))
-    detail = final.get("detail", "")
-    match final["outcome"]:
-        case "accepted":
-            return replace(outcome("ready"), **passed)
-        case "dropped":
-            return outcome("dropped", detail)
-        case "budget":
-            return outcome("budget", detail or "호출 상한")
-        case _:
-            return outcome("failed", detail)
 
 
 def save_attempt(store: Store, job: PRJob, fix: TestFix, worktree: Path) -> TestFix:

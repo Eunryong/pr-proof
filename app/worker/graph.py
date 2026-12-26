@@ -1,9 +1,11 @@
 """워커의 작업 흐름 (LangGraph, docs/DESIGN.md 5.1).
 
     체크아웃 → 규칙 읽기 → 검사 방법 정하기 → 위반 찾기 → 환경 준비 → 모델 판단 → PR 단위 확인
-        → PR 설명 확인 → 이슈 확인 → 테스트 → 수정 판단 → 충돌 찾기 → 코멘트
+        → PR 설명 확인 → 이슈 확인 → 빌드 → 테스트 → 수정 판단 → 코멘트
         ─┬─ (고칠 위반 없음) → 끝
          ├─ (기본: 바로) 충돌 해결 → 수정안 PR ───┐
+         ├─ (기본: 바로) 실패 수정 → 빌드 → 테스트 ─ (통과) → 커밋 올리기
+         │                  └──────── 실패 ◀──┴───────┘
          ├─ (기본: 바로) 기계적 수정 → 수정안 PR ─┬→ 수정 코멘트 ─┬─ (남은 묶음 없음) → 끝
          ├─ (기본: 바로) 모델 수정 → 수정안 PR ───┘              └─ 다른 묶음의 대기·수정
          └─ 승인 대기(interrupt, `require_approval: true`) ─ /fix <묶음>
@@ -14,6 +16,7 @@
 """
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import Future
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -38,6 +41,7 @@ from app.worker.flow_state import (
     _STATE_TYPES,
     AUTHOR_CHECKERS,
     AWAIT_FIX,
+    BUILD,
     BUNDLES,
     CHECKPOINT_DB,
     DECIDE,
@@ -68,7 +72,9 @@ from app.worker.flow_state import (
     STATE_KEYS,
     TEST,
     TEST_SLOTS,
+    TESTS,
     TOOL_DIR,
+    Built,
     FlowContext,
     FlowState,
     PendingFix,
@@ -257,6 +263,38 @@ def _merged(ctx: FlowContext, job: PRJob) -> Iterator[tuple[Path, str, str]]:
         yield side, head, since
 
 
+def pr_build(ctx: FlowContext, job: PRJob, env: EnvRef | None) -> Built:
+    """PR의 코드를 빌드해 둔다 (빌드 node). 처방으로 돌리면 대상 브랜치를 합친 따로 된 worktree에서
+    빌드하고, 테스트 node가 같은 컨테이너에서 바뀐 파일에 닿는 테스트만 돌린다 (4.14). 처방이
+    없으면 빌드 단계가 없고 테스트만 돈다."""
+    ready = _prepared(ctx, job, env) if env is not None else None
+    if ctx.run_tests is not None or not isinstance(ready, PlannedRun):
+        return Built(TestRun(verdict="no_tests"), lambda: pr_tests(ctx, job, env=env))
+    stack = ExitStack()
+    ctx.stack.callback(stack.close)
+    side, sha, since = stack.enter_context(_merged(ctx, job))
+    is_stale = is_stale_for(ctx, job)
+
+    def in_slot(work: Callable[[], TestRun]) -> TestRun:
+        with slot(ctx.data_dir / SLOT_DIR, TEST_SLOTS, is_stale) as free:
+            return work() if free else TestRun(test=StepRun("", None, cancelled=True))
+
+    opened: list[use.Built] = []
+
+    def build() -> TestRun:
+        opened.append(stack.enter_context(use.built(
+            replace(ready, head_sha=sha), side, names=ctx.sandbox_names, job_id=f"{ctx.run_id}",
+            is_stale=is_stale,
+        )))  # fmt: skip
+        return opened[0].run
+
+    run = in_slot(build)
+    if not opened:
+        return Built(run, lambda: run, stack.close)
+    chooser = _chooser(ctx, job, since)
+    return Built(run, lambda: in_slot(lambda: opened[0].test(chooser)), stack.close)
+
+
 def _run_tests(
     ctx: FlowContext, job: PRJob, worktree: Path, options: Mapping[str, object]
 ) -> TestRun:
@@ -380,7 +418,17 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
             LINKED_ISSUES: lambda c: flow_nodes.check_issues(c, state),
         }
         if isinstance(env, EnvPlanned):  # 처방의 테스트는 따로 된 worktree에서 돈다
-            ahead[TEST] = lambda c: tests_for(state["job"], env)
+            ready: Future[Built] = Future()
+
+            def build_ahead(c: FlowContext) -> Built:
+                try:
+                    ready.set_result(pr_build(c, state["job"], env))
+                except BaseException as e:
+                    ready.set_exception(e)
+                return ready.result()
+
+            ahead[BUILD] = build_ahead
+            ahead[TEST] = lambda c: ready.result().test()  # 빌드가 끝나는 대로 그 안에서 돈다
         flow_nodes.start_ahead(ctx, state, ahead)
         return flow_nodes.judge_rules(ctx, state, shell_for=open_shell)
 
@@ -410,7 +458,8 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
         PLAN_ENV,
         timed(ctx, PLAN_ENV, lambda s: flow_nodes.plan_env(ctx, s, builtin=builtin_run(ctx))),
     )
-    graph.add_node(TEST, timed(ctx, TEST, lambda s: flow_nodes.test(ctx, s, tests_for=tests_for)))
+    graph.add_node(BUILD, timed(ctx, BUILD, lambda s: flow_nodes.build(ctx, s, build_for=pr_build)))
+    graph.add_node(TEST, timed(ctx, TEST, lambda s: flow_nodes.test(ctx, s, build_for=pr_build)))
     graph.add_node(DECIDE, timed(ctx, DECIDE, lambda s: flow_nodes.decide_fixes(ctx, s)))
     graph.add_node(
         FIND_CONFLICT, timed(ctx, FIND_CONFLICT, lambda s: flow_nodes.find_conflict(ctx, s))
@@ -439,7 +488,7 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
         timed(
             ctx,
             FIX_TESTS,
-            lambda s: flow_nodes.fix_tests(ctx, s, tests_for=tests_for, shell_for=open_shell),
+            lambda s: flow_nodes.fix_tests(ctx, s, shell_for=open_shell),
         ),
     )
     graph.add_node(
@@ -484,8 +533,12 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
     graph.add_conditional_edges(JUDGE, route, {"next": PR_CHECK, "stop": END})
     graph.add_conditional_edges(PR_CHECK, route, {"next": PR_DESCRIPTION, "stop": END})
     graph.add_conditional_edges(PR_DESCRIPTION, route, {"next": LINKED_ISSUES, "stop": END})
-    graph.add_conditional_edges(LINKED_ISSUES, route, {"next": TEST, "stop": END})
-    graph.add_conditional_edges(TEST, route, {"next": DECIDE, "stop": END})
+    graph.add_conditional_edges(LINKED_ISSUES, route, {"next": BUILD, "stop": END})
+    # 처음 검사는 빌드 → 테스트 → 수정 판단으로 간다. 고치는 중이면 실패한 자리에서 수정으로
+    # 돌아가고, 고친 코드는 다시 빌드부터 지난다
+    after_work = lambda other: lambda s: flow_nodes.after_work(ctx, s, other)  # noqa: E731
+    graph.add_conditional_edges(BUILD, after_work(TEST), [TEST, FIX_TESTS, DELIVER_TESTS, END])
+    graph.add_conditional_edges(TEST, after_work(DECIDE), [DECIDE, FIX_TESTS, DELIVER_TESTS, END])
     graph.add_conditional_edges(DECIDE, route, {"next": "comment", "stop": END})
     graph.add_conditional_edges("comment", next_fix, fix_targets)
     graph.add_conditional_edges(
@@ -497,7 +550,9 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
         lambda s: flow_nodes.after_conflict(ctx, s),
         [FIX_COMMENT, LOAD_RULES, END],
     )
-    graph.add_conditional_edges(FIX_TESTS, route, {"next": DELIVER_TESTS, "stop": END})
+    graph.add_conditional_edges(
+        FIX_TESTS, after_work(DELIVER_TESTS), [BUILD, FIX_TESTS, DELIVER_TESTS, END]
+    )
     graph.add_conditional_edges(DELIVER_TESTS, route, {"next": FIX_COMMENT, "stop": END})
     graph.add_conditional_edges(FIX_MECHANICAL, route, {"next": DELIVER_MECHANICAL, "stop": END})
     graph.add_conditional_edges(DELIVER_MECHANICAL, route, {"next": FIX_COMMENT, "stop": END})
@@ -540,7 +595,10 @@ def run_flow(
             ctx.pr_checks = values.get("pr_checks")
             ctx.pr_description = values.get("pr_description")
             ctx.linked_issues = values.get("linked_issues")
-        if resume or (retry and RESUMABLE & set(flow.get_state(config).next)):
+        saved = flow.get_state(config)
+        # 전달하던 것과 실패한 테스트를 고치던 것은 멈춘 node부터 이어 간다
+        midway = RESUMABLE & set(saved.next) or (saved.next and saved.values.get("test_work"))
+        if resume or (retry and midway):
             result = flow.invoke(None, config, interrupt_after=ends)
         else:
             saver.delete_thread(config["configurable"]["thread_id"])
@@ -655,6 +713,8 @@ def pending_fix(job: PRJob, ctx: FlowContext, saver: SqliteSaver, bundle: str) -
         return "rerun" if _rerun(snapshot.values, bundle, blocked=blocked) else None
     if FIX_NODES[bundle] in snapshot.next or DELIVER_NODES[bundle] in snapshot.next:
         return "interrupted_fix"
+    if bundle == TESTS and snapshot.next and snapshot.values.get("test_work"):
+        return "interrupted_fix"  # 고친 코드를 빌드하거나 테스트하던 중이다
     if snapshot.next:
         return None
     return "rerun" if _rerun(snapshot.values, bundle, blocked=blocked) else None

@@ -6,9 +6,9 @@
 
 import logging
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, ExitStack
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -30,6 +30,7 @@ from app.worker.fix import (
     model_fix,
     model_fix_pure,
     proposal,
+    scope,
     test_fix,
     test_fix_pure,
 )
@@ -37,20 +38,25 @@ from app.worker.fix.conflict_pure import ConflictFix, merge_title
 from app.worker.fix.fix_decision_pure import SafetyNet, open_targets
 from app.worker.fix.model_fix_pure import Picked
 from app.worker.fix.proposal_pure import ProposalResult
-from app.worker.fix.test_fix_pure import TestFix
+from app.worker.fix.test_fix_pure import TestFix, TestWork
 from app.worker.flow_state import (
     AWAIT_FIX,
+    BUILD,
     BUNDLES,
     CONFLICT,
+    DELIVER_TESTS,
     FIX_COMMENT,
     FIX_CONFLICT,
     FIX_NODES,
+    FIX_TESTS,
     LOAD_RULES,
     MECHANICAL,
     MODEL,
     STATE_KEYS,
     TEST,
     TESTS,
+    Built,
+    FixCode,
     FlowContext,
     FlowState,
     Route,
@@ -91,6 +97,7 @@ from app.worker.testing.test_lines import format_test_line
 from app.worker.testing.test_run_pure import TestRun
 
 TestsFn = Callable[[PRJob, EnvRef | None], TestRun]
+BuildFn = Callable[[FlowContext, PRJob, EnvRef | None], Built]
 BuiltinFn = Callable[[Path], TestRun]  # 폴더를 파이프라인의 Python 실행 방법으로 돌린다
 SuiteFn = Callable[[PRJob, Mapping[str, bytes] | None, Sequence[str], EnvRef | None], Suite]
 # 모델이 샌드박스에서 명령을 돌리는 함수를 여는 것. 돌릴 환경이 없으면 None을 준다
@@ -347,10 +354,82 @@ def environment_for(ctx: FlowContext, state: FlowState, *, builtin: BuiltinFn) -
     return use.ref_of(plan)
 
 
-def test(ctx: FlowContext, state: FlowState, *, tests_for: TestsFn) -> FlowState:
-    job = state["job"]
-    progress(ctx, job, "테스트 실행")
-    run = take_ahead(ctx, TEST, lambda: tests_for(job, state.get("env")))
+def build(ctx: FlowContext, state: FlowState, *, build_for: BuildFn) -> FlowState:
+    """코드를 빌드한다. 처음 검사와 고친 뒤의 확인이 같은 node를 지난다. 빌드 단계는 바뀐 것과
+    상관없이 모두 돌린다."""
+    job, work = state["job"], state.get("test_work")
+    if work is None:
+        progress(ctx, job, "빌드")
+        ctx.built = take_ahead(ctx, BUILD, lambda: build_for(ctx, job, state.get("env")))
+        return {"stopped": "cancelled"} if ctx.built.run.cancelled else {}
+    open_fix_code(ctx, state)
+    fixing(ctx, state, f"고친 코드 빌드 ({work.attempt}번째 수정)")
+    ctx.built = build_for(ctx, job, state.get("env"))
+    run = ctx.built.run
+    if run.cancelled:
+        return {"stopped": "cancelled"}
+    work = test_fix.after_build(job, work, run, **_judging(ctx, state))
+    log.info("테스트 수정 %d회차 빌드: %s", work.attempt, run.status)
+    if work.next != "test":
+        _close_built(ctx)
+    return _worked(ctx, state, work)
+
+
+def _close_built(ctx: FlowContext) -> None:
+    if ctx.built is not None:
+        ctx.built.close()
+        ctx.built = None
+
+
+def _judging(ctx: FlowContext, state: FlowState) -> dict[str, Any]:
+    return {
+        "store": ctx.store, "secrets": proposal.pipeline_secrets(),
+        "max_attempts": ctx.base.repo.fix.max_retries,
+    }  # fmt: skip
+
+
+def _worked(ctx: FlowContext, state: FlowState, work: TestWork) -> FlowState:
+    """한 단계를 지난 상태. 끝났으면 결과를 저장하고 고치던 코드를 지운다."""
+    if work.next != "done":
+        return {"test_work": work}
+    code = ctx.fix_code
+    fix = test_fix.save_attempt(ctx.store, state["job"], work.result(), code.worktree)
+    code.close()
+    return {"test_work": work, "test_fix": fix}
+
+
+def after_work(ctx: FlowContext, state: FlowState, otherwise: str) -> str:
+    """수정 → 빌드 → 테스트의 다음 자리. 고치는 중이 아니면 otherwise다."""
+    if route(ctx, state) == "stop":
+        return END
+    work = state.get("test_work")
+    if work is None:
+        return otherwise
+    return {"fix": FIX_TESTS, "build": BUILD, "test": TEST, "done": DELIVER_TESTS}[work.next]
+
+
+def test(ctx: FlowContext, state: FlowState, *, build_for: BuildFn) -> FlowState:
+    """빌드한 환경에서 테스트한다. 고치는 중이면 결과에 따라 끝내거나 다시 고치러 보낸다."""
+    job, work = state["job"], state.get("test_work")
+    if work is None:
+        progress(ctx, job, "테스트 실행")
+    else:
+        open_fix_code(ctx, state)
+        fixing(ctx, state, f"고친 코드 테스트 ({work.attempt}번째 수정)")
+
+    def tested() -> TestRun:
+        if ctx.built is None:  # 다른 프로세스가 이어 받았다
+            ctx.built = build_for(ctx, job, state.get("env"))
+        return ctx.built.test()
+
+    run = take_ahead(ctx, TEST, tested)
+    _close_built(ctx)
+    if work is not None:
+        if run.cancelled:
+            return {"stopped": "cancelled"}
+        log.info("테스트 수정 %d회차 테스트: %s", work.attempt, run.status)
+        work = test_fix.after_test(job, work, state["test_run"], run, **_judging(ctx, state))
+        return _worked(ctx, state, work)
     if run.cancelled:
         return {"test_run": run, "stopped": "cancelled"}
     out: FlowState = {"test_run": run}
@@ -633,40 +712,46 @@ def deliver_conflict(ctx: FlowContext, state: FlowState) -> FlowState:
     return out
 
 
-def fix_tests(
-    ctx: FlowContext, state: FlowState, *, tests_for: TestsFn, shell_for: ShellFn
-) -> FlowState:
-    """실패한 빌드·테스트의 원인을 모델이 찾아 고치고 다시 돌린다 (4.13). 회차마다의 실패와 원인이
-    상태와 `test_fix_tries`에 남는다."""
+def fix_tests(ctx: FlowContext, state: FlowState, *, shell_for: ShellFn) -> FlowState:
+    """실패한 빌드·테스트의 원인을 모델이 찾아 한 회차 고친다 (4.13). 다음은 빌드 node이고, 거기나
+    테스트 node에서 또 실패하면 여기로 돌아온다. 회차마다의 실패와 원인이 상태와 `test_fix_tries`에
+    남는다."""
     job, run, env = state["job"], state["test_run"], state.get("env")
-    fresh_worktree(ctx, job)
-    why = fix_unavailable(ctx.backend)
-    if ctx.github.pr_refs(job.repo, job.pr_number).head_repo != job.repo:
-        why = "포크에서 온 PR이라 커밋을 올릴 수 없음"
-    failed = test_fix_pure.failed_names(run, format_test_line(run))
-    if why:
-        return {"test_fix": TestFix("refused", failed, detail=why)}
-    fixing(ctx, state, "실패한 테스트 수정")
-    rt, commands = doc_runtime(ctx, state), _commands(ctx, env)
-    with _tested_code(ctx, job, merge=bool(commands)) as (worktree, sha, base):
-        with shell_for(job, env, (worktree, sha)) as command:
-            outcome = test_fix.fix_tests(
-                job, run, worktree=worktree,
-                pr_diff=ctx.changes_diff.decode("utf-8", errors="replace"), store=rt.store,
-                budget=rt.budget.with_targets(len(failed)), models=ctx.base.repo.model,
-                max_attempts=ctx.base.repo.fix.max_retries,
-                generation=ctx.store.call_grants(job.repo, job.pr_number),
-                tools=test_fix.TestFixTools(
-                    run_model=ctx.backend.fix, run_tests=lambda: tests_for(job, env),
-                    max_diff_chars=ctx.backend.capabilities.max_diff_chars, command=command,
-                    is_stale=lambda: ctx.store.is_stale(job), secrets=proposal.pipeline_secrets(),
-                    commands=commands,
-                ),
-            )  # fmt: skip
-        if outcome is None:
-            return {"stopped": "cancelled"}
-        outcome = replace(outcome, base=base)
-        return {"test_fix": test_fix.save_attempt(ctx.store, job, outcome, worktree)}
+    work = state.get("test_work")
+    ensure_checkout(ctx, job)
+    if work is None:
+        why = fix_unavailable(ctx.backend)
+        if ctx.github.pr_refs(job.repo, job.pr_number).head_repo != job.repo:
+            why = "포크에서 온 PR이라 커밋을 올릴 수 없음"
+        if why:
+            failed = test_fix_pure.failed_names(run, format_test_line(run))
+            return {"test_fix": TestFix("refused", failed, detail=why)}
+        fresh_worktree(ctx, job)
+        base = fix_base(ctx, job, merge=bool(_commands(ctx, env)))
+        code = open_fix_code(ctx, state, base=base, shell_for=shell_for)
+        work = test_fix.start(
+            job, run, base=base, worktree=code.worktree, store=ctx.store,
+            secrets=proposal.pipeline_secrets(),
+        )  # fmt: skip
+        if work.next == "done":
+            return _worked(ctx, state, work)
+    code = open_fix_code(ctx, state, shell_for=shell_for)
+    what = "빌드" if work.stage == "build" else "테스트"
+    fixing(ctx, state, f"실패한 {what} 수정 ({work.attempt + 1}번째)")
+    rt = doc_runtime(ctx, state)
+    after = test_fix.write(
+        job, work, worktree=code.worktree, ignored_before=code.ignored,
+        pr_diff=ctx.changes_diff.decode("utf-8", errors="replace"), store=rt.store,
+        budget=rt.budget.with_targets(len(work.first)), models=ctx.base.repo.model,
+        max_attempts=ctx.base.repo.fix.max_retries,
+        generation=ctx.store.call_grants(job.repo, job.pr_number),
+        tools=test_fix.TestFixTools(
+            run_model=ctx.backend.fix, max_diff_chars=ctx.backend.capabilities.max_diff_chars,
+            command=code.command, is_stale=lambda: ctx.store.is_stale(job),
+            secrets=proposal.pipeline_secrets(), commands=_commands(ctx, env),
+        ),
+    )  # fmt: skip
+    return {"stopped": "cancelled"} if after is None else _worked(ctx, state, after)
 
 
 def base_tip(ctx: FlowContext, job: PRJob) -> str:
@@ -687,30 +772,62 @@ def _commands(ctx: FlowContext, env: EnvRef | None) -> tuple[str, ...]:
     )
 
 
-@contextmanager
-def _tested_code(ctx: FlowContext, job: PRJob, *, merge: bool) -> Iterator[tuple[Path, str, str]]:
-    """테스트가 도는 것과 같은 코드: worktree, 그 커밋, 합친 대상 브랜치의 커밋. 처방으로 도는
-    테스트는 대상 브랜치를 합친 코드에서 돈다. 합칠 것이 없거나 충돌하면 PR의 코드 그대로다."""
+def fix_base(ctx: FlowContext, job: PRJob, *, merge: bool) -> str:
+    """고치는 코드에 합칠 대상 브랜치의 커밋. 처방으로 도는 테스트는 대상 브랜치를 합친 코드에서
+    돌아, 고치는 코드도 같게 한다. 합칠 것이 없거나 충돌하면 ""(PR의 코드 그대로)다."""
     base = base_tip(ctx, job) if merge else ""
-    merged = None
-    if base and repo.merge_base(ctx.worktree, base, job.head_sha) != base:
-        merged = repo.merge_tree(ctx.worktree, job.head_sha, base)
-    if merged is None or merged.files or merged.problems:
-        yield ctx.worktree, job.head_sha, ""
-        return
-    with conflict.merged_worktree(ctx.worktree, job.head_sha, base) as (side, sha):
-        ctx.merged_on = (side, sha, base)
-        try:
-            yield side, sha, base
-        finally:
-            ctx.merged_on = None
+    if not base or repo.merge_base(ctx.worktree, base, job.head_sha) == base:
+        return ""
+    merged = repo.merge_tree(ctx.worktree, job.head_sha, base)
+    return "" if merged.files or merged.problems else base
+
+
+def open_fix_code(
+    ctx: FlowContext, state: FlowState, *, base: str | None = None, shell_for: ShellFn | None = None
+) -> FixCode:
+    """고치는 중인 코드. 이 프로세스가 연 것이 없으면(다른 프로세스가 이어 받았다) 상태의 커밋을
+    합친 코드에 지금까지 고친 내용을 적용해 다시 만든다. 모델의 명령 환경은 수정 node가 연다."""
+    job, work = state["job"], state.get("test_work")
+    stack = ExitStack()
+    if ctx.fix_code is None:
+        base = work.base if work is not None else base or ""
+        ctx.stack.callback(stack.close)
+        if work is not None:
+            fresh_worktree(ctx, job)
+        worktree, sha = ctx.worktree, job.head_sha
+        if base:
+            side = conflict.merged_worktree(ctx.worktree, job.head_sha, base)
+            worktree, sha = stack.enter_context(side)
+            ctx.merged_on = (worktree, sha, base)
+        ignored = scope.snapshot_ignored(worktree)
+        if work is not None and work.patch:
+            repo.apply_patch(worktree, work.patch)
+
+        def close() -> None:
+            stack.close()
+            ctx.merged_on = ctx.fix_code = None
+
+        ctx.fix_code = FixCode(worktree, None, ignored, close)
+    code = ctx.fix_code
+    if shell_for is not None and code.command is None:
+        at = ctx.merged_on[1] if ctx.merged_on is not None else job.head_sha
+        opened = shell_for(job, state.get("env"), (code.worktree, at))
+        ctx.stack.callback(stack.close)
+        code.command, shut = stack.enter_context(opened), code.close
+
+        def close_both() -> None:
+            stack.close()
+            shut()
+
+        code.close = close_both
+    return code
 
 
 def deliver_tests(ctx: FlowContext, state: FlowState) -> FlowState:
     """테스트를 통과한 수정만 원래 PR의 브랜치에 커밋으로 올린다 (4.13)."""
     fix, job = state["test_fix"], state["job"]
     if not fix.ready:
-        return {}
+        return {"test_work": None}
     fresh_worktree(ctx, job)
     fixing(ctx, state, "실패한 테스트를 고친 커밋")
     if fix.base:
@@ -718,7 +835,8 @@ def deliver_tests(ctx: FlowContext, state: FlowState) -> FlowState:
             result = _push_tests(ctx, job, fix, side)
     else:
         result = _push_tests(ctx, job, fix, ctx.worktree)
-    out: FlowState = {"proposals": {**state.get("proposals", {}), TESTS: result}}
+    proposals = {**state.get("proposals", {}), TESTS: result}
+    out: FlowState = {"proposals": proposals, "test_work": None}
     if result.commit:  # 나머지 검사는 올린 커밋에서 한다
         if not ctx.predicted:
             step = f"실패한 테스트를 고친 커밋 {result.commit}을 올림. 그 커밋을 검사합니다"

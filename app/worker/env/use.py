@@ -7,16 +7,18 @@ head를 돌린다 (DESIGN 4.5 "환경 처방으로 돌리는 테스트").
 """
 
 import json
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from app.worker.env.install import Layers, Limits, default_limits, ensure_layers
 from app.worker.env.install_pure import BakeFailed
 from app.worker.env.plan import EnvPlan, EnvReady, EnvUnplanned
 from app.worker.env.plan_pure import BaseRun, base_run_from_json
 from app.worker.env.recipe_pure import Builtin, EnvRecipe, Recipe, Unit, validate
-from app.worker.env.run import run_each
+from app.worker.env.run import Environment, open_environment, run_each
 from app.worker.env.shell import ShellBase
 from app.worker.env.subset import Chooser, run_chosen
 from app.worker.env.use_pure import (
@@ -135,35 +137,87 @@ def shell_base(
     return ShellBase(layers.top, (), dict(planned.recipe.env), limits.memory_gb, limits.cpus)
 
 
-def run_planned(
+@dataclass
+class Built:
+    """빌드한 코드. 묶음마다의 컨테이너가 빌드한 채로 떠 있고, 테스트는 그 안에서 돈다."""
+
+    planned: PlannedRun
+    worktree: Path
+    layers: Layers | BakeFailed
+    use: EnvUse
+    names: docker_cli.Names
+    job_id: str | None
+    is_stale: Callable[[], bool] | None
+    boxes: dict[str, Environment] = field(default_factory=dict)
+    runs: dict[str, TestRun] = field(default_factory=dict)
+
+    @property
+    def run(self) -> TestRun:
+        """빌드의 결과. 층을 굽지 못했으면 실행 불가다."""
+        if isinstance(self.layers, BakeFailed):
+            return bake_failed_run(self.layers, self.use)
+        return replace(combine_units(list(self.runs.values())), env=self.use)
+
+    def test(self, chooser: Chooser | None = None) -> TestRun:
+        """빌드가 통과한 묶음의 테스트를 돌린다. chooser가 있으면 바뀐 파일에 닿는 테스트만 돌린다
+        (4.14). 빌드가 실패한 묶음은 빌드의 결과 그대로다."""
+        if isinstance(self.layers, BakeFailed) or self.run.cancelled:
+            return self.run
+        if chooser is None:
+            runs = [self._test(unit) for unit in self.planned.recipe.units]
+        else:
+            runs = run_chosen(
+                self.planned.recipe, self.planned.plan_id, self.worktree, chooser,
+                self.runs, self._test, self._whole,
+            )  # fmt: skip
+        return replace(combine_units(runs), env=self.use)
+
+    def _test(self, unit: Unit) -> TestRun:
+        box = self.boxes[unit.name]
+        return box.test(self.runs[unit.name], unit.test, is_stale=self.is_stale)
+
+    def _whole(self, unit: Unit) -> TestRun:
+        recipe = replace(self.planned.recipe, units=(unit,))
+        return run_each(
+            self.layers, recipe, self.worktree, self.planned.limits,
+            names=self.names, is_stale=self.is_stale,
+        )[0]  # fmt: skip
+
+
+@contextmanager
+def built(
     planned: PlannedRun,
     worktree: Path,
     *,
     names: docker_cli.Names = docker_cli.DEFAULT_NAMES,
     job_id: str | None = None,
     is_stale: Callable[[], bool] | None = None,
-    chooser: Chooser | None = None,
-) -> TestRun:
-    """층을 갖추고(없는 것만 굽는다) worktree를 그 위에서 빌드·테스트한다.
-
-    층을 굽지 못하면 실행 불가다. docker나 네트워크가 실패하면 SandboxError, git이 실패하면
-    GitError가 올라간다. chooser가 있으면 바뀐 파일에 닿는 테스트만 돌린다 (4.14).
-    """
+) -> Iterator[Built]:
+    """층을 갖추고(없는 것만 굽는다) 묶음마다 컨테이너를 띄워 worktree를 빌드한다. 블록을 나가면
+    컨테이너를 지운다. docker나 네트워크가 실패하면 SandboxError, git이 실패하면 GitError가
+    올라간다."""
     layers, use = layers_for(planned, worktree, names=names)
-    if isinstance(layers, BakeFailed):
-        return bake_failed_run(layers, use)
+    out = Built(planned, worktree, layers, use, names, job_id, is_stale)
+    with ExitStack() as stack:
+        if not isinstance(layers, BakeFailed):
+            for n, unit in enumerate(planned.recipe.units):
+                box = stack.enter_context(open_environment(
+                    layers, planned.recipe, unit, worktree, planned.limits, names=names,
+                    job_id=f"{job_id}-{n}" if job_id else None,
+                ))  # fmt: skip
+                out.boxes[unit.name] = box
+                out.runs[unit.name] = box.build(is_stale=is_stale)
+                if out.runs[unit.name].cancelled:
+                    break
+        yield out
 
-    def run_units(units: tuple[Unit, ...]) -> list[TestRun]:
-        recipe = replace(planned.recipe, units=units)
-        return run_each(
-            layers, recipe, worktree, planned.limits, names=names, job_id=job_id, is_stale=is_stale
-        )
 
-    if chooser is None:
-        runs = run_units(planned.recipe.units)
-    else:
-        runs = run_chosen(planned.recipe, planned.plan_id, worktree, chooser, run_units)
-    return replace(combine_units(runs), env=use)
+def run_planned(
+    planned: PlannedRun, worktree: Path, *, chooser: Chooser | None = None, **options: Any
+) -> TestRun:
+    """빌드하고 테스트한다. options는 `built`와 같다."""
+    with built(planned, worktree, **options) as done:
+        return done.test(chooser)
 
 
 def changed_paths(

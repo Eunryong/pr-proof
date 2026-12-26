@@ -123,4 +123,4 @@ def test_the_environment_is_prepared_before_the_model_judges(tmp_path: Path) -> 
     edges = {(e.source, e.target) for e in graph.build_graph(SimpleNamespace()).get_graph().edges}
     assert (graph.DETECT, graph.PLAN_ENV) in edges and (graph.PLAN_ENV, graph.JUDGE) in edges
     assert (graph.LOAD_RULES, graph.PLAN_ENV) in edges  # 규칙이 없어도 테스트를 돌린다
-    assert (graph.LINKED_ISSUES, graph.TEST) in edges
+    assert (graph.LINKED_ISSUES, graph.BUILD) in edges and (graph.BUILD, graph.TEST) in edges

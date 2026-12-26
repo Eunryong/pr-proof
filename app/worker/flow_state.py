@@ -48,12 +48,12 @@ from app.worker.fix.fix_pure import MechanicalFix
 from app.worker.fix.merged_fix_pure import CarriedFrom
 from app.worker.fix.model_fix_pure import ModelFix
 from app.worker.fix.proposal_pure import ProposalResult
-from app.worker.fix.test_fix_pure import TestFix
+from app.worker.fix.test_fix_pure import TestFix, TestWork
 from app.worker.git import repo
 from app.worker.git.github import GitHub
 from app.worker.git.repo import CHANGES_DIFF
 from app.worker.model import mcp_pure
-from app.worker.model.model_backend import ModelBackend
+from app.worker.model.model_backend import ModelBackend, PipelineTool
 from app.worker.report import report
 from app.worker.rules import (
     doc_rules,
@@ -92,6 +92,7 @@ PR_CHECK: Final = "pr_check"
 PR_DESCRIPTION: Final = "pr_description"
 LINKED_ISSUES: Final = "linked_issues"
 PLAN_ENV: Final = "plan_env"
+BUILD: Final = "build"
 TEST: Final = "test"
 DECIDE: Final = "decide"
 FIND_CONFLICT: Final = "find_conflict"
@@ -175,6 +176,8 @@ class FlowState(TypedDict, total=False):
     conflict: Conflict | None  # 대상 브랜치와의 충돌 (4.12). 없으면 None
     conflict_fix: ConflictFix | None  # 충돌 해결 묶음의 결과
     conflict_requested: bool
+    # 고치는 중인 실패. 수정 → 빌드 → 테스트를 도는 동안만 있다 (4.13)
+    test_work: TestWork | None
     test_fix: TestFix | None  # 실패한 테스트와 회차마다의 원인·결과 (4.13)
     tests_requested: bool
     mechanical_fix: MechanicalFix | None  # 기계적 수정 묶음의 결과. 수정안 PR은 proposals에
@@ -190,6 +193,25 @@ class FlowState(TypedDict, total=False):
     # 수정안을 머지한 커밋이라 검사하지 않고 검증한 결과를 옮겨 적었다 (`carry_flow`)
     carried: CarriedFrom
     stopped: Literal["stale", "cancelled", "pushed", "next"]
+
+
+@dataclass
+class Built:
+    """빌드한 코드. test는 빌드한 환경에서 테스트하고, close는 그 환경을 지운다."""
+
+    run: TestRun
+    test: Callable[[], TestRun]
+    close: Callable[[], None] = lambda: None
+
+
+@dataclass
+class FixCode:
+    """실패한 테스트를 고치는 worktree, 모델이 명령을 돌리는 함수, 고치기 전의 무시된 파일."""
+
+    worktree: Path
+    command: PipelineTool | None
+    ignored: frozenset[str]
+    close: Callable[[], None]
 
 
 @dataclass
@@ -237,6 +259,8 @@ class FlowContext:
     # 실패한 테스트를 고치는 동안 테스트가 도는 곳: 대상 브랜치를 합친 worktree, 그 커밋, 합친
     # 대상 브랜치의 커밋. 모델이 고치는 코드와 테스트가 보는 코드가 같다 (4.13)
     merged_on: tuple[Path, str, str] | None = None
+    fix_code: FixCode | None = None  # 고치는 중인 코드. 회차와 단계가 바뀌어도 그대로 쓴다
+    built: Built | None = None  # 빌드 node가 빌드한 코드. 테스트 node가 그 안에서 돌리고 지운다
 
 
 def timed(

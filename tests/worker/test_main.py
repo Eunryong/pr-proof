@@ -37,12 +37,13 @@ def test_passed_run_posts_progress_then_result(env) -> None:
     assert "진행 중 (체크아웃)" in posted[0]
     assert "진행 중 (규칙 읽기)" in posted[1]
     assert "진행 중 (환경 준비)" in posted[2]
-    assert "진행 중 (테스트 실행)" in posted[3]
+    assert "진행 중 (빌드)" in posted[3]
+    assert "진행 중 (테스트 실행)" in posted[4]
     assert "✅ 테스트 9개 통과" in posted[-1]
     # 규칙 문서도 ruff 설정도 없는 base다. 파이프라인이 정한 규칙으로 검사하지 않는다 (2.2)
     assert "규칙 문서가 없어 규칙을 확인하지 않음" in posted[-1]
     # 첫 코멘트 뒤에는 같은 코멘트를 고친다
-    assert env["gh"].kinds() == ["find", "create", "patch", "patch", "patch", "patch"]
+    assert env["gh"].kinds() == ["find", "create", *["patch"] * 5]
     assert env["deps"].store.last_comment_id("o/r", 1) == 555
 
 
