@@ -60,6 +60,7 @@ class TestFixTools:
     command: PipelineTool | None = None
     is_stale: Callable[[], bool] = lambda: False
     secrets: Sequence[str] = ()
+    commands: Sequence[str] = ()  # 빌드와 테스트가 돌리는 명령
 
 
 class _Cancelled(Exception):
@@ -168,7 +169,7 @@ def fix_tests(
             test_fix_pure.build_prompt(
                 failed, test_fix_pure.failure_output(before), pr_diff=pr_diff,
                 max_chars=tools.max_diff_chars, past=past, feedback=feedback, current=current,
-                done=done,
+                done=done, commands=tools.commands,
             ),
             system_prompt=test_fix_pure.SYSTEM_PROMPT, model=model,
             max_budget_usd=FIX_CALL_BUDGET_USD[tier], tools=pipeline_tools,
@@ -262,7 +263,8 @@ def save_attempt(store: Store, job: PRJob, fix: TestFix, worktree: Path) -> Test
     """결과를 `fix_attempts`에 저장하고 그 id를 붙인다. 통과한 패치만 저장한다."""
     ready = fix.ready
     attempt_id = store.save_fix_attempt(FixAttempt(
-        repo=job.repo, pr_number=job.pr_number, head_sha=job.head_sha, merge_base=job.base_sha,
+        repo=job.repo, pr_number=job.pr_number, head_sha=job.head_sha,
+        merge_base=fix.base or job.base_sha,
         bundle=TESTS_BUNDLE, status=fix.status, attempts=fix.attempts,
         models_json=json.dumps(list(fix.models)), detail=fix.detail, targets_json="[]",
         patch=repo.head_diff(worktree) if ready else None,

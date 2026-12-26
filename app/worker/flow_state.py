@@ -234,6 +234,9 @@ class FlowContext:
     quiet: bool = False  # 진행 글을 고치지 않는다
     # 앞 PR이 머지된 것으로 보고 미리 하는 검사. 충돌과 테스트만 고치고 수정안 PR은 만들지 않는다
     predicted: bool = False
+    # 실패한 테스트를 고치는 동안 테스트가 도는 곳: 대상 브랜치를 합친 worktree, 그 커밋, 합친
+    # 대상 브랜치의 커밋. 모델이 고치는 코드와 테스트가 보는 코드가 같다 (4.13)
+    merged_on: tuple[Path, str, str] | None = None
 
 
 def timed(

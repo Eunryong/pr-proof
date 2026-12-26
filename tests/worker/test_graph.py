@@ -72,7 +72,7 @@ def fixed(tmp_path: Path) -> tuple[SimpleNamespace, PRJob]:
     (path / "pipeline_a_test.go").write_text("test\n")
     repo.track_new(path, ["pipeline_a_test.go"])
     job = _job(head)
-    return SimpleNamespace(worktree=path), job
+    return SimpleNamespace(worktree=path, merged_on=None), job
 
 
 def _planned_runs(monkeypatch, seen: list[dict[str, str]]) -> None:

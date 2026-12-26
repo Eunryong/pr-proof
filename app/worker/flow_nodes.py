@@ -6,9 +6,9 @@
 
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -21,6 +21,7 @@ from app.worker import records
 from app.worker.config.access_pure import is_trusted
 from app.worker.env import cache_dir, default_limits, use
 from app.worker.env.plan import plan_environment
+from app.worker.env.recipe_pure import EnvRecipe
 from app.worker.env.use_pure import EnvPlanned, EnvRef
 from app.worker.fix import (
     conflict,
@@ -61,6 +62,7 @@ from app.worker.flow_state import (
     progress,
     rag_switch,
 )
+from app.worker.git import repo
 from app.worker.lang import python
 from app.worker.model.model_backend import PipelineTool, fix_unavailable
 from app.worker.report import report
@@ -645,23 +647,63 @@ def fix_tests(
     if why:
         return {"test_fix": TestFix("refused", failed, detail=why)}
     fixing(ctx, state, "실패한 테스트 수정")
-    rt = doc_runtime(ctx, state)
-    with shell_for(job, env) as command:
-        outcome = test_fix.fix_tests(
-            job, run, worktree=ctx.worktree,
-            pr_diff=ctx.changes_diff.decode("utf-8", errors="replace"), store=rt.store,
-            budget=rt.budget.with_targets(len(failed)), models=ctx.base.repo.model,
-            max_attempts=ctx.base.repo.fix.max_retries,
-            generation=ctx.store.call_grants(job.repo, job.pr_number),
-            tools=test_fix.TestFixTools(
-                run_model=ctx.backend.fix, run_tests=lambda: tests_for(job, env),
-                max_diff_chars=ctx.backend.capabilities.max_diff_chars, command=command,
-                is_stale=lambda: ctx.store.is_stale(job), secrets=proposal.pipeline_secrets(),
-            ),
-        )  # fmt: skip
-    if outcome is None:
-        return {"stopped": "cancelled"}
-    return {"test_fix": test_fix.save_attempt(ctx.store, job, outcome, ctx.worktree)}
+    rt, commands = doc_runtime(ctx, state), _commands(ctx, env)
+    with _tested_code(ctx, job, merge=bool(commands)) as (worktree, sha, base):
+        with shell_for(job, env, (worktree, sha)) as command:
+            outcome = test_fix.fix_tests(
+                job, run, worktree=worktree,
+                pr_diff=ctx.changes_diff.decode("utf-8", errors="replace"), store=rt.store,
+                budget=rt.budget.with_targets(len(failed)), models=ctx.base.repo.model,
+                max_attempts=ctx.base.repo.fix.max_retries,
+                generation=ctx.store.call_grants(job.repo, job.pr_number),
+                tools=test_fix.TestFixTools(
+                    run_model=ctx.backend.fix, run_tests=lambda: tests_for(job, env),
+                    max_diff_chars=ctx.backend.capabilities.max_diff_chars, command=command,
+                    is_stale=lambda: ctx.store.is_stale(job), secrets=proposal.pipeline_secrets(),
+                    commands=commands,
+                ),
+            )  # fmt: skip
+        if outcome is None:
+            return {"stopped": "cancelled"}
+        outcome = replace(outcome, base=base)
+        return {"test_fix": test_fix.save_attempt(ctx.store, job, outcome, worktree)}
+
+
+def base_tip(ctx: FlowContext, job: PRJob) -> str:
+    """대상 브랜치의 지금 끝."""
+    base_ref = ctx.github.pr_refs(job.repo, job.pr_number).base_ref
+    return repo.fetch_branch(ctx.worktree, base_ref) if base_ref else job.base_sha
+
+
+def _commands(ctx: FlowContext, env: EnvRef | None) -> tuple[str, ...]:
+    """처방이 빌드와 테스트에 돌리는 명령. 처방으로 돌지 않으면 없다."""
+    found = use.stored(ctx.store, env.plan_id) if isinstance(env, EnvPlanned) else None
+    if found is None or not isinstance(found[0], EnvRecipe):
+        return ()
+    return tuple(
+        f"[{unit.name}: {step.name}] {step.command}"
+        for unit in found[0].units
+        for step in (*unit.build, *((unit.test,) if unit.test else ()))
+    )
+
+
+@contextmanager
+def _tested_code(ctx: FlowContext, job: PRJob, *, merge: bool) -> Iterator[tuple[Path, str, str]]:
+    """테스트가 도는 것과 같은 코드: worktree, 그 커밋, 합친 대상 브랜치의 커밋. 처방으로 도는
+    테스트는 대상 브랜치를 합친 코드에서 돈다. 합칠 것이 없거나 충돌하면 PR의 코드 그대로다."""
+    base = base_tip(ctx, job) if merge else ""
+    merged = None
+    if base and repo.merge_base(ctx.worktree, base, job.head_sha) != base:
+        merged = repo.merge_tree(ctx.worktree, job.head_sha, base)
+    if merged is None or merged.files or merged.problems:
+        yield ctx.worktree, job.head_sha, ""
+        return
+    with conflict.merged_worktree(ctx.worktree, job.head_sha, base) as (side, sha):
+        ctx.merged_on = (side, sha, base)
+        try:
+            yield side, sha, base
+        finally:
+            ctx.merged_on = None
 
 
 def deliver_tests(ctx: FlowContext, state: FlowState) -> FlowState:
@@ -671,23 +713,25 @@ def deliver_tests(ctx: FlowContext, state: FlowState) -> FlowState:
         return {}
     fresh_worktree(ctx, job)
     fixing(ctx, state, "실패한 테스트를 고친 커밋")
-    stored = model_fix.reapply(ctx.store, fix.attempt_id, ctx.worktree)
-    if isinstance(stored, str):
-        result = ProposalResult(reason=stored)
+    if fix.base:
+        with conflict.merged_worktree(ctx.worktree, job.head_sha, fix.base) as (side, _):
+            result = _push_tests(ctx, job, fix, side)
     else:
-        result = proposal.push_test_fix(
-            job, ctx.worktree, ctx.github, fix, patch=stored.patch or ""
-        )
+        result = _push_tests(ctx, job, fix, ctx.worktree)
     out: FlowState = {"proposals": {**state.get("proposals", {}), TESTS: result}}
     if result.commit:  # 나머지 검사는 올린 커밋에서 한다
         if not ctx.predicted:
-            fixing(
-                ctx,
-                state,
-                f"실패한 테스트를 고친 커밋 {result.commit}을 올림. 그 커밋을 검사합니다",
-            )
+            step = f"실패한 테스트를 고친 커밋 {result.commit}을 올림. 그 커밋을 검사합니다"
+            fixing(ctx, state, step)
         out["stopped"] = "pushed"
     return out
+
+
+def _push_tests(ctx: FlowContext, job: PRJob, fix: TestFix, worktree: Path) -> ProposalResult:
+    stored = model_fix.reapply(ctx.store, fix.attempt_id, worktree)
+    if isinstance(stored, str):
+        return ProposalResult(reason=stored)
+    return proposal.push_test_fix(job, worktree, ctx.github, fix, patch=stored.patch or "")
 
 
 def deliver_mechanical(ctx: FlowContext, state: FlowState) -> FlowState:

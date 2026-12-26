@@ -237,10 +237,12 @@ def _chooser(ctx: FlowContext, job: PRJob, since: str) -> Chooser:
 def _merged(ctx: FlowContext, job: PRJob) -> Iterator[tuple[Path, str, str]]:
     """ctx의 worktree의 지금 내용(커밋하지 않은 수정까지)에 대상 브랜치의 지금 끝을 합친 커밋의
     worktree, 그 커밋, PR의 변경을 셀 기준. 충돌하면 합치지 않는다."""
-    worktree, head = ctx.worktree, job.head_sha
+    if ctx.merged_on is not None:
+        worktree, head, base = ctx.merged_on
+    else:
+        worktree, head = ctx.worktree, job.head_sha
+        base = flow_nodes.base_tip(ctx, job)
     patch = repo.head_diff(worktree)
-    base_ref = ctx.github.pr_refs(job.repo, job.pr_number).base_ref
-    base = repo.fetch_branch(worktree, base_ref) if base_ref else job.base_sha
     if patch:
         with TemporaryDirectory() as scratch:
             tree = repo.patched_tree(worktree, head, patch.encode(), Path(scratch))

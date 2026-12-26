@@ -570,10 +570,12 @@ def push_test_fix(
     job: PRJob, worktree: Path, github: GitHub, fix: TestFix, *, patch: str,
     secrets: Sequence[str] | None = None,
 ) -> ProposalResult:  # fmt: skip
-    """테스트를 통과한 수정을 원래 PR의 브랜치에 커밋 하나로 올리고 코멘트를 단다 (4.13)."""
+    """테스트를 통과한 수정을 원래 PR의 브랜치에 커밋 하나로 올리고 코멘트를 단다 (4.13). 대상
+    브랜치를 합친 코드에서 고쳤으면 worktree도 그것이고, 커밋은 그 브랜치를 합친 커밋이다."""
     result = _push_commit(
         job, worktree, github, files=fix.files, message="실패한 테스트를 고침 (pr-proof)",
-        patch=patch, explanation=fix.explanation, secrets=secrets,
+        extra_parents=(fix.base,) if fix.base else (), patch=patch,
+        explanation=fix.explanation, secrets=secrets,
     )  # fmt: skip
     if result.commit:
         _reply(job, github, test_fix_comment(fix, result.commit))

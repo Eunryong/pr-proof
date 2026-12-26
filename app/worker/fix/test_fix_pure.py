@@ -58,6 +58,7 @@ class TestFix:
     models: tuple[str, ...] = ()
     attempts: int = 0
     attempt_id: int | None = None
+    base: str = ""  # 이 대상 브랜치의 커밋을 합친 코드에서 고쳤다. 비면 PR의 코드 그대로다
 
     @property
     def ready(self) -> bool:
@@ -124,7 +125,7 @@ def _past_text(p: PastTry) -> str:
 def build_prompt(
     failed: Sequence[str], output: str, *, pr_diff: str, max_chars: int,
     past: Sequence[PastTry] = (), feedback: Sequence[str] = (), current: str = "",
-    done: Sequence[DoneFix] = (),
+    done: Sequence[DoneFix] = (), commands: Sequence[str] = (),
 ) -> str:  # fmt: skip
     """사용자 메시지. 모두 자료다. PR의 diff와 앞선 기록은 max_chars 안에 드는 것만 넣고, 나머지는
     모델이 저장소에서 읽는다."""
@@ -132,6 +133,8 @@ def build_prompt(
     if feedback:
         data += ["", "이전 회차가 확인을 통과하지 못한 이유:", *feedback]
         data += ["", "이전 회차까지 바꾼 내용 (작업 폴더에 들어 있음):", current or "(없음)"]
+    if commands:
+        data += ["", "프로그램이 빌드와 테스트에 차례로 돌리는 명령:", *commands]
     room = max_chars - sum(map(len, data))
     if len(pr_diff) <= room:
         data += ["", "PR이 바꾼 내용:", pr_diff]
@@ -154,7 +157,8 @@ def build_prompt(
 PROMPT_VERSION: Final = prompt_version(
     SYSTEM_PROMPT, {},
     build_prompt(["t"], "o", pr_diff="d", max_chars=1000, feedback=["x"], current="c",
-                 past=[PastTry(1, ("t",), "c", "d", "r")], done=[DoneFix(1, "e", "")]),
+                 past=[PastTry(1, ("t",), "c", "d", "r")], done=[DoneFix(1, "e", "")],
+                 commands=["m"]),
 )  # fmt: skip
 
 
