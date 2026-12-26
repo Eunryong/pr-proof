@@ -216,6 +216,17 @@ def leftover(text: str, sides: Sequence[str]) -> int:
     return (marks(text) - original).total()
 
 
+def groups(
+    left: Sequence[str], files: Sequence[str], notes: Sequence[str]
+) -> list[tuple[str, ...]]:
+    """나란히 물을 파일의 묶음. 충돌 표시가 남은 파일은 하나씩, 표시가 없는 충돌(한쪽이 지움, 그림
+    등)의 파일은 서로 얽히므로 한 묶음이다. 남은 것이 없으면(확인에 떨어진 다음 회차) 모두 함께
+    묻는다."""
+    apart = tuple(f for f in files if f not in left and any(f in n for n in notes))
+    out = [(f,) for f in left]
+    return [*out, *([apart] if apart else [])] or [tuple(files)]
+
+
 def build_prompt(
     files: Sequence[str],
     sides: Sequence[Side],
@@ -224,10 +235,15 @@ def build_prompt(
     feedback: Sequence[str] = (),
     notes: Sequence[str] = (),
     done: Sequence[DoneFix] = (),
+    mine: Sequence[str] = (),
 ) -> str:
-    """사용자 메시지. 모두 자료다. 두 쪽의 diff가 max_chars를 넘으면 빼고, 모델이 파일의 충돌
+    """사용자 메시지. 모두 자료다. mine은 이 호출이 풀 파일이고, 비면 전부다.
+    두 쪽의 diff가 max_chars를 넘으면 빼고, 모델이 파일의 충돌
     표시와 저장소를 읽게 한다."""
     data = ["충돌한 파일:", *(f"- {f}" for f in files)]
+    if mine:
+        data += ["", "이 호출이 풀 파일 (나머지는 다른 호출이 동시에 푼다):",
+                 *(f"- {f}" for f in mine)]  # fmt: skip
     if notes:
         data += ["", "내용이 아닌 충돌 (git의 종류와 파일):", *(f"- {n}" for n in notes)]
     with_diff = sum(len(s.diff) for s in sides) <= max_chars
@@ -259,6 +275,7 @@ PROMPT_VERSION: Final = prompt_version(
         feedback=["x"],
         notes=["n"],
         done=[DoneFix(1, "e", "")],
+        mine=["f"],
     ),
 )
 

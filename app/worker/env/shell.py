@@ -36,6 +36,7 @@ FIXED_IMAGE: Final = "이 컨테이너의 환경은 정해져 있어 image를 �
 CANCELLED: Final = "새 커밋이 올라와 멈춤. 더 부르지 말고 마무리한다."
 # 명령 줄 하나에 넘기는 경로 수. 리눅스의 인자 길이 한도(인자마다 128KB, 모두 2MB) 안이다
 _PATHS_PER_COMMAND: Final = 200
+_COPY_WAITS: Final = (0.2, 0.5, 1.0)  # 복사가 실패했을 때 다시 하기까지
 _COPY_ALL: Final = f"cp -a {SOURCE_DIR}/. ."
 # 지운 파일은 지우고, 바뀐 파일은 링크를 따라가지 않게 지운 뒤 다시 놓는다
 _COPY_CHANGED: Final = (
@@ -130,9 +131,23 @@ class Shell:
 
     def _sync(self) -> None:
         assert self._container is not None
+        before = self._seen
         changed = self._refresh()
-        for i in range(0, len(changed), _PATHS_PER_COMMAND):
-            self._inside(self._container, _COPY_CHANGED, changed[i : i + _PATHS_PER_COMMAND])
+        try:
+            for i in range(0, len(changed), _PATHS_PER_COMMAND):
+                self._copy(self._container, changed[i : i + _PATHS_PER_COMMAND])
+        except docker_cli.SandboxError:
+            self._seen = before  # 다음 명령이 같은 파일을 다시 옮긴다
+            raise
+
+    def _copy(self, name: str, paths: Sequence[str]) -> None:
+        """방금 바뀐 파일은 컨테이너에 잠깐 보이지 않을 수 있어 몇 번 다시 한다."""
+        for wait in _COPY_WAITS:
+            try:
+                return self._inside(name, _COPY_CHANGED, paths)
+            except docker_cli.SandboxError:
+                time.sleep(wait)
+        self._inside(name, _COPY_CHANGED, paths)
 
     def _refresh(self) -> list[str]:
         """worktree의 지금 파일을 읽기 전용 폴더에 맞추고, 바뀌거나 지워진 경로를 돌려준다."""

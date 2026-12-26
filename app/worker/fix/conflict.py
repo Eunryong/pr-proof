@@ -9,6 +9,7 @@
 import json
 import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -39,6 +40,7 @@ from app.worker.model.model_backend import (
     FIX_TOOLS_TIMEOUT_S,
     AIEnvironmentError,
     EditCode,
+    EditResult,
     PipelineTool,
 )
 from app.worker.sandbox.safe_read import read_regular_file
@@ -61,6 +63,9 @@ class ConflictTools:
     command: PipelineTool | None = None
     is_stale: Callable[[], bool] = lambda: False
     secrets: Sequence[str] = ()
+
+
+PARALLEL: Final = 6  # 나란히 도는 충돌 해결 호출 수
 
 
 class _Cancelled(Exception):
@@ -234,12 +239,14 @@ def resolve(
     def left() -> list[str]:
         return [f for f in written if conflict_pure.leftover(_read(merged, f), originals[f])]
 
-    def check_tool(args: Mapping[str, str]) -> str:
-        remaining = left()
-        return f"충돌 표시가 남음: {', '.join(remaining)}" if remaining else "남은 충돌 표시 없음"
+    def check_tool(mine: Sequence[str]) -> PipelineTool:
+        def check_markers(args: Mapping[str, str]) -> str:
+            found = [f for f in left() if f in mine]
+            return f"충돌 표시가 남음: {', '.join(found)}" if found else "남은 충돌 표시 없음"
+
+        return check_markers
 
     pipeline_tools: dict[str, PipelineTool] = {
-        mcp_pure.CHECK_RULES: check_tool,
         mcp_pure.RUN_TESTS: lambda args: "이 단계에서는 돌리지 않는다. 커밋을 올린 뒤에 돌린다",
     }
     if tools.command is not None:
@@ -262,39 +269,63 @@ def resolve(
                     raise WriteFailed(f"저장한 해결을 적용하지 못함: {e}") from e
             budget.record_hit(PrScope(), stage="fix", tier=tier, model=model)
             return WriteResult(artifact=key)
-        call = budget.begin(PrScope(), stage="fix", tier=tier, model=model, attempt=attempt)
-        if isinstance(call, Denied):
-            raise _CapHit(call.reason)
-        result = tools.run_model(
-            merged,
+        jobs = []
+        remaining = left()
+        asked = conflict_pure.groups(remaining, files, conflict.notes)
+        if feedback and not remaining:  # 표시는 없는데 확인에 떨어졌다. 모두 함께 다시 본다
+            asked = [files]
+        for group in asked:
+            call = budget.begin(PrScope(), stage="fix", tier=tier, model=model, attempt=attempt)
+            if isinstance(call, Denied):
+                if not jobs:
+                    raise _CapHit(call.reason)
+                break
+            jobs.append((group, call))
+        prompts = [
             conflict_pure.build_prompt(
                 files, sides, max_chars=tools.max_diff_chars, feedback=feedback,
-                notes=conflict.notes, done=done,
-            ),
-            system_prompt=conflict_pure.SYSTEM_PROMPT, model=model,
-            max_budget_usd=FIX_CALL_BUDGET_USD[tier], tools=pipeline_tools,
-            timeout=FIX_TOOLS_TIMEOUT_S,
-        )  # fmt: skip
-        failure = None if result.ok else f"모델 호출 실패: {result.error}: {result.detail}"
-        budget.finish(
-            call, ok=result.ok, error=failure, model_id=result.model_id,
-            input_tokens=result.input_tokens, output_tokens=result.output_tokens,
-            permission_denials=len(result.permission_denials),
-        )  # fmt: skip
-        used.append(result.model_id or model)
-        log.info("충돌 해결 모델: 명령 %d회, %.0f초",
-                 result.tool_usage.run_command,
-                 result.tool_usage.seconds)  # fmt: skip
-        if result.environment:
-            raise AIEnvironmentError(result.environment)
+                notes=conflict.notes, done=done, mine=group if len(jobs) > 1 else (),
+            )
+            for group, _ in jobs
+        ]  # fmt: skip
+
+        def run(job: tuple[tuple[str, ...], int], prompt: str) -> EditResult:
+            return tools.run_model(
+                merged, prompt, system_prompt=conflict_pure.SYSTEM_PROMPT, model=model,
+                max_budget_usd=FIX_CALL_BUDGET_USD[tier],
+                tools={**pipeline_tools, mcp_pure.CHECK_RULES: check_tool(job[0])},
+                timeout=FIX_TOOLS_TIMEOUT_S,
+            )  # fmt: skip
+
+        with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
+            results = list(pool.map(run, jobs, prompts))
+        failure = None
+        for (group, call), result in zip(jobs, results, strict=True):
+            failed = None if result.ok else f"모델 호출 실패: {result.error}: {result.detail}"
+            budget.finish(
+                call, ok=result.ok, error=failed, model_id=result.model_id,
+                input_tokens=result.input_tokens, output_tokens=result.output_tokens,
+                permission_denials=len(result.permission_denials),
+            )  # fmt: skip
+            used.append(result.model_id or model)
+            log.info("충돌 해결 모델 %s: 도구 %d회, 명령 %d회, %.0f초", list(group),
+                     result.tool_uses, result.tool_usage.run_command,
+                     result.tool_usage.seconds)  # fmt: skip
+            failure = failure or failed
+        for result in results:
+            if result.environment:
+                raise AIEnvironmentError(result.environment)
         if tools.is_stale():
             raise _Cancelled
-        if failure is not None:
+        if failure is not None:  # 다른 묶음이 푼 것은 남아 있고, 다음 회차는 남은 것만 묻는다
             raise WriteFailed(failure)
         store.save_result(
-            key, stage="fix", model=result.model_id or model,
+            key, stage="fix", model=used[-1],
             prompt_version=conflict_pure.PROMPT_VERSION,
-            result_json=written_to_json(Written(result.applied, result.text)),
+            result_json=written_to_json(Written(
+                b"".join(r.applied for r in results),
+                "\n".join(r.text.strip() for r in results if r.text.strip()),
+            )),
         )  # fmt: skip
         return WriteResult(artifact=key)
 
