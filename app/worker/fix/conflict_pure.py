@@ -216,6 +216,18 @@ def leftover(text: str, sides: Sequence[str]) -> int:
     return (marks(text) - original).total()
 
 
+def diff_signs(text: str, sides: Sequence[str]) -> int:
+    """변경 내용에 붙는 `+`·`-`를 줄 앞에 그대로 베낀 줄 수. 그 줄은 두 쪽에 없는데 기호를 떼면
+    있는 줄이다. 기호만 있는 줄은 그런 줄이 함께 있을 때만 센다."""
+    known = {line for side in sides for line in side.splitlines()}
+    copied = [
+        line[1:]
+        for line in text.splitlines()
+        if line[:1] in ("+", "-") and line not in known and line[1:] in known
+    ]
+    return len(copied) if any(line.strip() for line in copied) else 0
+
+
 def groups(
     left: Sequence[str], files: Sequence[str], notes: Sequence[str]
 ) -> list[tuple[str, ...]]:

@@ -237,12 +237,21 @@ def resolve(
     explanation = ""
 
     def left() -> list[str]:
-        return [f for f in written if conflict_pure.leftover(_read(merged, f), originals[f])]
+        return [f for f in written if problem(f)]
+
+    def problem(path: str) -> str:
+        """그 파일을 아직 풀지 못한 까닭. 풀었으면 ""."""
+        text = _read(merged, path)
+        if conflict_pure.leftover(text, originals[path]):
+            return f"{path}: 충돌 표시가 남음"
+        if count := conflict_pure.diff_signs(text, originals[path]):
+            return f"{path}: 변경 내용의 `+`나 `-`가 줄 앞에 들어감 ({count}줄). 기호를 뗀다"
+        return ""
 
     def check_tool(mine: Sequence[str]) -> PipelineTool:
         def check_markers(args: Mapping[str, str]) -> str:
             found = [f for f in left() if f in mine]
-            return f"충돌 표시가 남음: {', '.join(found)}" if found else "남은 충돌 표시 없음"
+            return "\n".join(map(problem, found)) or "남은 충돌 표시 없음"
 
         return check_markers
 
@@ -346,7 +355,7 @@ def resolve(
         if kind is not None:
             return Verdict("drop", f"{SECRET_BLOCKED} ({kind})")
         if remaining := left():
-            return Verdict("retry", f"충돌 표시가 남음: {', '.join(remaining)}")
+            return Verdict("retry", "\n".join(map(problem, remaining)))
         explanation = text
         return Verdict("pass")
 
