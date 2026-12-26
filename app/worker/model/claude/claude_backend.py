@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Final
 
 from app.worker.model.claude import claude_cli, workdir
+from app.worker.model.mcp_pure import ToolLimits
 from app.worker.model.model_backend import (
     AskModel,
     Capabilities,
@@ -133,8 +134,14 @@ class ClaudeCliBackend:
         """`workdir.reading_folder`가 `read_in`(폴더와 훅 설정)을 더해 부른다."""
         return self._structured()(prompt, **kwargs)
 
-    def reading(self, worktree: Path) -> AbstractContextManager[AskModel]:
-        return workdir.reading_folder(worktree, self._ask_in_folder)
+    def reading(
+        self,
+        worktree: Path,
+        *,
+        command: PipelineTool | None = None,
+        limits: ToolLimits | None = None,
+    ) -> AbstractContextManager[AskModel]:
+        return workdir.reading_folder(worktree, self._ask_in_folder, command=command, limits=limits)
 
     def fix(
         self,

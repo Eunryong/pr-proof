@@ -1,12 +1,12 @@
 """모델 호출 수 상한 (docs/DESIGN.md 9.2, 9.3). 판단만 한다. 세고 기록하는 것은
 app/worker/store/budget.py.
 
-상한은 셋이다. PR 상한(그 PR의 모든 커밋 누적), 규칙 묶음 상한(규칙 읽기와 검사기 작성, 그 묶음의
-캐시 키 단위), 저장소 하루 상한(그 저장소의 모든 호출, 최근 24시간). 무거운 모델 호출은 3으로,
-저장된 결과를 쓴 것은 0으로 센다.
+기본은 상한이 없다. 저장소가 `model.calls`에 적은 것만 건다: PR 상한(그 PR의 모든 커밋 누적), 규칙
+묶음 상한(규칙 읽기와 검사기 작성, 그 묶음의 캐시 키 단위), 저장소 하루 상한(그 저장소의 모든 호출,
+최근 24시간). 무거운 모델 호출은 3으로, 저장된 결과를 쓴 것은 0으로 센다.
 
-PR 상한은 `pr_base` + 대상 위반 수 × `per_violation`이고 `pr_max`에서 멈춘다. `/fix`로 다시 돌릴
-때마다 `pr_max`를 한 번 더 받는다 (9.2 "걸렸을 때"). 저장소 하루 상한은 그대로다.
+PR 상한은 `pr_base` + 위반 판단에 드는 호출 수 + 대상 위반 수 × `per_violation`이고 `pr_max`에서
+멈춘다. `/fix`로 다시 돌릴 때마다 그 상한을 한 번 더 받는다. 저장소 하루 상한은 그대로다.
 """
 
 from collections.abc import Mapping
@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final, Literal
 
-from app.worker.config.repo_config_pure import CallSettings
+from app.worker.config.repo_config_pure import CallSettings, lower
 
 Tier = Literal["light", "heavy"]
 # ai_calls의 단계 (7.8). 규칙 읽기, 검사기 작성, PR 패턴 작성(pr_plan)은 규칙 묶음 상한에서,
@@ -74,8 +74,8 @@ Scope = PrScope | RulesetScope | EnvScope
 @dataclass(frozen=True)
 class CallLimits:
     scope_cap: Cap  # "pr", "ruleset", "env"
-    scope: int  # 그 상한의 값
-    repo_daily: int
+    scope: int | None  # 그 상한의 값. None이면 걸지 않는다
+    repo_daily: int | None
 
 
 @dataclass(frozen=True)
@@ -85,6 +85,7 @@ class Spent:
 
     scope: int
     repo_daily: int
+    judging: int = 0  # scope 중 위반 판단(단계 `judge`)의 호출. PR 상한에서만 센다
 
 
 @dataclass(frozen=True)
@@ -110,27 +111,37 @@ class Denied:
 
 
 def limits_for(
-    settings: CallSettings, scope: Scope, pr_grants: int = 0, targets: int = 0
+    settings: CallSettings, scope: Scope, pr_grants: int = 0, targets: int = 0, judging: int = 0
 ) -> CallLimits:
-    """pr_grants는 그 PR에 `/fix`가 PR 상한을 더 준 횟수, targets는 대상 위반 수다 (9.2). 둘 다 규칙
-    묶음 상한에는 쓰지 않는다.
+    """pr_grants는 그 PR에 `/fix`가 PR 상한을 더 준 횟수, targets는 대상 위반 수, judging은
+    위반 판단에 드는 호출 수(이미 부른 것과 남은 것)다 (9.2). 셋 다 규칙 묶음 상한에는 쓰지 않는다.
 
-    `/fix`가 더 준 몫은 `pr_max`씩이다: `min(pr_base + targets × per_violation, pr_max)`에
-    `pr_max × pr_grants`를 더한다.
+    `/fix`가 더 준 몫은 `pr_max`씩이다: `min(pr_base + judging + targets × per_violation,
+    pr_max)`에 `pr_max × pr_grants`를 더한다.
     """
     if isinstance(scope, EnvScope):
         return CallLimits("env", settings.ruleset_base, settings.repo_daily)
     if isinstance(scope, RulesetScope):
         if scope.rule_count < 0:
             raise ValueError(f"규칙 수가 음수다: {scope.rule_count}")
-        cap = settings.ruleset_base + scope.rule_count * settings.per_rule
-        return CallLimits("ruleset", min(cap, settings.ruleset_max), settings.repo_daily)
+        cap = _cap(
+            settings.ruleset_base, scope.rule_count * settings.per_rule, settings.ruleset_max
+        )
+        return CallLimits("ruleset", cap, settings.repo_daily)
     if pr_grants < 0:
         raise ValueError(f"상한을 더 준 횟수가 음수다: {pr_grants}")
     if targets < 0:
         raise ValueError(f"대상 위반 수가 음수다: {targets}")
-    cap = min(settings.pr_base + targets * settings.per_violation, settings.pr_max)
-    return CallLimits("pr", cap + settings.pr_max * pr_grants, settings.repo_daily)
+    if judging < 0:
+        raise ValueError(f"위반 판단의 호출 수가 음수다: {judging}")
+    cap = _cap(settings.pr_base, judging + targets * settings.per_violation, settings.pr_max)
+    if cap is not None:
+        cap += (settings.pr_max if settings.pr_max is not None else cap) * pr_grants
+    return CallLimits("pr", cap, settings.repo_daily)
+
+
+def _cap(base: int | None, extra: int, maximum: int | None) -> int | None:
+    return lower(None if base is None else base + extra, maximum)
 
 
 def decide(limits: CallLimits, spent: Spent, tier: Tier) -> Allowed | Denied:
@@ -139,8 +150,10 @@ def decide(limits: CallLimits, spent: Spent, tier: Tier) -> Allowed | Denied:
     둘 다 걸리면 저장소 하루 상한을 알린다. 모델을 쓰는 단계를 모두 멈추는 쪽이다.
     """
     cost = TIER_COST[tier]
-    if spent.repo_daily + cost > limits.repo_daily:
+    if limits.repo_daily is not None and spent.repo_daily + cost > limits.repo_daily:
         return Denied("repo_daily", spent.repo_daily, limits.repo_daily, cost)
+    if limits.scope is None:
+        return Allowed(cost)
     if spent.scope + cost > limits.scope:
         return Denied(limits.scope_cap, spent.scope, limits.scope, cost)
     if tier == "heavy" and spent.scope >= limits.scope * HEAVY_STOP_RATIO:

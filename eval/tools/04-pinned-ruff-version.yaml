@@ -13,10 +13,8 @@ pr:
     find: "from orders.models.order import Order\n"
     replace: "import os\n\nfrom orders.models.order import Order\n"
 expect:
-  rule_line: "**규칙:** ⚠️ 위반 1건 (규칙 1개) · 수정안 #900"
-  contains:
-    - "- `F401` `ruff.toml의 설정대로 ruff를 통과한다` · 1건"
-    - "출처: `ruff.toml` · 도구 `ruff` (`ruff.toml`의 설정)"
+  rule_line: "❌ 규칙 1개 위반"
+  contains: ["- `ruff.toml의 설정대로 ruff를 통과한다`"]
   pr_contains: ["도구: ruff 0.17.4 (requirements-dev.txt가 고정)"]
   fetched: [ruff/0.17.4]
   not_fetched: [ruff/0.17.5]

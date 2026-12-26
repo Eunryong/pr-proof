@@ -12,7 +12,5 @@ pr:
     replace: "FREE_SHIPPING_MIN = 1"
 expect:
   violations: ["orders/services/pricing.py:13"]
-  contains:
-    - "  직접 고쳐야 함 1건 · 테스트가 실패해 고친 것을 확인할 수 없으므로 수정안을 만들지 않았습니다."
-    - "  - `orders/services/pricing.py:13`\n"
+  skip_reasons: [tests_failed]
   fix: none

@@ -17,14 +17,15 @@ EMPTY = b"<testsuites/>"
         (0, PASSED, "passed"),
         (8, FAILED, "failed"),
         (0, FAILED, "failed"),
-        (8, ERROR, "failed"),
+        (8, ERROR, "unrunnable"),  # 실행된 테스트 없이 오류만 났다
         (0, EMPTY, "no_tests"),
         (8, EMPTY, "no_tests"),
     ],
 )
 def test_junit_verdicts(exit_code: int, junit: bytes, verdict: str) -> None:
     got, why, report = judge_test("junit", exit_code, junit, PATH)
-    assert (got, why) == (verdict, "")
+    assert got == verdict
+    assert bool(why) is (verdict == "unrunnable")  # 까닭은 실행 불가일 때만 있다
     assert report is not None
 
 

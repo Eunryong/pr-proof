@@ -51,6 +51,22 @@ def test_pr_cap_counts_every_commit_of_the_pr(store: Store) -> None:
     assert _budget(store, pr=2, pr_max=3).decide(PrScope(), "light") == Allowed(1)  # 다른 PR
 
 
+def test_judging_a_large_pr_leaves_the_base_for_other_stages(store: Store) -> None:
+    """9.2: 위반 판단이 `pr_base`보다 많이 불러도 다음 커밋과 다른 단계의 몫이 남는다."""
+    for head in ("h1", "h2"):
+        budget = _budget(store, head=head, pr_base=2, pr_max=50)
+        for left in range(5, 0, -1):
+            call = budget.with_judging(left).begin(
+                PrScope(), stage="judge", tier="light", model="m"
+            )
+            assert isinstance(call, int)
+    after = _budget(store, head="h2", pr_base=2, pr_max=50)
+    _spend(after, PrScope(), 2)
+    assert after.decide(PrScope(), "light") == Denied("pr", 12, 12, 1)
+    capped = _budget(store, head="h3", pr_base=2, pr_max=12).with_judging(5)
+    assert capped.decide(PrScope(), "light") == Denied("pr", 12, 12, 1)  # pr_max는 넘지 않는다
+
+
 def test_heavy_counts_three_and_denied_call_is_not_recorded(store: Store) -> None:
     budget = _budget(store, pr_max=4)
     _spend(budget, PrScope(), 1, tier="heavy")

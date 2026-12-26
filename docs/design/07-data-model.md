@@ -150,7 +150,7 @@ class Record:
 
 | 프로필이 답하는 것 | Python 프로필 (처음이자 지금 유일한 구현) |
 | --- | --- |
-| 이 저장소가 이 언어인가, 무엇이 필요한가 | `pyproject.toml`, `requirements*.txt`, `ruff.toml` 등 base의 설정 파일. 돌릴 것이 있는지는 테스트를 돌리는 폴더(PR head)에 의존성 파일(`requirements*.txt`, `pyproject.toml`)이나 `.py`·`.pyi` 파일이 있는지로 본다(`python.has_work`, 이름만 본다). 없으면 환경 처방으로 돈다(4.5 "Python 프로필이 돌릴 것이 없는 저장소의 테스트") |
+| 이 저장소가 이 언어인가, 무엇이 필요한가 | `pyproject.toml`, `requirements*.txt`, `ruff.toml` 등 base의 설정 파일. 이 방법으로 돌릴 저장소인지는 환경 준비에서 모델이 정한다(`python_builtin`, 4.5 "환경 처방 정하기") |
 | 런타임 | Python. 도구 캐시의 python-build-standalone 배포본(버전과 SHA256 고정, 3.11.18 하나). 저장소가 요구하는 버전으로 고르는 일은 아직 없다(11.1) |
 | 도구 목록 (모두 밖에서 받아 오는 것) | `ruff`, `ruff-format` |
 | 의존성 설치와 캐시 | `.venv` (4.5). 캐시 키에 런타임 버전 |
@@ -169,7 +169,7 @@ class Record:
 
 | 테이블 | 내용 | 상태 |
 | --- | --- | --- |
-| `runs` | PR·커밋별 검사 이력, 상태(`running`, `done`, `cancelled`, `env_error`, `error`, `blocked`, `elsewhere`, `deferred`. `elsewhere`는 같은 저장소를 보는 다른 서버가 이 커밋을 이미 처리해 검사하지 않은 것, `deferred`는 다른 서버를 기다리며 미룬 것이고 둘 다 코멘트를 건드리지 않았다. 4.1, 4.9), 생존 확인 시각, 그 검사를 돌린 파이프라인 코드의 커밋(`pipeline_commit`, 2026-11-22. 4.1), 단계마다 걸린 시간(`stage_seconds`. 돈 순서대로 쌓은 `[[단계, 초], …]`이고 워커 로그에도 `단계 <이름>: N초`로 남는다) | 있음. 규칙 묶음 키를 더한다 |
+| `runs` | PR·커밋별 검사 이력, 상태(`running`, `done`, `cancelled`, `env_error`, `error`, `blocked`, `elsewhere`, `deferred`, `waiting`. `waiting`은 같은 갈래의 앞 PR(`waits_for`)을 기다리는 것(4.15), `elsewhere`는 같은 저장소를 보는 다른 서버가 이 커밋을 이미 처리해 검사하지 않은 것, `deferred`는 다른 서버를 기다리며 미룬 것이고 둘 다 코멘트를 건드리지 않았다. 4.1, 4.9), 생존 확인 시각, 그 검사를 돌린 파이프라인 코드의 커밋(`pipeline_commit`, 2026-11-22. 4.1), 단계마다 걸린 시간(`stage_seconds`. 돈 순서대로 쌓은 `[[단계, 초], …]`이고 워커 로그에도 `단계 <이름>: N초`로 남는다) | 있음. 규칙 묶음 키를 더한다 |
 | `proposals` | 수정안 PR, 묶음, 상태 | 있음. `skill`이 묶음(`mechanical`·`model`)이 된다 |
 | `proposaltarget` | 수정안이 고친 위반의 (파일, 규칙, 줄 내용) | v1 lint 경로만 썼다. 3단계부터 쓰지 않는다(거절은 `records`). 예전 데이터베이스에 남은 테이블은 지우지 않는다 |
 | `commandrecord` | 처리한 명령의 코멘트 ID | 있음 |
@@ -184,6 +184,8 @@ class Record:
 | `fix_decisions` | 위반별 수정 판단과 이유 | 새로 |
 | `fix_attempts` | 수정 시도: 묶음, 회차, 모델, 검증 결과, 통과한 패치와 설명 JSON | 있음 (문서 규칙 경로, 2026-11-20. 고친 뒤 파일 해시와 대상 위반도 둔다. v1 경로는 `fixes/` 폴더의 패치 파일. 5단계에 검색으로 넣은 기록 id `references_json`(NULL 허용 열)을 더했다) |
 | `records` | RAG 기록의 원본 | 있음 (채택·거절·실패, 2026-11-20. 검사기 기록과 `embedded_at`·`embed_model`은 5단계, 2026-11-20) |
+| `test_fix_tries` | 실패한 빌드·테스트와 고치려던 회차: 실패의 이름과 출력, 원인, 바꾼 내용, 결과 (4.13). 같은 실패를 다시 만나면 모델에게 준다 | 있음 (2026-12-25) |
+| `tested_units` | 통과한 빌드·테스트 묶음과 그 키(처방, 명령, 읽는 파일의 내용). 키가 같으면 다시 돌리지 않는다 (4.14) | 있음 (2026-12-25) |
 | `rag_auto_off` | `rag.enabled: auto`가 검색을 다시 끈 저장소: 저장소(키), 끈 때의 기준값 둘(검색이 붙은 쪽 30, 견줄 쪽 10), 기록 수, 두 쪽의 채택·전체 수, 시각 (6.7) | 있음 (2026-11-20, `v2/rag-auto`). 새 테이블이라 예전 데이터베이스는 그대로 열린다(`test_existing_database_gets_rag_auto_off_and_keeps_its_rows`). 검색 유무별 채택률 자체는 저장하지 않고 `fix_attempts`와 `proposal`에서 그때마다 센다 |
 | `eval_runs` | 평가 세트 실행 결과와 기준선 | 있음 (6단계, 2026-11-20). 실행 한 번이 한 줄이다: 기준선 여부, 이름, 파이프라인 커밋, 실제 모델 여부, 통과·실패·건너뜀 수, 케이스별 결과(JSON), 도구를 끈 평가의 조건/방법별 재현율·정밀도(JSON), 단계별 기본 모델과 프롬프트 판(JSON). `python -m app.worker.cli eval`이 쓴다. 새 테이블이라 예전 데이터베이스는 그대로 열린다 |
 | `approvals` | 외부 작성자 PR의 승인: 저장소, PR, 커밋, 승인자, 코멘트 ID, 시각 (8.6) | 있음 (6단계, 2026-11-20). `runs`에는 같은 날 PR 작성자 열 네 개(판단에 쓴 값, 작업에 실린 값)와 상태 `blocked`를 더했다. 예전 데이터베이스는 열을 더해 그대로 연다 |
@@ -229,7 +231,7 @@ class ToolUsage:                           # 수정 작성 호출들 안의 도�
 
 ### 7.10 환경 처방
 
-저장소를 빌드·테스트할 환경을 데이터로 적은 것이다(`app/worker/env/recipe_pure.py`, 2026-11-29). 사람이 쓴 JSON 파일은 수동 명령 `python -m app.worker.cli env-try <처방.json> <저장소 폴더>`가 받는다. 모델이 쓰고 base에서 확인하는 처방은 PR 흐름의 `plan_env` node(Python 프로필이 돌릴 것이 없는 저장소만)와 수동 명령 `env-plan`이 정한다(4.5 "환경 처방 정하기"). PR head는 그 처방의 층 위에서 돈다(4.5 "Python 프로필이 돌릴 것이 없는 저장소의 테스트").
+저장소를 빌드·테스트할 환경을 데이터로 적은 것이다(`app/worker/env/recipe_pure.py`, 2026-11-29). 사람이 쓴 JSON 파일은 수동 명령 `python -m app.worker.cli env-try <처방.json> <저장소 폴더>`가 받는다. 모델이 쓰고 base에서 확인하는 처방은 PR 흐름의 `plan_env` node와 수동 명령 `env-plan`이 정한다(4.5 "환경 처방 정하기"). PR head는 그 처방의 층 위에서 돈다(4.5 "환경 처방으로 돌리는 테스트").
 
 ```text
 EnvRecipe
@@ -238,13 +240,14 @@ EnvRecipe
 ├─ deps: DepsLayer | None       저장소에서 복사해 넣을 inputs, 호스트 UID로 돌릴 commands
 ├─ overlays: Overlay            path, content, why. /opt/env/overlay/<path>에 쓴다
 ├─ env: (이름, 값)               빌드·테스트 단계의 환경 변수
-├─ build: Step(name, command)   차례로 돌리고 처음 실패에서 멈춘다
-├─ test: TestStep | None        report는 junit(결과 파일 .pipeline-out/<이름>) 또는 exit
+├─ units: Unit(name, …)         빌드·테스트 묶음. 차례로, 묶음마다 새 컨테이너에서 돌린다
+│   ├─ build: Step(name, command)  차례로 모두 돌리고, 하나라도 실패하면 test를 돌리지 않는다
+│   └─ test: TestStep | None       report는 junit(결과 파일 .pipeline-out/<이름>) 또는 exit
 └─ outputs                      빌드 산출물 폴더 (저장소 기준)
 ```
 
-- **경계의 검사.** `validate`가 믿지 않는 JSON을 한 번 검사해 `EnvRecipe`나 고칠 곳의 목록(한국어, `칸: 까닭`)을 돌려준다. 이미지 참조의 모양, https 주소, 40자리 커밋, 상대 경로(`..`, `.`, 빈 조각이 없고 `-`나 `/`로 시작하지 않음), 환경 변수 이름, 단계 이름(`^[a-z0-9][a-z0-9_-]{0,31}$`, build와 test에서 겹치지 않음), 결과 파일 자리, 개수와 길이의 상한, 모르는 칸을 본다. 덮어쓰기 파일은 의존성 층에 쓰므로 `deps`가 있어야 한다.
+- **경계의 검사.** `validate`가 믿지 않는 JSON을 한 번 검사해 `EnvRecipe`나 고칠 곳의 목록(한국어, `칸: 까닭`)을 돌려준다. 이미지 참조의 모양, https 주소, 40자리 커밋, 상대 경로(`..`, `.`, 빈 조각이 없고 `-`나 `/`로 시작하지 않음), 환경 변수 이름, 단계 이름(`^[a-z0-9][a-z0-9_-]{0,31}$`, 한 묶음의 build와 test에서 겹치지 않음), 묶음 이름과 결과 파일 자리가 묶음끼리 겹치지 않음, 빈 묶음이 아님, 개수와 길이의 상한, 모르는 칸을 본다. 덮어쓰기 파일은 의존성 층에 쓰므로 `deps`가 있어야 한다. 맨 위에 `build`와 `test`를 둔 글은 이름이 `main`인 묶음 하나로 읽는다. `{"builtin": "python"}`은 처방이 아니라 파이프라인의 Python 실행 방법(`Builtin`)이고 `env_plans`의 같은 자리에 저장한다.
 - **층.** 시스템 층은 시작 이미지 위에서 root로 `system.commands`, `system.fetches`를 돌리고 `/opt/env`를 호스트 UID에게 준다. 의존성 층은 그 위에서 호스트 UID로 `deps.inputs`를 `/opt/env/src/<경로>`에, `overlays`를 `/opt/env/overlay/<경로>`에 복사해 넣고 `/opt/env/src`에서 `deps.commands`를 돌린다. 덮어쓰기 파일은 저장소에 쓰지 않는다. 의존성 층을 굽는 동안에는 저장소의 캐시 폴더(`data_dir/env-cache/<소유자>__<이름>/`, 저장소마다 하나이고 그 저장소의 PR이 같이 쓴다)를 `/opt/cache`에 붙이고 명령마다 `XDG_CACHE_HOME=/opt/cache`를 넘긴다. 이 폴더는 커밋한 층에 들어가지 않아 층을 다시 구워도 남는다. 지시문은 받은 파일과 빌드 결과의 캐시(vcpkg 바이너리 캐시, pip, npm, cargo, ccache 등)를 그 아래에 두게 한다. 시스템 층과 실행 단계에는 붙이지 않는다. 층 이미지는 `pr-proof-env:<키>`이고 라벨 `pr-proof.env=1`을 단다.
-- **층의 키.** 시스템 층은 (시작 이미지 digest, `system`의 JSON, 호스트 UID, 굽는 방법의 판)의 sha256이다. 의존성 층은 (시스템 층 키, `deps`의 JSON, 호스트 UID, 입력 파일 내용의 해시, 덮어쓰기 파일의 경로와 내용, 굽는 방법의 판)의 sha256이다. 덮어쓰기 파일의 `why`, `env`, `build`, `test`는 층의 키에 들어가지 않는다. 처방 전체의 키(`recipe_key`)는 따로 있다.
-- **테스트 단계의 판정.** junit이면 결과 파일이 없거나 읽히지 않을 때 `unrunnable`(까닭에 종료 코드), 테스트가 0개면 `no_tests`, 실패·오류가 하나라도 있으면 `failed`, 모두 통과하고 0으로 끝나면 `passed`, 모두 통과했는데 0이 아니면 `unrunnable`이다. exit이면 0은 `passed`, 그 밖은 `failed`이고 결과 요약이 없다. 테스트 단계가 없으면 `no_tests`다. 상태는 7단계 첫 PR의 순서(취소, 시간 초과, 빌드 실패, 테스트 단계의 판정)로 정한다.
+- **층의 키.** 시스템 층은 (시작 이미지 digest, `system`의 JSON, 호스트 UID, 굽는 방법의 판)의 sha256이다. 의존성 층은 (시스템 층 키, `deps`의 JSON, 호스트 UID, 입력 파일 내용의 해시, 덮어쓰기 파일의 경로와 내용, 굽는 방법의 판)의 sha256이다. 덮어쓰기 파일의 `why`, `env`, `units`는 층의 키에 들어가지 않는다. 처방 전체의 키(`recipe_key`)는 따로 있다.
+- **테스트 단계의 판정.** junit이면 결과 파일이 없거나 읽히지 않을 때 `unrunnable`(까닭에 종료 코드), 테스트가 0개면 `no_tests`, 실행된 테스트 없이 오류만 있으면 `unrunnable`, 실패·오류가 하나라도 있으면 `failed`, 모두 통과하고 0으로 끝나면 `passed`, 모두 통과했는데 0이 아니면 `unrunnable`이다. exit이면 0은 `passed`, 그 밖은 `failed`이고 결과 요약이 없다. 테스트 단계가 없으면 `no_tests`다. 상태는 7단계 첫 PR의 순서(취소, 시간 초과, 빌드 실패, 테스트 단계의 판정)로 정한다.
 - **처방에 없는 칸.** 네트워크, 마운트, UID, 자원·시간 상한은 프로그램이 정한다(`env/install.py`의 `Limits`, 8.1).

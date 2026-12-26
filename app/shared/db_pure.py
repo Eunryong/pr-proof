@@ -13,7 +13,15 @@ from sqlmodel import Field, SQLModel
 # deferred: 다른 서버가 이 커밋을 처리하기를 기다리며 검사하지 않았다. 코멘트를 건드리지 않았고,
 #   기다리는 시간이 지나면 동기화가 같은 커밋을 한 번 더 넣는다
 RunState = Literal[
-    "running", "done", "cancelled", "env_error", "error", "blocked", "elsewhere", "deferred"
+    "running",
+    "done",
+    "cancelled",
+    "env_error",
+    "error",
+    "blocked",
+    "elsewhere",
+    "deferred",
+    "waiting",
 ]
 
 
@@ -120,6 +128,8 @@ class Run(SQLModel, table=True):
     # 단계마다 걸린 시간(초). 돈 순서대로 쌓은 JSON `[["checkout", 1.2], ...]`이다. 같은 단계가
     # 두 번 돌면 두 번 들어간다. 이 열이 생기기 전의 줄은 NULL
     stage_seconds: str | None = None
+    # state가 waiting이면 먼저 머지되거나 닫혀야 하는 PR (DESIGN 4.15)
+    waits_for: int | None = None
     # PR 작성자 (8.6). 판단에 쓴 값은 워커가 GitHub의 PR 조회에서 읽은 것이고, `job_` 쪽은 작업을
     # 만든 경로가 `PRJob`에 실은 기록용 값이다. 둘이 다르면 여기서 알 수 있다
     author_association: str | None = None
@@ -293,6 +303,44 @@ class FixAttempt(SQLModel, table=True):
     created_at: datetime
     # 검색으로 프롬프트에 넣은 과거 기록 id (JSON 배열). 검색 유무로 채택률을 나눠 센다 (6.7)
     references_json: str | None = None
+
+
+class TestFixTry(SQLModel, table=True):
+    """실패한 빌드·테스트와 그것을 고치려던 회차 (DESIGN.md 4.13). attempt 0은 고치기 전의 실패다.
+    같은 실패를 다시 만나면 모델에게 자료로 준다. 출력과 모델의 글이라 믿지 않는다."""
+
+    __tablename__ = "test_fix_tries"
+    __test__ = False
+
+    id: int | None = Field(default=None, primary_key=True)
+    repo: str = Field(index=True)
+    pr_number: int = Field(index=True)
+    head_sha: str
+    attempt: int
+    failed_json: str  # 이 회차가 고치려던 실패의 이름 (JSON 배열)
+    output: str  # 그 실패의 출력
+    cause: str  # 모델이 찾은 원인
+    diff: str  # 이 회차까지 바꾼 내용
+    result: str  # 통과하지 못한 까닭. 통과했으면 ""
+    created_at: datetime
+
+
+class TestedUnit(SQLModel, table=True):
+    """통과한 빌드·테스트 묶음 (DESIGN.md 4.14). 키는 처방, 명령, 그 묶음이 읽는 파일의 내용이다.
+    PR이나 대상 브랜치가 달라져도 키가 같으면 다시 돌리지 않는다."""
+
+    __tablename__ = "tested_units"
+    __test__ = False
+
+    key: str = Field(primary_key=True)
+    repo: str = Field(index=True)
+    pr_number: int
+    head_sha: str
+    verdict: str  # "passed" 또는 "no_tests"(빌드만 한 묶음)
+    passed: int = 0
+    skipped: int = 0
+    total: int = 0
+    created_at: datetime
 
 
 class RagAutoOff(SQLModel, table=True):

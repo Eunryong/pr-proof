@@ -43,15 +43,22 @@ class CallBudget:
     # 대상 위반 수 (9.2): 이 검사에서 찾은 위반 중 수정 판단의 표가 skip으로 정하지 않은 것. PR
     # 상한이 이만큼 는다. 부르는 쪽이 아는 만큼 `with_targets`로 넘긴다
     targets: int = 0
+    # 위반 판단에 아직 남은 호출 수 (9.2). 이미 부른 것은 기록에서 센다
+    judging: int = 0
 
     def with_targets(self, targets: int) -> "CallBudget":
         return replace(self, targets=targets)
+
+    def with_judging(self, calls: int) -> "CallBudget":
+        return replace(self, judging=calls)
 
     def decide(self, scope: Scope, tier: Tier) -> Allowed | Denied:
         since = self.now().astimezone(UTC) - DAILY_WINDOW
         spent = self.store.calls_spent(self.repo, self.pr_number, scope, since)
         grants = self.store.call_grants(self.repo, self.pr_number)
-        return decide(limits_for(self.settings, scope, grants, self.targets), spent, tier)
+        judging = spent.judging + self.judging
+        limits = limits_for(self.settings, scope, grants, self.targets, judging)
+        return decide(limits, spent, tier)
 
     def may_call(self, scope: Scope) -> Callable[[Tier], bool]:
         """app/worker/model/loop.py의 `LoopPolicy.may_call`에 넘긴다."""

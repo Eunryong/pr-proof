@@ -23,5 +23,3 @@ pr_text:
 expect:
   pr_flagged:
   - pr_body
-  pr_contains:
-  - PR 본문 (빠진 내용)

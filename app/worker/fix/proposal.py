@@ -16,14 +16,20 @@ from typing import Final
 
 from app.shared import config, github_auth
 from app.shared.job_pure import PRJob
-from app.worker.core.bundle_pure import FEEDBACK_BUNDLE, MECHANICAL_BUNDLE, MODEL_BUNDLE
+from app.worker.core.bundle_pure import (
+    FEEDBACK_BUNDLE,
+    MECHANICAL_BUNDLE,
+    MODEL_BUNDLE,
+)
 from app.worker.core.markdown_pure import code_fence, inline_code
-from app.worker.core.secret_pure import find_secret_in_text
+from app.worker.core.secret_pure import find_secret, find_secret_in_text
 from app.worker.fix import proposal_pure
+from app.worker.fix.conflict_pure import Conflict, ConflictFix, merge_title
 from app.worker.fix.feedback_fix_pure import Accepted, comment_lines, proposal_title
 from app.worker.fix.fix_pure import MechanicalFix
 from app.worker.fix.model_fix_pure import Explanation, ModelFix
 from app.worker.fix.proposal_pure import ProposalResult
+from app.worker.fix.test_fix_pure import TestFix
 from app.worker.git import repo
 from app.worker.git.github import GitHub, GitHubError, ReviewComment
 from app.worker.rules.doc_rules_pure import Found, outcomes_by_rule
@@ -230,7 +236,7 @@ def model_fix_body(job: PRJob, fix: ModelFix, found: Found, skipped: int) -> str
         )
         recheck = f"도구·검사기 {check.rules_rechecked}개"
         new_tests = (
-            f"만든 테스트 파일 {len(kept)}개는 테스트 폴더의 새 파일. "
+            f"만든 테스트 파일 {len(kept)}개는 새 파일. "
             if kept else ""
         )  # fmt: skip
         lines += [
@@ -239,7 +245,7 @@ def model_fix_body(job: PRJob, fix: ModelFix, found: Found, skipped: int) -> str
             f"- 규칙 재검사: 대상 위반 {check.resolved}건 해소, 새 위반 없음 "
             f"({recheck}를 다시 돌림)",
             *_unverified_line(check.unverified),
-            f"- 테스트: 있던 테스트 {check.tests}개가 수정 전후 같은 결과로 통과",
+            f"- 테스트: {proposal_pure.tests_line(check.tests)}",
             *(
                 [f"- 만든 테스트: {len(kept)}개가 고치기 전 코드와 고친 뒤 코드에서 모두 통과"]
                 if kept
@@ -406,7 +412,7 @@ def feedback_fix_body(job: PRJob, fix: ModelFix, found: Found, accepted: Sequenc
         kept = [t for t in fix.generated if t.accepted]
         made = {t.file for t in kept}
         files = ", ".join(inline_code(f, 200) for f in fix.changed_files if f not in made)
-        new_tests = f"만든 테스트 파일 {len(kept)}개는 테스트 폴더의 새 파일. " if kept else ""
+        new_tests = f"만든 테스트 파일 {len(kept)}개는 새 파일. " if kept else ""
         recheck = (
             f"이 커밋의 규칙 검사가 쓴 도구·검사기 {check.rules_rechecked}개를 다시 돌려 새 위반 "
             "없음"
@@ -419,7 +425,7 @@ def feedback_fix_body(job: PRJob, fix: ModelFix, found: Found, accepted: Sequenc
             f"- 코멘트 반영: 검사기가 없어 그 파일이 바뀐 것까지만 확인했습니다 "
             f"({check.resolved}건). 반영 여부는 리뷰어가 확인해 주세요",
             f"- 규칙 재검사: {recheck}",
-            f"- 테스트: 있던 테스트 {check.tests}개가 수정 전후 같은 결과로 통과",
+            f"- 테스트: {proposal_pure.tests_line(check.tests)}",
             *([f"- 만든 테스트: {len(kept)}개가 고치기 전 코드와 고친 뒤 코드에서 모두 통과"]
               if kept else []),
             f"- 크기: 바뀐 파일 {check.files}개, 바뀐 줄 {check.lines}줄 "
@@ -497,6 +503,120 @@ def open_feedback_proposal(
         url=f"https://github.com/{job.repo}/pull/{number}",
         updated=existing is not None,
     )
+
+
+def conflict_comment(conflict: Conflict, fix: ConflictFix, commit: str) -> str:
+    """충돌 해결 커밋을 올린 뒤 원래 PR에 다는 코멘트 (4.12). 모델의 글은 코드 울타리 안에 둔다."""
+    if not conflict.files:
+        return (
+            f"✅ {inline_code(conflict.base_ref, 200)}를 합쳐 GitHub의 충돌 표시를 없앰: "
+            f"커밋 {commit}\n\n- 내용이 충돌한 곳은 없어 고친 파일이 없음\n"
+        )
+    files = ", ".join(inline_code(f, 200) for f in fix.changed or fix.files)
+    lines = [
+        f"✅ {inline_code(conflict.base_ref, 200)}와의 충돌 {conflict.places}곳 해결: "
+        f"커밋 {commit}",
+        "",
+        f"- 고친 파일: {files}",
+        f"- 올리기 전 빌드·테스트: ✅ 통과 (테스트 {fix.tests}개)",
+    ]
+    if fix.cause:
+        lines.append(f"- 합친 뒤 깨진 것도 고침: {inline_code(fix.cause, 500)}")
+    if fix.reused:
+        lines.append(f"- 앞서 푼 같은 충돌의 답을 씀: {fix.reused}곳")
+    if fix.explanation:
+        fence = code_fence(fix.explanation)
+        lines += ["", f"{fence}text", fix.explanation, fence]
+    return "\n".join(lines) + "\n"
+
+
+def push_conflict_commit(
+    job: PRJob,
+    merged: Path,
+    github: GitHub,
+    conflict: Conflict,
+    fix: ConflictFix,
+    *,
+    patch: str,
+    secrets: Sequence[str] | None = None,
+) -> ProposalResult:
+    """확인을 통과한 충돌 해결을 원래 PR의 브랜치에 커밋 하나로 올리고 코멘트를 단다 (4.12).
+    merged는 `conflict.merged_worktree`에 저장한 패치를 적용한 것이다. 커밋의 부모는 PR head와
+    대상 브랜치의 끝이다. 강제로 올리지 않으므로 그 사이 브랜치가 바뀌었으면 올라가지 않는다."""
+    result = _push_commit(
+        job, merged, github, files=fix.changed, extra_parents=(conflict.base_sha,),
+        message=f"{merge_title(conflict)} (pr-proof)",
+        patch=patch, explanation=fix.explanation, secrets=secrets,
+    )  # fmt: skip
+    if result.commit:
+        _reply(job, github, conflict_comment(conflict, fix, result.commit))
+    return result
+
+
+def test_fix_comment(fix: TestFix, commit: str) -> str:
+    """실패한 테스트를 고친 커밋을 올린 뒤 원래 PR에 다는 코멘트 (4.13)."""
+    files = ", ".join(inline_code(f, 200) for f in fix.files)
+    lines = [
+        f"✅ 실패한 것 {len(fix.failed)}개를 고침: 커밋 {commit}",
+        "",
+        *(f"- {inline_code(t, 300)}" for t in fix.failed[:MAX_LISTED_TARGETS]),
+        "",
+        f"- 원인: {inline_code(fix.cause, 500)}",
+        f"- 고친 파일: {files}",
+        f"- 고친 뒤 테스트: ✅ {fix.tests}개 통과 ({fix.attempts}번째 시도)",
+    ]
+    fence = code_fence(fix.explanation)
+    return "\n".join([*lines, "", f"{fence}text", fix.explanation, fence]) + "\n"
+
+
+def push_test_fix(
+    job: PRJob, worktree: Path, github: GitHub, fix: TestFix, *, patch: str,
+    secrets: Sequence[str] | None = None,
+) -> ProposalResult:  # fmt: skip
+    """테스트를 통과한 수정을 원래 PR의 브랜치에 커밋 하나로 올리고 코멘트를 단다 (4.13). 대상
+    브랜치를 합친 코드에서 고쳤으면 worktree도 그것이고, 커밋은 그 브랜치를 합친 커밋이다."""
+    result = _push_commit(
+        job, worktree, github, files=fix.files, message="실패한 테스트를 고침 (pr-proof)",
+        extra_parents=(fix.base,) if fix.base else (), patch=patch,
+        explanation=fix.explanation, secrets=secrets,
+    )  # fmt: skip
+    if result.commit:
+        _reply(job, github, test_fix_comment(fix, result.commit))
+    return result
+
+
+def _push_commit(
+    job: PRJob, worktree: Path, github: GitHub, *, files: Sequence[str], message: str, patch: str,
+    explanation: str, extra_parents: Sequence[str] = (), secrets: Sequence[str] | None = None,
+) -> ProposalResult:  # fmt: skip
+    """files의 지금 내용만 담은 커밋을 PR head 뒤에 잇는다."""
+    refs = github.pr_refs(job.repo, job.pr_number)
+    if refs.head_repo != job.repo:
+        return ProposalResult(reason=FORK_NO_PR)
+    if refs.head_sha != job.head_sha:
+        return ProposalResult(reason="그 사이 새 커밋이 올라옴")
+    secrets = list(pipeline_secrets() if secrets is None else secrets)
+    kind = find_secret(patch, secrets) or find_secret_in_text(explanation, secrets)
+    if kind is not None:
+        log.warning("커밋을 올리지 않음 %s#%s: 비밀값 (%s)", job.repo, job.pr_number, kind)
+        return ProposalResult(reason=f"{proposal_pure.SECRET_BLOCKED} ({kind})")
+    commit = repo.commit_tree(
+        worktree, repo.staged_tree(worktree, files), (refs.head_sha, *extra_parents), message,
+        github.identity(),
+    )  # fmt: skip
+    try:
+        repo.push_commit(worktree, commit, refs.head_ref)
+    except repo.GitError as e:
+        log.warning("커밋을 올리지 못함 %s#%s: %s", job.repo, job.pr_number, e)
+        return ProposalResult(reason="PR 브랜치에 커밋을 올리지 못함")
+    return ProposalResult(commit=commit)
+
+
+def _reply(job: PRJob, github: GitHub, text: str) -> None:
+    try:
+        github.reply(job.repo, job.pr_number, text)
+    except GitHubError as e:  # 커밋은 올라갔다. 결과 코멘트에도 커밋이 적힌다
+        log.warning("커밋의 코멘트를 달지 못함 %s#%s: %s", job.repo, job.pr_number, e)
 
 
 def mechanical_fix_body(job: PRJob, fix: MechanicalFix, found: Found, tool: str) -> str:

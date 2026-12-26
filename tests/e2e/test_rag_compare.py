@@ -45,16 +45,13 @@ from .test_rules_cases import (
     BRANCH,
     _check,
     _remote,
-    doc_rules_section,
+    final_values,
 )
 
 RUNS_ENV: Final = "PR_PROOF_RAG_COMPARE_RUNS"
 OUT_ENV: Final = "PR_PROOF_RAG_COMPARE_OUT"
 REPO: Final = "o/r"
 ARMS: Final = ("off", "on")
-_VIOLATION: Final = re.compile(
-    r"^  - `(?P<at>[^`]+)` · (?P<action>fix|skip) \((?P<why>.*)\)$", re.M
-)
 
 
 def _case(name: str, arm: str) -> dict:
@@ -99,8 +96,12 @@ def _run(name: str, arm: str, n: int, tmp: Path, eval_repo: Path, shared_venvs, 
     remote = _remote(folder, eval_repo, case)
     deps, gh, redis = _deps(remote, folder / "data", shared_venvs, tool_cache, monkeypatch)
     seed(case, deps.store)
-    section = doc_rules_section(_check(deps, gh, redis, remote, pr=1))
-    decisions = [m.groupdict() for m in _VIOLATION.finditer(section)]
+    _check(deps, gh, redis, remote, pr=1)
+    values = final_values(deps, remote)
+    lines = {v.id: f"{v.file}:{v.line}" for v in values["doc_rules"].violations}
+    decided = values["fix_decisions"].decisions if "fix_decisions" in values else ()
+    decisions = [{"at": lines[d.violation_id], "action": d.action, "why": d.reason or d.why}
+                 for d in decided]  # fmt: skip
     attempts = [a for p in deps.store.proposals(REPO, 1)
                 if (a := deps.store.fix_attempt(p.attempt_id)) is not None]  # fmt: skip
     rows = deps.store.model_calls(REPO, 1)
@@ -116,7 +117,7 @@ def _run(name: str, arm: str, n: int, tmp: Path, eval_repo: Path, shared_venvs, 
         "records_in_decide_prompt": max((len(re.findall(r"^기록 \d+ · ", p, re.M))
                                          for p in decide_prompts), default=0),
         "decisions": decisions,
-        "team_pattern": "팀이 닫은 수정과 비슷함" in section,
+        "team_pattern": any(d.reason == "team_pattern" for d in decided),
         "fix_ready": bool(pushed),
         "imports_constants": any(line.startswith("from orders.constants import") for line in added),
         "local_constant": any(re.match(r"[A-Z][A-Z0-9_]*\s*(:[^=]+)?=", line) for line in added),
@@ -128,7 +129,6 @@ def _run(name: str, arm: str, n: int, tmp: Path, eval_repo: Path, shared_venvs, 
         "references": [a.references_json for a in attempts],
         "calls": [{"stage": c.stage, "model": c.model_id or c.model, "ok": c.ok,
                    "in": c.input_tokens, "out": c.output_tokens} for c in rows if not c.cache_hit],
-        "section_tail": section[section.find("수정 판단:"):][:1500],
     }  # fmt: skip
 
 

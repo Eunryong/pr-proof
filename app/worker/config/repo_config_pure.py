@@ -127,17 +127,17 @@ class FixSettings(BaseModel):
 
 
 class CallSettings(BaseModel):
-    """모델 호출 수 상한 (docs/DESIGN.md 9.2, 10절 `model.calls`). 판단은
-    app/worker/store/call_budget_pure.py."""
+    """모델 호출 수 상한 (docs/DESIGN.md 9.2, 10절 `model.calls`). 기본은 상한이 없고(None),
+    저장소가 적은 것만 건다. 판단은 app/worker/store/call_budget_pure.py."""
 
     model_config = ConfigDict(extra="ignore")
-    pr_base: int = Field(default=20, ge=0)
+    pr_base: int | None = Field(default=None, ge=0)
     per_violation: int = Field(default=4, ge=0)
-    pr_max: int = Field(default=150, ge=0)
-    ruleset_base: int = Field(default=10, ge=0)
+    pr_max: int | None = Field(default=None, ge=0)
+    ruleset_base: int | None = Field(default=None, ge=0)
     per_rule: int = Field(default=4, ge=0)
-    ruleset_max: int = Field(default=100, ge=0)
-    repo_daily: int = Field(default=500, ge=0)
+    ruleset_max: int | None = Field(default=None, ge=0)
+    repo_daily: int | None = Field(default=None, ge=0)
 
 
 class ModelSettings(BaseModel):
@@ -334,15 +334,25 @@ def memory_limit(requested_gb: float, max_gb: float) -> float:
     return min(requested_gb, max_gb)
 
 
+def lower(a: int | None, b: int | None) -> int | None:
+    """두 상한 중 낮은 것. None은 상한이 없는 것이다."""
+    given = [v for v in (a, b) if v is not None]
+    return min(given, default=None)
+
+
 def call_limits(
-    requested: CallSettings, *, max_pr_max: int, max_ruleset_max: int, max_repo_daily: int
+    requested: CallSettings,
+    *,
+    max_pr_max: int | None,
+    max_ruleset_max: int | None,
+    max_repo_daily: int | None,
 ) -> CallSettings:
     """리포가 요청한 호출 상한. 파이프라인 쪽 최댓값을 넘는 값은 그 값으로 줄인다 (9.2)."""
     return requested.model_copy(
         update={
-            "pr_max": min(requested.pr_max, max_pr_max),
-            "ruleset_max": min(requested.ruleset_max, max_ruleset_max),
-            "repo_daily": min(requested.repo_daily, max_repo_daily),
+            "pr_max": lower(requested.pr_max, max_pr_max),
+            "ruleset_max": lower(requested.ruleset_max, max_ruleset_max),
+            "repo_daily": lower(requested.repo_daily, max_repo_daily),
         }
     )
 

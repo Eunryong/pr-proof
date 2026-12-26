@@ -38,4 +38,4 @@ pr:
 expect:
   violations: ["orders/api/handlers.py:15", "orders/services/pricing.py:31"]
   not_flagged: ["orders/api/handlers.py:16", "orders/http.py:6"]
-  contains: ["출처: `README.md > 코드 규칙 > HTTP`"]
+  sources: ["README.md > 코드 규칙 > HTTP"]

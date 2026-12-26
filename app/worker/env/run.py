@@ -1,59 +1,72 @@
 """구운 층 위에서 처방의 빌드·테스트 단계를 저장소 폴더에 돌린다 (DESIGN 7.10, 8.1).
 
-작업 컨테이너는 하나이고 단계는 `docker exec`로 넣는다. 네트워크가 없고 호스트 UID로 돈다. 저장소
-폴더는 /work에 읽기·쓰기로 붙는다. 그 폴더는 테스트 중인 코드가 무엇이든 쓸 수 있어, 거기서 읽는
-결과 파일은 링크를 따라가지 않는 일반 파일만 크기 상한 안에서 읽는다.
+작업 컨테이너는 묶음마다 새로 띄운다(시간 초과나 메모리 한도로 지워져도 다음 묶음이 돈다). 단계는
+`docker exec`로 넣는다. 네트워크가 없고 호스트 UID로 돈다. 저장소 폴더는 /work에 읽기·쓰기로 붙는다.
+그 폴더는 테스트 중인 코드가 무엇이든 쓸 수 있어, 거기서 읽는 결과 파일은 링크를 따라가지 않는 일반
+파일만 크기 상한 안에서 읽는다.
 """
 
 import shutil
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
 from app.worker.env import install_pure
 from app.worker.env.install import Layers, Limits
-from app.worker.env.recipe_pure import OUT_DIR, EnvRecipe, Step, TestStep
+from app.worker.env.recipe_pure import OUT_DIR, EnvRecipe, Step, TestStep, Unit
 from app.worker.env.run_pure import judge_test
 from app.worker.sandbox import container, docker_cli
 from app.worker.sandbox.container import ExecResult, run_in_sandbox
 from app.worker.sandbox.docker_cli import SandboxError
 from app.worker.sandbox.safe_read import read_regular_file
 from app.worker.testing.reports_pure import MAX_JUNIT_BYTES
-from app.worker.testing.test_run_pure import StepRun, TestRun
+from app.worker.testing.test_run_pure import StepRun, TestRun, combine_units
 
 MAX_OUTPUT_CHARS: Final = 4000
 
 
 @dataclass(frozen=True)
 class Environment:
-    """작업 컨테이너 하나와 처방. run을 여러 번 불러도 같은 컨테이너에서 돈다."""
+    """작업 컨테이너 하나와 처방의 묶음 하나. run을 여러 번 불러도 같은 컨테이너에서 돈다."""
 
     recipe: EnvRecipe
+    unit: Unit
     worktree: Path
     container: str
     limits: Limits
 
     def run(self, *, is_stale: Callable[[], bool] | None = None) -> TestRun:
-        """빌드 단계를 차례로 돌리고(처음 실패에서 멈춤) 테스트 단계를 돌린다."""
-        test = self.recipe.test
-        report = None if test is None or not test.report_path else self.worktree / test.report_path
-        _clear_out_dir(self.worktree, report)
+        """빌드하고, 통과하면 테스트한다."""
+        return self.test(self.build(is_stale=is_stale), self.unit.test, is_stale=is_stale)
+
+    def build(self, *, is_stale: Callable[[], bool] | None = None) -> TestRun:
+        """빌드 단계를 차례로 모두 돌린다. 한 단계가 실패해도 다음 단계를 돌려 오류를 한 번에
+        모은다. 시간 초과, 취소, 메모리 한도는 컨테이너가 사라지는 끝이라 거기서 멈춘다."""
+        _clear_out_dir(self.worktree, None)
         build: list[StepRun] = []
-        for step in self.recipe.build:
+        for step in self.unit.build:
             ran = self._step(step, is_stale)
             build.append(ran)
-            if ran.exit_code != 0 or ran.timed_out or ran.cancelled:
-                return TestRun(build=tuple(build))
-        if test is None:
-            return TestRun(build=tuple(build), verdict="no_tests")
-        ran = self._step(test, is_stale)
+            if ran.timed_out or ran.cancelled or ran.oom_killed:
+                break
+        return TestRun(build=tuple(build), verdict="no_tests", unit=self.unit.name)
+
+    def test(
+        self, built: TestRun, step: TestStep | None, *, is_stale: Callable[[], bool] | None = None
+    ) -> TestRun:
+        """빌드한 컨테이너에서 테스트 단계를 돌린다. 빌드가 실패했거나 step이 없으면 built다."""
+        if step is None or built.status != "no_tests":
+            return built
+        report = self.worktree / step.report_path if step.report_path else None
+        _clear_out_dir(self.worktree, report)
+        ran = self._step(step, is_stale)
         data = None if report is None else _read_report(self.worktree, report)
-        verdict, why, summary = judge_test(test.report, ran.exit_code, data, test.report_path)
-        return TestRun(
-            build=tuple(build),
+        verdict, why, summary = judge_test(step.report, ran.exit_code, data, step.report_path)
+        return replace(
+            built,
             test=ran,
             verdict=verdict,
             unrunnable_why=why,
@@ -100,10 +113,41 @@ class Environment:
         return False
 
 
+def run_each(
+    layers: Layers,
+    recipe: EnvRecipe,
+    worktree: Path,
+    limits: Limits,
+    *,
+    names: docker_cli.Names = docker_cli.DEFAULT_NAMES,
+    job_id: str | None = None,
+    is_stale: Callable[[], bool] | None = None,
+) -> list[TestRun]:
+    """묶음을 차례로 모두 돌린다. 묶음 하나가 실패해도 나머지를 돌리고, 새 커밋이 와서
+    멈췄을 때만 남은 묶음을 돌리지 않는다."""
+    runs: list[TestRun] = []
+    for unit in recipe.units:
+        with open_environment(
+            layers, recipe, unit, worktree, limits, names=names, job_id=job_id
+        ) as box:
+            runs.append(box.run(is_stale=is_stale))
+        if runs[-1].cancelled:
+            break
+    return runs
+
+
+def run_recipe(
+    layers: Layers, recipe: EnvRecipe, worktree: Path, limits: Limits, **options: object
+) -> TestRun:
+    """묶음을 모두 돌리고 합친다. options는 `run_each`와 같다."""
+    return combine_units(run_each(layers, recipe, worktree, limits, **options))
+
+
 @contextmanager
 def open_environment(
     layers: Layers,
     recipe: EnvRecipe,
+    unit: Unit,
     worktree: Path,
     limits: Limits,
     *,
@@ -124,7 +168,7 @@ def open_environment(
         names=names,
         image=layers.top,
     ) as name:
-        yield Environment(recipe, worktree, name, limits)
+        yield Environment(recipe, unit, worktree, name, limits)
 
 
 def _clear_out_dir(worktree: Path, report: Path | None) -> None:

@@ -121,14 +121,10 @@ def test_merge_commit_of_the_verified_fix_is_carried_without_checking(
 
     assert update.process_update(merged, deps) == "passed"
     body = bodies(merge_env["gh"])[-1]
-    assert (
-        f"이 커밋은 수정안 #{FIX_NUMBER}(모델 수정)을 머지한 커밋이고, 내용이 검증한 수정안과 같아 "
-        "다시 검사하지 않았습니다. 결과는 커밋 "
-        f"`{job.head_sha[:7]}`의 검사와 수정안 #{FIX_NUMBER}의 검증에서 옮겨 적었습니다."
-    ) in body
-    assert "**테스트:** 통과 (9개)" in body
+    assert f"수정안 #{FIX_NUMBER}을 머지한 커밋이라 그 검사의 결과를 옮겨 적음" in body
+    assert "✅ 테스트 9개 통과" in body
     # 고친 위반은 사라지고, 고치지 않기로 한 위반은 머지 커밋의 줄 번호로 남는다
-    assert "**규칙:** ⚠️ 위반 1건 (규칙 1개)" in body and "`orders/a.py:6`" in body
+    assert "❌ 규칙 1개 위반" in body and "`orders/a.py:6`" in body
     assert "`orders/a.py:2`" not in body
 
     # 기록: 이 커밋의 done run(지금 코드의 커밋), 위반 기록, 체크포인트
@@ -169,12 +165,8 @@ def test_pr_level_result_and_model_found_fix_are_carried(merge_env, tmp_path: Pa
 
     assert update.process_update(merged, merge_env["deps"]) == "passed"
     body = bodies(merge_env["gh"])[-1]
-    assert "다시 검사하지 않았습니다" in body
-    assert (
-        "수정안이 고친 위반 중 1건은 모델 판단으로 찾은 것이라 도구로 재검사하지 못했고, 그 줄이 "
-        "바뀐 것까지만 확인했습니다."
-    ) in body
-    assert "모델이 PR의 커밋, 글, 바뀐 파일로는 판단하지 못함" in body
+    assert "결과를 옮겨 적음" in body
+    assert "⚠️ 고친 위반 1건은 도구로 재검사하지 못함" in body
     values, finished = graph.finished_values(merged, ctx)
     # 체크포인트를 거치면 튜플이 목록으로 돌아오므로 값 전체가 아니라 규칙과 상태로 견준다
     kept = [(r.rule.id, r.status, r.kind) for r in values["pr_checks"].results]
@@ -235,7 +227,7 @@ def test_recheck_never_carries(merge_env, tmp_path: Path) -> None:
     merged = _merged(merge_env, tmp_path, job, "merge")
     mp, ran = merge_env["monkeypatch"], []
     mp.setattr(update, "carry_plan", _fail)
-    mp.setattr(graph, "run_flow", lambda j, ctx, retry=False: ran.append(j) or {"test_run": PASSED})
+    mp.setattr(graph, "run_flow", lambda j, ctx, **_: ran.append(j) or {"test_run": PASSED})
     refs = merge_env["deps"].github.pr_refs("o/r", 1)
     assert update.run_admitted(merged, merge_env["deps"], refs, carry=False) == "passed"
     assert ran == [merged]

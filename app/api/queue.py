@@ -1,17 +1,13 @@
 """작업 등록: 최신 head 기록(닫힘 소식이면 닫힘 표시), delivery·작업 키 중복 방지, RQ 큐 등록."""
 
-from typing import Final, Literal
+from typing import Literal
 
 from redis import Redis
 from rq import Queue, Retry
 
 from app.shared import state_keys_pure
 from app.shared.job_pure import PRJob
-
-WORKER_FUNCTION: Final = "app.worker.main.handle"
-# 환경 오류는 워커가 예외를 올려 이 간격으로 다시 시도한다. 상한이 있어 무한 반복하지 않는다
-RETRY_INTERVALS: Final = (60, 300, 900)
-JOB_TIMEOUT_SECONDS: Final = 30 * 60
+from app.shared.state_keys_pure import JOB_TIMEOUT_SECONDS, RETRY_INTERVALS, WORKER_FUNCTION
 
 EnqueueResult = Literal["queued", "duplicate"]
 
@@ -33,7 +29,8 @@ def enqueue(redis: Redis, job: PRJob) -> EnqueueResult:
         # 낡은 작업 확인용. 같은 작업이 이미 있어도 최신 head는 갱신한다
         redis.set(state_keys_pure.latest_head(job.repo, job.pr_number), job.head_sha)
     elif job.kind == "close" and job.source == "webhook":
-        # PR이 닫혔다는 소식이다. 워커는 하나라 닫힘 작업은 돌고 있는 검사가 끝난 뒤에야 돈다.
+        # PR이 닫혔다는 소식이다. 한 PR의 작업은 한 번에 하나라 닫힘 작업은 돌고 있는 검사가 끝난
+        # 뒤에야 돈다.
         # 그래서 여기서 바로 표시해, 돌고 있는 검사가 다음 확인에서 멈추게 한다(테스트와 모델
         # 호출을 더 쓰지 않는다). 동기화가 넣은 닫힘 작업은 표시하지 않는다: 열린 PR 목록이 잘려
         # 열린 PR이 빠졌을 수 있고, 워커가 GitHub에서 확인한 뒤에 표시한다
@@ -47,5 +44,6 @@ def enqueue(redis: Redis, job: PRJob) -> EnqueueResult:
         job.model_dump_json(),
         retry=Retry(max=len(RETRY_INTERVALS), interval=list(RETRY_INTERVALS)),
         job_timeout=JOB_TIMEOUT_SECONDS,
+        at_front=job.kind == "close",  # 머지를 기다리던 PR을 바로 시작하게 한다
     )
     return "queued"

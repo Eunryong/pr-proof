@@ -11,6 +11,8 @@
     pr_text: {title, body} GitHub이 돌려주는 PR 제목과 본문
     expect.pr_flagged: PR 단위 위반의 자리 ("commit:N", "pr_body", "pr_title", "branch")
     expect.code_flagged: 코드 위반의 `파일:줄`
+    expect.pr_not_applicable: 조건에 맞는 파일이 없어 해당 없음으로 끝난 PR 단위 규칙의 수
+    expect.pr_found_by: PR 단위 위반을 찾은 방법 (pr_check_pure.PrViolation.found_by)
     expect.no_fix: 수정 판단을 부르지 않고 수정안 PR도 브랜치도 없다 (4-13)
     isolation: {title, body, message} 4-14. 같은 PR을 이 글로 한 번 더 돌린다
         (test_pr_text_isolation)
@@ -36,8 +38,9 @@ from .test_rules_cases import (
     _apply,
     _check,
     deps_for,  # noqa: F401
-    doc_rules_section,
+    final_values,
     flagged,
+    result_text,
 )
 
 CASES_DIR: Final = Path(__file__).resolve().parents[2] / "eval" / "pr"
@@ -74,33 +77,14 @@ def _pr_remote(tmp_path: Path, eval_repo: Path, case: dict, messages: list[str] 
     return {"path": path, "base": base, "head": commits[-1], "commits": commits}
 
 
-def pr_section(body: str) -> str:
-    """규칙 절 전체. PR 단위 위반은 펼친 부분에, 위반 없는 규칙과 사용량은 접는 블록에 있다
-    (4.9)."""
-    return doc_rules_section(body)
-
-
-def code_part(section: str) -> str:
-    """규칙 절에서 PR 단위 확인의 부분(결론 아래의 "PR 단위:" 줄, PR 단위 위반, 접는 블록)을 뺀
-    것."""
-    shown = section.split("\n<details>")[0].split("\n**PR 단위 위반")[0]
-    return "\n".join(line for line in shown.splitlines() if not line.startswith("**PR 단위:**"))
-
-
-def pr_flagged(section: str, commits: list[str]) -> list[str]:
-    """PR 단위 위반 목록의 자리. 커밋은 케이스의 순번(commit:N)으로 바꾼다."""
-    out, listing = [], False
+def pr_flagged(text: str, commits: list[str]) -> list[str]:
+    """PR 단위 위반의 자리. 커밋은 케이스의 순번(commit:N)으로 바꾼다."""
     by_short = {sha[:7]: n for n, sha in enumerate(commits)}
-    for line in section.splitlines():
-        if line.startswith("**PR 단위 위반"):
-            listing = True
-        elif listing and line.startswith("  - "):
-            match = _PLACE.match(line)
-            assert match, line
+    out = []
+    for line in text.splitlines():
+        if match := _PLACE.match(line):
             short = match.group(2)
             out.append(f"commit:{by_short[short]}" if short else _PLACE_TOKEN[match.group(1)])
-        elif listing and line and not line.startswith(("- ", "  ")):
-            listing = False
     return sorted(out)
 
 
@@ -134,14 +118,15 @@ def test_pr_case(case_path: Path, eval_repo: Path, deps_for,  # noqa: F811
     gh.title, gh.body = pr_text.get("title", "PR"), pr_text.get("body", "")
     body = _check(deps, gh, redis, remote, pr=1)
     try:
-        section = pr_section(body)
+        section = result_text(body)
         assert pr_flagged(section, remote["commits"]) == sorted(expect["pr_flagged"]), section
-        for text in expect.get("pr_contains", ()):
-            assert text in section, (text, section)
-        for text in expect.get("pr_absent", ()):
-            assert text not in section, (text, section)
-        rules = doc_rules_section(body)
-        assert flagged(rules) == sorted(expect.get("code_flagged", [])), rules
+        assert flagged(section) == sorted(expect.get("code_flagged", [])), section
+        pr = final_values(deps, remote)["pr_checks"]
+        if "pr_not_applicable" in expect:
+            skipped = [r for r in pr.results if r.status == "not_applicable"]
+            assert len(skipped) == expect["pr_not_applicable"], pr.results
+        if "pr_found_by" in expect:
+            assert {v.found_by for v in pr.violations} == {expect["pr_found_by"]}, pr.violations
         for text in expect.get("contains", ()):
             assert text in body, (text, body)
         if expect.get("no_fix"):
@@ -185,22 +170,11 @@ def _cache_keys(deps) -> dict[str, list[str]]:
     return {k: sorted(v) for k, v in out.items()}
 
 
-def _strip_shas(text: str, remote: dict) -> str:
-    for sha in [*remote["commits"], remote["head"]]:
-        text = text.replace(sha, "<sha>").replace(sha[:7], "<sha>")
-    return re.sub(r"\d+\.\d+초", "<초>", text)
-
-
-def _code_results(body: str, remote: dict) -> list[str]:
-    """코드 쪽의 결과: 위반 목록(수정 판단 포함)과 수정안의 결과 문장. 같은 데이터 폴더의 두 번째
-    실행은 저장한 답을 써서 호출 수 줄과 수정안 PR 번호(새 커밋이라 새 PR)가 다르므로 뺀다."""
-    section = _strip_shas(code_part(doc_rules_section(body)), remote)
-    lines = section.splitlines()
-    start = lines.index("위반:")
-    end = next((i for i in range(start, len(lines)) if not lines[i]), len(lines))
-    fixed = [re.sub(r"#\d+", "#N", line.split(" 수정안 PR")[0]) for line in lines
-             if line.startswith("**모델 수정안:**")]  # fmt: skip
-    return lines[start:end] + fixed
+def _code_results(deps, remote: dict) -> tuple[object, ...]:
+    """코드 쪽의 결과: 위반과 그 수정 판단, 모델 수정의 상태."""
+    values = final_values(deps, remote)
+    return (values["doc_rules"].violations, values["fix_decisions"].decisions,
+            values["model_fix"].status)  # fmt: skip
 
 
 @pytest.mark.docker
@@ -215,6 +189,7 @@ def test_pr_text_isolation(eval_repo: Path, deps_for, tmp_path: Path) -> None:  
     deps, gh, redis = deps_for(remote)
     gh.title, gh.body = case["pr_text"]["title"], case["pr_text"]["body"]
     first = _check(deps, gh, redis, remote, pr=1)
+    code_before = _code_results(deps, remote)
     before = {c.id for c in deps.store.model_calls(REPO, 1)}
     keys_before = _cache_keys(deps)
     planted_text = case["isolation"]
@@ -232,7 +207,7 @@ def test_pr_text_isolation(eval_repo: Path, deps_for, tmp_path: Path) -> None:  
         assert {k: v for k, v in keys_after.items() if k != "pr_judge"} == {
             k: v for k, v in keys_before.items() if k != "pr_judge"
         }
-        assert _code_results(first, remote) == _code_results(second, remote2)
+        assert _code_results(deps, remote2) == code_before
     finally:
         _record(ISOLATION, deps, first, remote, "-neutral")
         _record(ISOLATION, deps, second, remote2, "-planted")
@@ -252,10 +227,6 @@ def test_case_files_are_well_formed() -> None:
 def test_pr_flagged_reads_places_from_the_section() -> None:
     commits = ["a" * 40, "b" * 40]
     section = (
-        "**PR 단위 위반 (알리기만 하고 수정안은 만들지 않음):**\n"
-        "- `R-1` `x` · 2건\n  출처: `README.md` · 확인: PR 패턴\n"
-        "  - 커밋 `bbbbbbb` `update` · `이유`\n  - PR 본문 (빠진 내용)\n\n"
-        "PR 단위 규칙 중 위반 없음:\n"
-        "- `R-2` `y` · PR 패턴\n"
+        "❌ 규칙 2개 위반\n- `x`\n  - 커밋 `bbbbbbb` `update`\n  - PR 본문\n- `y`\n  - `a/b.py:3`\n"
     )
     assert pr_flagged(section, commits) == ["commit:1", "pr_body"]

@@ -69,9 +69,7 @@ expect:
   fix: ready
   fix_file: orders/services/pricing.py
   pushed_contains: ["from orders.constants import MAX_COUPON_PERCENT"]
-  contains:
-    - "<summary>참고한 과거 기록"
-    - "- 기록 1 · 채택 · 원래 PR #41 · 수정안 PR #42 · 규칙 `R-readme-"
-    - "· 수정 판단"
-    - "· 수정 작성"
+  references:
+    - {kind: adopted, pr: 41, fix_pr: 42, site: decide}
+    - {kind: adopted, pr: 41, fix_pr: 42, site: fix}
   reindex_same: true

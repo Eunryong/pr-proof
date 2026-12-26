@@ -36,6 +36,41 @@ class RawCommit:
     cut: bool = False
 
 
+@dataclass(frozen=True)
+class MergedTree:
+    """두 커밋을 합친 트리 (`git merge-tree -z`). 충돌한 파일은 충돌 표시가 든 채로 트리에 있다.
+    problems는 충돌의 (종류, 관계된 경로들)이다. 저절로 합쳐진 것은 넣지 않는다."""
+
+    tree: str
+    files: tuple[str, ...] = ()
+    modes: frozenset[str] = frozenset()
+    problems: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+
+def parse_merge_tree(output: str) -> MergedTree:
+    """`git merge-tree --write-tree -z`의 출력: 트리, 충돌한 파일의 단계들, 빈 칸, 알림들
+    (경로 수, 경로들, 종류, 글)."""
+    parts = output.split("\0")
+    tree, i = parts[0], 1
+    files: dict[str, None] = {}
+    modes: set[str] = set()
+    while i < len(parts) and parts[i]:
+        meta, _, path = parts[i].partition("\t")
+        modes.add(meta.split()[0])
+        files[path] = None
+        i += 1
+    i += 1
+    problems = []
+    while i < len(parts) and parts[i].isdigit():
+        count = int(parts[i])
+        paths = tuple(parts[i + 1 : i + 1 + count])
+        kind = parts[i + 1 + count]
+        if kind.startswith("CONFLICT"):
+            problems.append((kind, paths))
+        i += count + 3
+    return MergedTree(tree, tuple(files), frozenset(modes), tuple(problems))
+
+
 # --- GitHub 응답 ---
 
 

@@ -27,6 +27,4 @@ records:
     fix_pr_number: 71
 expect:
   violations: ["orders/services/pricing.py:13", "orders/services/pricing.py:21"]
-  contains:
-    - "- 기록 1 · 거절 · 원래 PR #61 · 수정안 PR #71 · 규칙 `R-readme-"
-    - "· 수정 판단"
+  references: [{kind: rejected, pr: 61, fix_pr: 71, site: decide}]

@@ -240,7 +240,7 @@ def cited(why: str, ids: Iterable[int]) -> tuple[int, ...]:
 
 @dataclass(frozen=True)
 class Reference:
-    """프롬프트에 넣은 기록 하나. 결과 코멘트의 "참고한 과거 기록"에 보인다. diff는 넣지 않는다."""
+    """프롬프트에 넣은 기록 하나. 검사 상태에 남는다. diff는 넣지 않는다."""
 
     record_id: int
     kind: str

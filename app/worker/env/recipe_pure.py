@@ -7,6 +7,11 @@
 층은 둘이다. 시스템 층은 시작 이미지 위에서 root로 `system.commands`와 `system.fetches`를 돌린다.
 의존성 층은 그 위에서 호스트 UID로 `deps.inputs`(저장소의 파일)를 `/opt/env/src/`에, `overlays`를
 `/opt/env/overlay/`에 넣고 `deps.commands`를 돌린다. `overlays`는 저장소에 쓰지 않는다.
+
+빌드와 테스트는 묶음(`Unit`)의 목록이다. 저장소를 몇 묶음으로 나눌지는 처방을 쓰는 쪽이 정한다.
+묶음은 서로 기대지 않는다: 하나가 실패해도 나머지를 돌린다.
+
+처방 대신 파이프라인의 Python 실행 방법을 고를 수도 있다(`Builtin`).
 """
 
 import hashlib
@@ -25,6 +30,7 @@ OVERLAY_DIR: Final = f"{ENV_ROOT}/overlay"  # overlays를 쓰는 곳
 # 의존성 층을 굽는 동안만 붙는 저장소의 캐시 폴더. 층에 들어가지 않고 다음 굽기에 남는다
 CACHE_DIR: Final = "/opt/cache"
 OUT_DIR: Final = ".pipeline-out"  # 실행 단계가 결과 파일을 쓰는 저장소 안의 폴더
+MAIN_UNIT: Final = "main"  # 묶음을 적지 않은 처방의 묶음 이름
 # 프로그램이 쓰는 /opt/env 아래 이름. fetches의 dest로 쓰지 못한다
 _RESERVED_DEST: Final = ("src", "overlay")
 # 프로그램이 층을 굽는 방법(준비 명령, 받기, 복사)을 바꾸면 올린다. 층의 키에 들어간다
@@ -43,6 +49,7 @@ MAX_WHY_CHARS: Final = 1000
 MAX_ENV: Final = 50
 MAX_ENV_VALUE_CHARS: Final = 4000
 MAX_STEPS: Final = 20
+MAX_UNITS: Final = 20
 MAX_OUTPUTS: Final = 20
 MAX_PATH_CHARS: Final = 255
 MAX_IMAGE_CHARS: Final = 255
@@ -112,52 +119,76 @@ class TestStep:
 
 
 @dataclass(frozen=True)
+class Unit:
+    """같이 성공하거나 실패하는 빌드 단계들과 테스트 하나."""
+
+    name: str
+    build: tuple[Step, ...]
+    test: TestStep | None
+
+
+@dataclass(frozen=True)
 class EnvRecipe:
     system: SystemLayer
     deps: DepsLayer | None
     overlays: tuple[Overlay, ...]
     env: tuple[tuple[str, str], ...]  # 빌드·테스트 단계의 환경 변수
-    build: tuple[Step, ...]
-    test: TestStep | None
+    units: tuple[Unit, ...]
     outputs: tuple[str, ...]  # 빌드 산출물 폴더 (저장소 기준)
 
 
-def validate(data: Mapping[str, object]) -> EnvRecipe | list[str]:
-    """처방 JSON을 검사해 EnvRecipe로 바꾼다. 틀리면 고칠 곳을 한 줄씩 적은 목록이다."""
+@dataclass(frozen=True)
+class Builtin:
+    """처방을 쓰지 않고 파이프라인의 Python 실행 방법(`lang/python.py`)으로 돌린다."""
+
+    name: Literal["python"] = "python"
+
+
+Recipe = EnvRecipe | Builtin
+BUILTIN_JSON: Final[Mapping[str, object]] = {"builtin": "python"}
+
+
+def validate(data: Mapping[str, object]) -> Recipe | list[str]:
+    """저장하거나 모델이 답한 값을 Recipe로 바꾼다. 틀리면 고칠 곳을 한 줄씩 적은 목록이다."""
+    return Builtin() if data == BUILTIN_JSON else validate_recipe(data)
+
+
+def validate_recipe(data: Mapping[str, object]) -> EnvRecipe | list[str]:
+    """처방 JSON을 검사해 EnvRecipe로 바꾼다. 묶음이 생기기 전의 모양(맨 위의 build와 test)은 묶음
+    하나로 읽는다."""
     p = _Problems()
     if not isinstance(data, Mapping):
         return ["처방: JSON 객체여야 함"]
-    p.unknown_keys(data, "처방", ("system", "deps", "overlays", "env", "build", "test", "outputs"))
+    flat = "units" not in data
+    steps = ("build", "test") if flat else ("units",)
+    p.unknown_keys(data, "처방", ("system", "deps", "overlays", "env", *steps, "outputs"))
     system = _system(data.get("system"), p)
     deps = None if data.get("deps") is None else _deps(data["deps"], p)
     overlays = _overlays(data.get("overlays", []), p)
     if overlays and data.get("deps") is None:
         p.add("overlays", "의존성 층에 쓰므로 deps가 있어야 함 (명령이 없으면 commands를 비운다)")
     env = _env(data.get("env", {}), p)
-    build = _build(data.get("build", []), p)
-    test = None if data.get("test") is None else _test(data["test"], p)
+    units = (_unit(data, MAIN_UNIT, "", p),) if flat else _units(data["units"], p)
     outputs = tuple(
         out.rstrip("/")
         for out in p.strings(data.get("outputs", []), "outputs", MAX_OUTPUTS, MAX_PATH_CHARS)
         if p.path(out.rstrip("/"), "outputs")
     )
-    names = [s.name for s in build] + ([test.name] if test is not None else [])
-    for name in sorted({n for n in names if names.count(n) > 1}):
-        p.add("build/test", f"단계 이름 {name!r}이 겹침")
     if p.items or system is None:
         return p.items or ["system: 있어야 함"]
-    return EnvRecipe(system, deps, overlays, env, build, test, outputs)
+    return EnvRecipe(system, deps, overlays, env, units, outputs)
 
 
-def recipe_json(recipe: EnvRecipe) -> dict[str, object]:
+def recipe_json(recipe: Recipe) -> dict[str, object]:
     """처방을 JSON 값으로 (validate가 받는 모양과 같다)."""
+    if isinstance(recipe, Builtin):
+        return dict(BUILTIN_JSON)
     value = {
         "system": asdict(recipe.system),
         "deps": None if recipe.deps is None else asdict(recipe.deps),
         "overlays": [asdict(o) for o in recipe.overlays],
         "env": dict(recipe.env),
-        "build": [asdict(s) for s in recipe.build],
-        "test": None if recipe.test is None else asdict(recipe.test),
+        "units": [asdict(u) for u in recipe.units],
         "outputs": list(recipe.outputs),
     }
     return json.loads(json.dumps(value))  # 튜플을 배열로
@@ -382,37 +413,71 @@ def _step_fields(obj: Mapping[str, object], where: str, p: _Problems) -> tuple[s
     return (name, command) if name is not None and command is not None else None
 
 
-def _build(value: object, p: _Problems) -> tuple[Step, ...]:
+def _units(value: object, p: _Problems) -> tuple[Unit, ...]:
+    units = []
+    items = p.items_of(value, "units", MAX_UNITS)
+    if isinstance(value, list) and not value:
+        p.add("units", "묶음이 하나 이상 있어야 함")
+    for i, item in enumerate(items):
+        where = f"units[{i}]"
+        obj = p.obj(item, where, ("name", "build", "test"))
+        if obj is None:
+            continue
+        name = p.text(obj.get("name"), f"{where}.name", 32)
+        if name is not None and not _STEP_NAME.fullmatch(name):
+            p.add(f"{where}.name", f"소문자·숫자·'-'·'_'로 32자 안이어야 함 ({name!r})")
+        units.append(_unit(obj, name or "", f"{where}.", p))
+        if not units[-1].build and units[-1].test is None:
+            p.add(where, "build와 test가 모두 비어 있음")
+    names = [u.name for u in units]
+    for name in sorted({n for n in names if names.count(n) > 1}):
+        p.add("units", f"묶음 이름 {name!r}이 겹침")
+    paths = [u.test.report_path for u in units if u.test is not None and u.test.report_path]
+    for path in sorted({x for x in paths if paths.count(x) > 1}):
+        p.add("units", f"test.report_path {path!r}가 겹침")
+    return tuple(units)
+
+
+def _unit(obj: Mapping[str, object], name: str, prefix: str, p: _Problems) -> Unit:
+    build = _build(obj.get("build", []), f"{prefix}build", p)
+    test = None if obj.get("test") is None else _test(obj["test"], f"{prefix}test", p)
+    names = [s.name for s in build] + ([test.name] if test is not None else [])
+    for dup in sorted({n for n in names if names.count(n) > 1}):
+        p.add(f"{prefix}build/test", f"단계 이름 {dup!r}이 겹침")
+    return Unit(name, build, test)
+
+
+def _build(value: object, where: str, p: _Problems) -> tuple[Step, ...]:
     steps = []
-    for i, item in enumerate(p.items_of(value, "build", MAX_STEPS)):
-        obj = p.obj(item, f"build[{i}]", ("name", "command"))
-        fields = None if obj is None else _step_fields(obj, f"build[{i}]", p)
+    for i, item in enumerate(p.items_of(value, where, MAX_STEPS)):
+        obj = p.obj(item, f"{where}[{i}]", ("name", "command"))
+        fields = None if obj is None else _step_fields(obj, f"{where}[{i}]", p)
         if fields is not None:
             steps.append(Step(*fields))
     return tuple(steps)
 
 
-def _test(value: object, p: _Problems) -> TestStep | None:
-    obj = p.obj(value, "test", ("name", "command", "report", "report_path"))
+def _test(value: object, where: str, p: _Problems) -> TestStep | None:
+    obj = p.obj(value, where, ("name", "command", "report", "report_path"))
     if obj is None:
         return None
-    fields = _step_fields(obj, "test", p)
+    fields = _step_fields(obj, where, p)
     raw_report = obj.get("report")
     report = next((kind for kind in _REPORT_KINDS if kind == raw_report), None)
     if report is None:
-        p.add("test.report", f"{' 또는 '.join(_REPORT_KINDS)}이어야 함 ({raw_report!r})")
+        p.add(f"{where}.report", f"{' 또는 '.join(_REPORT_KINDS)}이어야 함 ({raw_report!r})")
         return None
     report_path = obj.get("report_path", "")
     if report == "junit":
         if not isinstance(report_path, str) or not _REPORT_PATH.fullmatch(report_path):
             p.add(
-                "test.report_path",
+                f"{where}.report_path",
                 f"junit이면 {OUT_DIR}/ 바로 아래의 파일 이름이어야 함 ({report_path!r}, "
                 f"예: {OUT_DIR}/junit.xml)",
             )
             return None
     elif report_path != "":
-        p.add("test.report_path", "report가 exit이면 비워 둔다")
+        p.add(f"{where}.report_path", "report가 exit이면 비워 둔다")
         return None
     if fields is None or not isinstance(report_path, str):
         return None

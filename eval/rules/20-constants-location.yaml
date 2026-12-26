@@ -25,4 +25,4 @@ pr:
 expect:
   violations: ["orders/services/pricing.py:6"]
   not_flagged: ["orders/constants.py:2", "orders/services/pricing.py:32"]
-  contains: ["출처: `README.md > 코드 규칙 > 상수 위치`"]
+  sources: ["README.md > 코드 규칙 > 상수 위치"]

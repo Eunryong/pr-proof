@@ -123,15 +123,17 @@ BASE_FILES: Final = ("orders/a.py", "orders/b.py", "orders/c.py", "orders/test_a
 
 def test_exclusion_that_removes_under_half_is_kept() -> None:
     rule = _plain(("**/test_*.py",))
-    assert checked_exclude(rule, BASE_FILES) == rule  # Python 파일 4개 중 1개
+    assert checked_exclude(rule, BASE_FILES) == rule  # 파일 5개 중 1개
 
 
-@pytest.mark.parametrize("glob", ["**", "**/*.py", "orders/**"])
-def test_exclusion_that_removes_half_or_all_is_dropped_and_recorded(glob: str) -> None:
+@pytest.mark.parametrize(("glob", "removed"), [("**", 5), ("**/*.py", 4), ("orders/**", 4)])
+def test_exclusion_that_removes_half_or_all_is_dropped_and_recorded(
+    glob: str, removed: int
+) -> None:
     checked = checked_exclude(_plain((glob,)), BASE_FILES)
     assert (checked.exclude, checked.exclude_reason) == ((), "")
     assert glob in checked.exclude_dropped
-    assert "4개 중 4개" in checked.exclude_dropped
+    assert f"5개 중 {removed}개" in checked.exclude_dropped
 
 
 def test_exactly_half_is_dropped() -> None:
@@ -147,19 +149,21 @@ def test_only_the_wide_glob_is_dropped() -> None:
 
 
 def test_narrow_globs_that_together_remove_half_are_all_dropped() -> None:
-    checked = checked_exclude(_plain(("orders/a.py", "orders/b.py")), BASE_FILES)
+    checked = checked_exclude(_plain(("orders/a.py", "orders/b.py", "orders/c.py")), BASE_FILES)
     assert checked.exclude == ()
     assert "합쳐서" in checked.exclude_dropped
 
 
 def test_without_applicable_files_only_a_plain_folder_glob_is_kept() -> None:
-    checked = checked_exclude(_plain(("tests/**", "**/*.py")), ("README.md",))
+    checked = checked_exclude(_plain(("tests/**", "**/*.py")), ())
     assert checked.exclude == ("tests/**",)
     assert "잴 수 없음" in checked.exclude_dropped
 
 
-def test_files_the_rule_does_not_check_are_not_counted() -> None:
-    # 내용을 보는 규칙은 Python 파일만, 경로 규칙은 모든 파일을 센다
-    files = ("a.py", "b.py", "c.py", "docs/x.md", "docs/y.md", "docs/z.md", "docs/w.md")
-    assert checked_exclude(_plain(("docs/**",)), files).exclude == ("docs/**",)
-    assert checked_exclude(_plain(("docs/**",), check="path"), files).exclude == ()
+def test_exclusion_is_measured_over_every_file_whatever_its_type() -> None:
+    """모델 판단은 모든 파일을 본다. Python 파일만 세면 다른 언어의 규칙에서 Python 폴더를 뺀 추정이
+    "거의 다 뺌"으로 버려진다."""
+    files = ("api/a.py", "api/b.py", "web/a.ts", "web/b.ts", "web/c.css")
+    assert checked_exclude(_plain(("api/**",)), files).exclude == ("api/**",)
+    dropped = checked_exclude(_plain(("web/**",)), files)
+    assert dropped.exclude == () and "5개 중 3개" in dropped.exclude_dropped

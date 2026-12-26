@@ -1,14 +1,14 @@
 """워커의 상태 읽기·쓰기: 처리 기록(SQLite), 최신 head 확인과 작업 키 정리(Redis)."""
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Final, Protocol
 
 from sqlalchemy import Engine, func, inspect, text
 from sqlalchemy.schema import CreateColumn
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, SQLModel, col, create_engine, select
 
 from app.shared import state_keys_pure, version
 from app.shared.db_pure import (
@@ -28,6 +28,8 @@ from app.shared.db_pure import (
     RulesetEntry,
     Run,
     SeenViolation,
+    TestedUnit,
+    TestFixTry,
 )
 from app.shared.job_pure import PRJob
 from app.worker.config.access_pure import Author
@@ -58,10 +60,13 @@ def add_missing_columns(engine: Engine) -> None:
                 conn.execute(text(f"ALTER TABLE {table.name} ADD COLUMN {ddl}"))
 
 
+DB_WAIT_S: Final = 30  # 다른 워커의 쓰기가 끝나기를 기다리는 시간
+
+
 def open_engine(db_path: Path) -> Engine:
     """SQLite를 열고 새 테이블과 새 열을 만든다. 있던 줄은 그대로 둔다."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    engine = create_engine(f"sqlite:///{db_path}")
+    engine = create_engine(f"sqlite:///{db_path}", connect_args={"timeout": DB_WAIT_S})
     SQLModel.metadata.create_all(engine)
     add_missing_columns(engine)
     return engine
@@ -97,13 +102,16 @@ class Store:
     def __init__(self, db_path: Path, redis: Keys) -> None:
         self.engine = open_engine(db_path)
         self.redis = redis
+        # 미리 하는 검사의 로컬 커밋 → 그것이 대신하는 PR의 커밋 (4.15)
+        self.stands_for: dict[str, str] = {}
 
     # --- Redis ---
 
     def is_stale(self, job: PRJob) -> bool:
         """이 작업의 커밋이 PR의 최신 head가 아니면 True. 기록이 없으면 낡지 않은 것으로 본다."""
         latest = self.redis.get(state_keys_pure.latest_head(job.repo, job.pr_number))
-        return latest is not None and latest.decode() != job.head_sha
+        head = self.stands_for.get(job.head_sha or "", job.head_sha)
+        return latest is not None and latest.decode() != head
 
     def set_latest_head(self, repo: str, pr_number: int, head_sha: str) -> None:
         """웹훅 순서가 뒤집혀 낡은 head가 기록됐을 때 GitHub에서 확인한 값으로 바로잡는다."""
@@ -140,6 +148,15 @@ class Store:
             session.add(run)
             session.commit()
             return run.id
+
+    def running_run(self, job: PRJob) -> int | None:
+        """이 커밋의 검사가 끝나지 않은 채 다음 묶음을 기다리는 줄."""
+        with Session(self.engine) as session:
+            stmt = select(Run.id).where(
+                Run.repo == job.repo, Run.pr_number == job.pr_number,
+                Run.head_sha == job.head_sha, Run.kind == job.kind, Run.state == "running",
+            )  # fmt: skip
+            return session.exec(stmt.order_by(Run.id.desc())).first()
 
     def record_blocked(
         self, job: PRJob, head_sha: str, author: Author, comment_id: int | None
@@ -194,10 +211,12 @@ class Store:
         *,
         test_status: str | None = None,
         comment_id: int | None = None,
+        waits_for: int | None = None,
     ) -> None:
         with Session(self.engine) as session:
             run = session.get(Run, run_id)
             run.state = state
+            run.waits_for = waits_for
             run.test_status = test_status
             run.comment_id = comment_id if comment_id is not None else run.comment_id
             run.finished_at = _now()
@@ -312,6 +331,7 @@ class Store:
             return Spent(
                 scope=int(session.exec(in_scope).one()),
                 repo_daily=int(session.exec(total.where(ModelCall.created_at >= since)).one()),
+                judging=int(session.exec(in_scope.where(ModelCall.stage == "judge")).one()),
             )
 
     def model_calls(self, repo: str, pr_number: int) -> list[ModelCall]:
@@ -390,6 +410,37 @@ class Store:
     def fix_attempt(self, attempt_id: int) -> FixAttempt | None:
         with Session(self.engine) as session:
             return session.get(FixAttempt, attempt_id)
+
+    def tested_unit(self, key: str) -> TestedUnit | None:
+        with Session(self.engine) as session:
+            return session.get(TestedUnit, key)
+
+    def save_tested_unit(self, row: TestedUnit) -> None:
+        row.created_at = _now()
+        with Session(self.engine) as session:
+            session.merge(row)
+            session.commit()
+
+    def done_fixes(self, repo: str, bundles: Sequence[str], limit: int = 30) -> list[FixAttempt]:
+        """그 저장소에서 통과한 수정 (새것부터). 다음 PR의 수정에 자료로 준다."""
+        with Session(self.engine) as session:
+            stmt = select(FixAttempt).where(
+                FixAttempt.repo == repo, FixAttempt.status == "ready",
+                col(FixAttempt.bundle).in_(bundles),
+            )  # fmt: skip
+            return list(session.exec(stmt.order_by(FixAttempt.id.desc()).limit(limit)))
+
+    def add_test_fix_try(self, row: TestFixTry) -> None:
+        row.created_at = _now()
+        with Session(self.engine) as session:
+            session.add(row)
+            session.commit()
+
+    def test_fix_tries(self, repo: str) -> list[TestFixTry]:
+        """그 저장소에서 실패한 테스트를 고치려던 회차 (새것부터)."""
+        with Session(self.engine) as session:
+            stmt = select(TestFixTry).where(TestFixTry.repo == repo)
+            return list(session.exec(stmt.order_by(TestFixTry.id.desc())))
 
     def replace_violations(
         self, repo: str, pr_number: int, head_sha: str, rows: Iterable[SeenViolation]

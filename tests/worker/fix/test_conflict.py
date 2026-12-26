@@ -1,0 +1,165 @@
+"""app/worker/fix/conflict.py: 로컬 git 원격으로 충돌을 찾고, 저장한 해결의 출구 검사와 올리는
+커밋을 확인한다. 모델은 부르지 않는다(저장한 회차를 다시 쓴다)."""
+
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from app.shared.job_pure import PRJob
+from app.worker.config.repo_config_pure import CallSettings, ModelSettings
+from app.worker.fix import conflict, conflict_pure, model_fix, proposal
+from app.worker.fix.model_fix_pure import Written, written_to_json
+from app.worker.git import repo
+from app.worker.git.github import GitHub
+from app.worker.store.budget import CallBudget
+from app.worker.store.state import Store
+
+from ...redis_stand_ins import MemoryKeys
+from ..git.test_github import FakeGh
+
+BASE_TEXT = "one\ntwo\nthree\n"
+SOLVED = "one\nTWO base\nthree\n"
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+        cwd=cwd, check=True, capture_output=True, text=True,
+    ).stdout.strip()  # fmt: skip
+
+
+def _commit(path: Path, name: str, text: str, message: str) -> str:
+    (path / name).write_text(text)
+    _git(path, "add", ".")
+    _git(path, "commit", "-q", "-m", message)
+    return _git(path, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def pr(tmp_path: Path):
+    """main과 feature가 app.py의 같은 줄을 다르게 바꿨다. main은 other.py도 바꿨다."""
+    remote = tmp_path / "remote"
+    remote.mkdir()
+    _git(remote, "init", "-q", "-b", "main")
+    _git(remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+    old_base = _commit(remote, "app.py", BASE_TEXT, "start")
+    _git(remote, "checkout", "-q", "-b", "feature")
+    head = _commit(remote, "app.py", "one\nTWO\nthree\n", "대문자로")
+    _git(remote, "update-ref", "refs/pull/1/head", head)
+    _git(remote, "checkout", "-q", "main")
+    _commit(remote, "other.py", "X = 1\n", "other")
+    tip = _commit(remote, "app.py", "one\ntwo base\nthree\n", "base를 붙임")
+    data = tmp_path / "data"
+    with repo.checkout(data, "o/r", 1, head, old_base, url=str(remote)) as co:
+        yield SimpleNamespace(
+            remote=remote, head=head, old_base=old_base, tip=tip, worktree=co.path,
+            store=Store(tmp_path / "p.db", MemoryKeys()),
+            job=PRJob(
+                kind="update", source="webhook", repo="o/r", pr_number=1, head_sha=head,
+                base_sha=old_base,
+            ),
+        )  # fmt: skip
+
+
+def test_find_uses_the_tip_of_the_target_branch(pr) -> None:
+    found = conflict.find(pr.worktree, pr.head, "main")
+    assert found == conflict_pure.Conflict("main", pr.tip, ("app.py",), places=1)
+    assert repo.head_diff(pr.worktree) == ""  # 찾기는 worktree를 바꾸지 않는다
+
+
+def test_find_is_none_without_a_conflict(pr) -> None:
+    _git(pr.remote, "branch", "clean", pr.old_base)
+    assert conflict.find(pr.worktree, pr.head, "clean") is None
+
+
+def test_a_missing_target_branch_is_a_git_error(pr) -> None:
+    with pytest.raises(repo.GitError):
+        conflict.find(pr.worktree, pr.head, "gone")
+
+
+def test_a_deleted_file_is_found_and_given_to_the_model(pr) -> None:
+    _git(pr.remote, "checkout", "-q", "-b", "deleted", pr.old_base)
+    _git(pr.remote, "rm", "-q", "app.py")
+    _git(pr.remote, "commit", "-q", "-m", "지움")
+    found = conflict.find(pr.worktree, pr.head, "deleted")
+    assert found is not None and not found.unsupported
+    assert "modify/delete" in found.notes[0]
+
+
+def _resolve(pr, side: Path, text: str, extra: str = ""):
+    """app.py를 text로 바꾼 회차를 저장해 두고 한 회차만 돌린다."""
+    found = conflict.find(pr.worktree, pr.head, "main")
+    models = ModelSettings()
+    key = conflict_pure.write_key(pr.head, pr.tip, repo.head_diff(side), [], models.light, 0)
+    (side / "app.py").write_text(text)
+    if extra:
+        (side / extra).write_text("changed\n")
+    patch = repo.head_diff(side).encode()
+    repo.reset_worktree(side)
+    pr.store.save_result(
+        key, stage="fix", model="m", prompt_version="p",
+        result_json=written_to_json(Written(patch, "두 쪽을 합침")),
+    )  # fmt: skip
+
+    def no_model(*args, **kwargs):
+        raise AssertionError("저장한 회차가 있어 모델을 부르지 않는다")
+
+    fix = conflict.resolve(
+        found, merged=side, head_sha=pr.head, store=pr.store,
+        budget=CallBudget(pr.store, "o/r", 1, pr.head, CallSettings()), models=models,
+        max_attempts=1, generation=0,
+        tools=conflict.ConflictTools(no_model, max_diff_chars=1000),
+    )  # fmt: skip
+    return found, fix
+
+
+def test_a_resolved_conflict_is_ready(pr) -> None:
+    with conflict.merged_worktree(pr.worktree, pr.head, pr.tip) as (side, _):
+        assert (side / "other.py").exists() and "<<<<<<<" in (side / "app.py").read_text()
+        _, fix = _resolve(pr, side, SOLVED)
+    assert fix.ready and fix.changed == ("app.py",) and fix.explanation == "두 쪽을 합침"
+
+
+def test_leftover_markers_fail(pr) -> None:
+    with conflict.merged_worktree(pr.worktree, pr.head, pr.tip) as (side, _):
+        _, fix = _resolve(pr, side, "one\n=======\nTWO base\nthree\n")
+    assert fix.status == "failed" and "충돌 표시" in fix.detail
+
+
+def test_changing_another_file_is_refused(pr) -> None:
+    with conflict.merged_worktree(pr.worktree, pr.head, pr.tip) as (side, _):
+        _, fix = _resolve(pr, side, SOLVED, extra="other.py")
+    assert fix.status == "failed" and "other.py" in fix.detail
+
+
+def test_the_delivered_commit_merges_cleanly_into_the_target_branch(pr) -> None:
+    gh = FakeGh(head=pr.head)
+    gh.head_ref = "feature"
+    with conflict.merged_worktree(pr.worktree, pr.head, pr.tip) as (side, _):
+        found, fix = _resolve(pr, side, SOLVED)
+        fix = conflict.save_attempt(pr.store, pr.job, found, fix, side)
+    # 전달은 새로 합친 worktree에 저장한 패치를 적용해서 한다
+    with conflict.merged_worktree(pr.worktree, pr.head, pr.tip) as (side, _):
+        stored = model_fix.reapply(pr.store, fix.attempt_id, side)
+        assert not isinstance(stored, str)
+        result = proposal.push_conflict_commit(
+            pr.job, side, GitHub(gh), found, fix, patch=stored.patch, secrets=[]
+        )
+    assert _git(pr.remote, "rev-parse", "feature") == result.commit
+    assert _git(pr.remote, "show", "feature:app.py") == SOLVED.strip()
+    parents = _git(pr.remote, "rev-list", "--parents", "-n", "1", "feature").split()[1:]
+    assert parents == [pr.head, pr.tip]
+    _git(pr.remote, "merge-tree", "--write-tree", "feature", "main")
+
+
+def test_a_fork_gets_no_proposal(pr) -> None:
+    gh = FakeGh(head=pr.head)
+    gh.head_repo = "someone/r"
+    found = conflict_pure.Conflict("main", pr.tip, ("app.py",), 1)
+    fix = conflict_pure.ConflictFix("ready", ("app.py",))
+    result = proposal.push_conflict_commit(
+        pr.job, pr.worktree, GitHub(gh), found, fix, patch="+x\n", secrets=[]
+    )
+    assert result.reason == proposal.FORK_NO_PR

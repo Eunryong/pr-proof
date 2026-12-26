@@ -33,4 +33,4 @@ pr:
     append: "\n\ndef make_subtraction(a: int, b: int) -> dict:\n    sample = {\"question\": f\"{a}-{b}\", \"answer\": a - b, \"verified\": True}\n    validate_example(sample)\n    return sample\n"
 expect:
   violations: []
-  contains: ["**규칙:** ✅ 위반 없음 · 규칙 1개를 확인함"]
+  contains: ["✅ 규칙 1개 통과"]

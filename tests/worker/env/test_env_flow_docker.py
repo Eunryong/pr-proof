@@ -1,5 +1,5 @@
 """처방으로 도는 PR 흐름의 통합 테스트: 저장한 작은 처방(env_plans의 데이터)으로 실제 run_pr_tests가
-층을 굽고 작은 저장소의 PR을 빌드·테스트하고, 결과 코멘트에 환경 블록이 보인다.
+층을 굽고 작은 저장소의 PR을 빌드·테스트하고, 결과가 코멘트에 보인다.
 
 모델은 부르지 않는다(처방은 저장한 것을 다시 쓰고, 다른 모델 단계는 규칙 문서가 없어 돌지 않는다).
 시작 이미지는 debian:bookworm-slim이고 큰 것을 받지 않는다.
@@ -22,7 +22,6 @@ from app.worker.env import use
 from app.worker.env.install import Limits
 from app.worker.env.plan_pure import PROMPT_VERSION, BaseRun, base_run_to_json
 from app.worker.env.use_pure import EnvPlanned
-from app.worker.report.env_report_pure import SUMMARY
 from tests.sandbox_names import TEST_NAMES
 
 from ..helpers import bodies
@@ -74,6 +73,7 @@ def flow_env(doc_env, remote):  # noqa: F811
     path, base = remote
     mp = doc_env["monkeypatch"]
     mp.setattr(graph, "run_pr_tests", REAL_RUN)
+    mp.setattr(flow_nodes, "plan_environment", REAL_PLAN)
     mp.setattr(flow_nodes, "default_limits", lambda: LIMITS)
     mp.setattr(use, "default_limits", lambda: LIMITS)
     reads = {name: _git(path, "rev-parse", f"{base}:{name}") for name in ("build.sh", "dep.txt")}
@@ -85,6 +85,7 @@ def flow_env(doc_env, remote):  # noqa: F811
 
 
 REAL_RUN: Final = graph.run_pr_tests
+REAL_PLAN: Final = flow_nodes.plan_environment
 
 
 def _pr(env, remote: tuple[Path, str], number: int, files: dict[str, str],
@@ -120,8 +121,7 @@ def test_a_pr_builds_and_tests_with_the_stored_recipe(flow_env, remote) -> None:
     assert run.status == "passed", run.output
     assert (run.report.total, run.report.passed) == (2, 2)
     assert run.env.inputs == "base" and run.env.changed_inputs == ("dep.txt",)
-    assert "**테스트:** 통과 (2개)\n" in body
-    assert f"<details><summary>{SUMMARY}</summary>" in body
+    assert "✅ 테스트 2개 통과\n" in body
     assert "PR이 바꾼 `dep.txt`는 쓰지 않음 (신뢰된 작성자가 아님)" in body
     # 처방은 저장한 것을 다시 썼다: 센 호출이 없다
     assert [(c.counted, c.cache_hit) for c in _env_calls(flow_env)] == [(0, True)]
@@ -132,8 +132,7 @@ def test_a_pr_that_breaks_the_build_shows_the_failing_step(flow_env, remote) -> 
     run = state["test_run"]
     assert run.status == "build_failed" and run.failed_build.name == "build"
     assert "src.txt:1: error: expected ok" in run.output
-    assert "**테스트:** 빌드 실패로 테스트를 돌리지 못함 (`build` 단계, 종료 코드 2)\n" in body
-    assert "src.txt:1: error: expected ok" in body
+    assert "❌ 빌드 실패: `build`\n" in body
     assert all(c.counted == 0 for c in _env_calls(flow_env))
 
 
@@ -142,4 +141,4 @@ def test_a_trusted_author_bakes_the_changed_inputs(flow_env, remote) -> None:
     run = state["test_run"]
     assert run.status == "passed", run.output
     assert run.env.inputs == "head" and run.env.changed_inputs == ("dep.txt",)
-    assert "의존성 입력 (PR의 파일 (신뢰된 작성자)): `dep.txt`" in body
+    assert "✅ 테스트" in body and "쓰지 않음" not in body

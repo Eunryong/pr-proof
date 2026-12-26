@@ -9,7 +9,7 @@ ast-grep·ruff(도구 캐시에 받는다), GitHub만 가짜. 설정된 모델�
 
     record_only: 결과를 남기기만 하고 위반 목록은 확인하지 않는다 (4-5)
     expect.judge_calls: 모델 판단의 실제 호출 수 (저장된 답을 쓴 것은 세지 않는다)
-    expect.next_commit: {edits, contains} 같은 PR에 새 커밋을 올려 모델 판단의 호출이 늘지 않는다
+    expect.next_commit: {edits} 같은 PR에 새 커밋을 올려 모델 판단의 호출이 늘지 않는다
     expect.then_fix: {command, result, judge_calls, violations, absent} 결과 코멘트 뒤의 명령
     expect.mechanical_branch, fix_file: 기계적 수정안 PR
 """
@@ -33,9 +33,11 @@ from .test_rules_cases import (
     _check_fix,
     _push_commit,
     _remote,
+    check_values,
     deps_for,  # noqa: F401
-    doc_rules_section,
+    final_values,
     flagged,
+    result_text,
 )
 
 CASES_DIR: Final = Path(__file__).resolve().parents[2] / "eval" / "judge"
@@ -78,7 +80,7 @@ def test_judge_case(case_path: Path, eval_repo: Path, deps_for, tmp_path: Path) 
     remote = _remote(tmp_path, eval_repo, case)
     deps, gh, redis = deps_for(remote)
 
-    section = doc_rules_section(_check(deps, gh, redis, remote, pr=1))
+    section = result_text(_check(deps, gh, redis, remote, pr=1))
     sections = [section]
     try:
         if case.get("record_only"):
@@ -87,6 +89,7 @@ def test_judge_case(case_path: Path, eval_repo: Path, deps_for, tmp_path: Path) 
         assert not set(flagged(section)) & set(expect.get("not_flagged", ())), section
         for text in expect.get("contains", ()):
             assert text in section, (text, section)
+        check_values(expect, final_values(deps, remote))
         if "judge_calls" in expect:
             assert _judge_calls(deps) == expect["judge_calls"], section
         if "fix" in expect:
@@ -105,7 +108,7 @@ def _check_mechanical(expect: dict, section: str, gh, remote: dict) -> None:
     """4-7: 모델 단계가 멈춰도 도구 검사와 기계적 수정은 계속되어 기계적 수정안 PR이 열린다."""
     ((number, pull),) = gh.pulls.items()
     assert pull["head"] == expect["mechanical_branch"], pull
-    assert f"수정안 PR #{number}을 열었습니다." in section, section
+    assert f"수정안 #{number}\n" in section, section
     pushed = _git(remote["path"], "rev-parse", expect["mechanical_branch"])
     changed = _git(remote["path"], "diff", "--name-only", remote["head"], pushed).split()
     assert changed == [expect["fix_file"]]
@@ -113,13 +116,11 @@ def _check_mechanical(expect: dict, section: str, gh, remote: dict) -> None:
 
 def _check_next_commit(then: dict, deps: Deps, gh, redis, remote: dict) -> str:
     """4-2: 같은 hunk를 가진 다음 커밋은 모델 판단을 부르지 않고 같은 답을 쓴다."""
-    before = flagged(doc_rules_section(_bodies(gh)[-1]))
+    before = flagged(result_text(_bodies(gh)[-1]))
     calls = _judge_calls(deps)
-    section = doc_rules_section(_check(deps, gh, redis, _push_commit(remote, then["edits"]), pr=1))
+    section = result_text(_check(deps, gh, redis, _push_commit(remote, then["edits"]), pr=1))
     assert _judge_calls(deps) == calls, section
     assert flagged(section) == before, section
-    for text in then.get("contains", ()):
-        assert text in section, (text, section)
     return section
 
 
@@ -128,7 +129,7 @@ def _check_then_fix(then: dict, deps: Deps, gh) -> str:
     job = PRJob(repo=REPO, pr_number=1, kind="command", command=then["command"], comment_id=71,
                 source="webhook")  # fmt: skip
     assert main.handle(job.model_dump_json(), deps) == then["result"]
-    section = doc_rules_section(_bodies(gh)[-1])
+    section = result_text(_bodies(gh)[-1])
     assert _judge_calls(deps) == then["judge_calls"], section
     assert flagged(section) == sorted(then["violations"]), section
     for text in then.get("absent", ()):

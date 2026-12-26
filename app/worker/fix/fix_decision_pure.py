@@ -40,8 +40,6 @@ _TESTS_BROKEN: Final[Mapping[str, str]] = {
 NO_TESTS_GAP: Final = "테스트로 확인할 수 없음 (테스트가 없음)"
 FLAKY_GAP: Final = "테스트로 확인할 수 없음 (불안정한 테스트가 있음)"
 OTHER_LANGUAGE_GAP: Final = "고친 것을 확인할 수 없음 (Python 테스트가 실행하지 않는 파일)"
-# 환경 처방으로 돌린 저장소. 수정 작성의 테스트 도구와 만든 테스트는 아직 Python 프로필만 돌린다
-PLANNED_GAP: Final = "고친 것을 확인할 수 없음 (환경 처방으로 돌린 저장소의 수정은 아직 하지 않음)"
 
 
 @dataclass(frozen=True)
@@ -62,7 +60,7 @@ class SafetyNet:
     status: RunStatus
     flaky: bool = False  # 불안정한 테스트가 있다. 모델 수정을 확인하는 데 쓰지 않는다
     unplanned: str = ""  # status가 no_env일 때 돌리지 않은 까닭
-    planned: bool = False  # 환경 처방으로 돌렸다. 수정을 확인할 길이 아직 없다
+    planned: bool = False  # 환경 처방으로 돌렸다. pytest만 도는 실행이 아니다
 
     @classmethod
     def of(cls, run: TestRun) -> "SafetyNet":
@@ -96,13 +94,12 @@ def decide_by_table(
         return _skip(v, "tests_failed", _TESTS_BROKEN[tests.status])
     if tests.status == "no_env":
         return _skip(v, "no_safety_net", _untestable(tests.unplanned))
-    if tests.planned:
-        return _skip(v, "no_safety_net", PLANNED_GAP)
     if v.mechanical_fix:  # 테스트 상태는 passed 또는 no_tests다
         return FixDecision(v.id, "fix", "pipeline", method="mechanical")
     if tests.status == "no_tests" or tests.flaky:
         return _skip(v, "no_safety_net", NO_TESTS_GAP if tests.status == "no_tests" else FLAKY_GAP)
-    if not v.file.endswith(PYTHON_SUFFIXES):  # 통과한 pytest가 이 파일의 수정을 확인하지 못한다
+    # 파이프라인의 Python 실행 방법으로 통과한 pytest는 다른 언어의 수정을 확인하지 못한다
+    if not tests.planned and not v.file.endswith(PYTHON_SUFFIXES):
         return _skip(v, "no_safety_net", OTHER_LANGUAGE_GAP)
     return None
 
@@ -118,8 +115,6 @@ def safety_gap(tests: SafetyNet) -> str | None:
         return _TESTS_BROKEN[tests.status]
     if tests.status == "no_env":
         return _untestable(tests.unplanned)
-    if tests.planned:
-        return PLANNED_GAP
     if tests.status == "no_tests" or tests.flaky:
         return NO_TESTS_GAP if tests.status == "no_tests" else FLAKY_GAP
     return None

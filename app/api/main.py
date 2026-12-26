@@ -59,6 +59,23 @@ async def sync_loop(
         await sleep(settings.sync.interval_minutes * 60)
 
 
+async def closed_loop(
+    settings: config.PipelineConfig,
+    redis: Redis,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> None:
+    """머지되거나 닫힌 PR을 closed_check_seconds마다 찾는다. 웹훅이 오지 않아도 다음 PR이 바로
+    시작되게 한다. 한 번 실패해도 루프는 계속 돈다."""
+    while True:
+        await sleep(settings.sync.closed_check_seconds)
+        try:
+            closed = await asyncio.to_thread(sync.check_closed, settings, redis)
+            if closed:
+                log.info("머지되거나 닫힌 PR: %s", closed)
+        except Exception:  # 루프가 죽으면 머지를 알아채지 못한다
+            log.exception("닫힌 PR 확인 실패")
+
+
 async def self_check(
     port: int,
     my_id: str,
@@ -102,6 +119,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     tasks: list[asyncio.Task[object]] = []
     if settings.sync.interval_minutes > 0:
         tasks.append(asyncio.create_task(sync_loop(settings, app.state.redis)))
+        if settings.sync.closed_check_seconds > 0:
+            tasks.append(asyncio.create_task(closed_loop(settings, app.state.redis)))
     port = check_port(os.environ)
     if port is not None:
         tasks.append(asyncio.create_task(self_check(port, app.state.server_id, settings.data_dir)))

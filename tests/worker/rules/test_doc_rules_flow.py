@@ -202,9 +202,9 @@ def test_doc_rules_state_survives_checkpoint() -> None:
 def test_comment_for_base_without_rules_explains_how_to_write_them(doc_env, tmp_path) -> None:
     check(doc_env, tmp_path, {"orders/a.py": "x = 1\n"}, PR_FILES)
     body = bodies(doc_env["gh"])[-1]
-    assert "**규칙:** 규칙을 찾지 못해 규칙 검사를 하지 않음" in body
-    assert "`CONTRIBUTING.md`에 팀 규칙을 적어 두면 다음 PR부터" in body
-    assert "규칙 문서:" not in body  # 규칙 문서를 고치지 않은 PR
+    assert "규칙 문서가 없어 규칙을 확인하지 않음" in body
+    assert "`CONTRIBUTING.md`나 `README.md`에 적으면" in body
+    assert "규칙 문서를 바꿈" not in body  # 규칙 문서를 고치지 않은 PR
 
 
 def _save_rules(env, readme: str, *texts: str) -> None:
@@ -243,13 +243,8 @@ def test_trusted_pr_that_rewrites_the_rule_document_is_checked_with_its_own_docu
         source=DocsSource(("README.md",), "pr", removed=(gone,))
     )
     body = bodies(doc_env["gh"])[-1]
-    assert (
-        "**규칙:** 규칙을 찾지 못해 규칙 검사를 하지 않음\n"
-        "**규칙 문서:** 이 PR이 규칙 문서를 바꿉니다 (`README.md`). "
-        "이 PR의 문서로 읽은 규칙으로 검사했습니다.\n"
-    ) in body
-    assert "<details><summary>없어지는 규칙 1개, 새로 생기는 규칙 0개</summary>" in body
-    assert f"- `{gone.id}` `` {PRINT_RULE} ``" in body
+    assert "이 PR이 규칙 문서를 바꿈 (바꾼 뒤의 규칙으로 확인함, 없어지는 규칙 1개)" in body
+    assert f"- `` {PRINT_RULE} ``" in body
 
 
 def test_pr_of_an_unknown_author_that_adds_a_rule_document_is_checked_with_base(
@@ -258,10 +253,7 @@ def test_pr_of_an_unknown_author_that_adds_a_rule_document_is_checked_with_base(
     state = check(doc_env, tmp_path, {"orders/a.py": "x = 1\n"}, {**PR_FILES, "README.md": README})
     assert state["doc_rules"] == NoRuleDocs(source=DocsSource(("README.md",), "base", "author"))
     body = bodies(doc_env["gh"])[-1]
-    assert (
-        "**규칙 문서:** 이 PR이 규칙 문서를 바꿉니다 (`README.md`). 이번 검사는 base의 규칙으로 "
-        "했습니다. 머지된 뒤부터 새 규칙으로 검사합니다.\n"
-    ) in body
+    assert "이 PR이 규칙 문서를 바꿈 (바꾸기 전의 규칙으로 확인함)" in body
     assert "없어지는 규칙" not in body
 
 

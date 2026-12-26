@@ -151,7 +151,7 @@ def checked_exclude(rule: Rule, base_files: Sequence[str]) -> Rule:
     """추정으로 뺀 경로의 효과 확인 (4.3). base 커밋의 파일 목록에 맞춰 보고 너무 많이 빼는 glob을
     버린다.
 
-    규칙이 적용되는 파일(적용 범위 안의 검사 대상 파일)의 절반 이상을 빼는 glob은 버린다. 남은
+    규칙이 적용되는 파일(적용 범위 안의 모든 파일)의 절반 이상을 빼는 glob은 버린다. 남은
     glob을 합쳐 절반 이상을 빼면 모두 버린다. 적용되는 파일이 base에 없어 잴 수 없으면 첫 마디가
     폴더 이름인 glob만 받는다. 버리면 범위가 넓은 쪽으로 남고, 버린 사실은 `exclude_dropped`에
     남는다.
@@ -159,7 +159,7 @@ def checked_exclude(rule: Rule, base_files: Sequence[str]) -> Rule:
     if not rule.exclude:
         return rule
     bare = replace(rule, exclude=(), exclude_reason="")
-    applicable = [f for f in base_files if checked_file(bare, f)]
+    applicable = [f for f in base_files if applies_to(bare, f)]
     total = len(applicable)
     kept, dropped = [], []
     for glob in rule.exclude:

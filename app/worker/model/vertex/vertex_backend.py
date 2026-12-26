@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
+from rq.timeouts import BaseTimeoutException
+
 from app.shared.config import VertexSettings
 from app.shared.model_names_pure import VERTEX_BACKEND
 from app.worker.git import repo
@@ -54,7 +56,6 @@ SERVER_CHECK: Final = "Vertex AI 자격 증명"
 MAX_TIMEOUT_S: Final = 1200.0  # 호출 시간 상한 20분
 DEFAULT_MAX_TOOL_USES: Final = 20
 MAX_READING_TURNS: Final = 25
-MAX_FIX_TURNS: Final = 40
 
 ChatPoster = Callable[..., Mapping[str, object]]
 
@@ -74,6 +75,7 @@ class _PipelineCounter:
             run_tests=self.counts.get(mcp_pure.RUN_TESTS, 0),
             seconds=round(self.seconds, 1),
             limited=self.limited,
+            run_command=self.counts.get(mcp_pure.RUN_COMMAND, 0),
         )
 
 
@@ -200,7 +202,13 @@ class VertexBackend:
         )  # fmt: skip
 
     @contextmanager
-    def reading(self, worktree: Path) -> Iterator[AskModel]:
+    def reading(
+        self,
+        worktree: Path,
+        *,
+        command: PipelineTool | None = None,
+        limits: ToolLimits | None = None,
+    ) -> Iterator[AskModel]:
         with workdir.model_folder(worktree, repo.list_files(worktree)) as folder:
 
             def ask_in_folder(
@@ -216,7 +224,8 @@ class VertexBackend:
                 return self._run_reading(
                     folder.work, prompt, system_prompt=system_prompt, schema=schema,
                     model=model, max_budget_usd=max_budget_usd,
-                    max_tool_uses=max_tool_uses, timeout=timeout,
+                    max_tool_uses=max_tool_uses, timeout=timeout, command=command,
+                    counter=_PipelineCounter(limits or ToolLimits()),
                 )  # fmt: skip
 
             yield ask_in_folder
@@ -232,16 +241,24 @@ class VertexBackend:
         max_budget_usd: float,
         max_tool_uses: int,
         timeout: float | None,
+        command: PipelineTool | None,
+        counter: _PipelineCounter,
     ) -> StructuredResult:
         del max_budget_usd
-        limit = _effective_timeout(timeout)
+        # 명령을 돌리는 호출은 설치와 빌드를 기다리므로 부르는 쪽이 준 시간을 다 쓴다
+        waits = command is not None and timeout is not None
+        limit = timeout if waits else _effective_timeout(timeout)
         deadline = time.monotonic() + limit
+        commands = () if command is None else (mcp_pure.RUN_COMMAND,)
         sandbox = SandboxTools(
-            work, allow_write=False, available_tools=sorted(chat_pure.READ_TOOL_NAMES)
-        )
-        tools = chat_pure.reading_tools()
+            work, allow_write=False,
+            available_tools=(*sorted(chat_pure.READ_TOOL_NAMES), *commands),
+        )  # fmt: skip
+        tools = [*chat_pure.reading_tools(), *chat_pure.pipeline_tool_schemas(commands)]
+        # 명령은 한 턴에 하나씩 부르는 일이 많아, 도구 상한까지 쓸 수 있게 턴을 준다
+        max_turns = MAX_READING_TURNS if command is None else max_tool_uses + 1
         messages: list[dict[str, object]] = [
-            {"role": "system", "content": chat_pure.reading_system_prompt(system_prompt)},
+            {"role": "system", "content": chat_pure.reading_system_prompt(system_prompt, commands)},
             {"role": "user", "content": prompt},
         ]
         unexpected: dict[str, int] = {}
@@ -250,7 +267,7 @@ class VertexBackend:
         model_id = ""
         turns = 0
 
-        for _ in range(MAX_READING_TURNS):
+        for _ in range(max_turns):
             if time.monotonic() >= deadline:
                 return _reading_result(
                     ok=False, error=AIErrorKind.TIMEOUT, data=None, model_id=model_id,
@@ -295,7 +312,7 @@ class VertexBackend:
 
             for tc in parsed.tool_calls:
                 args = chat_pure.parse_tool_arguments(tc.arguments_raw)
-                if tc.name not in chat_pure.READ_TOOL_NAMES:
+                if tc.name not in chat_pure.READ_TOOL_NAMES and tc.name not in commands:
                     unexpected[tc.name] = unexpected.get(tc.name, 0) + 1
                     output = sandbox.execute(tc.name, args or {})
                     messages.append(chat_pure.tool_message(tc.id, output))
@@ -312,13 +329,18 @@ class VertexBackend:
                         chat_pure.tool_message(tc.id, "오류: 도구 인자가 JSON 객체가 아님")
                     )
                     continue
-                output = sandbox.execute(tc.name, args)
+                if command is not None and tc.name == mcp_pure.RUN_COMMAND:
+                    sandbox.tool_uses += 1
+                    sandbox.reads.add(".")  # 명령이 무엇을 읽었는지는 알 수 없다
+                    output = _run_pipeline_tool(tc.name, args, command, counter)
+                else:
+                    output = sandbox.execute(tc.name, args)
                 messages.append(chat_pure.tool_message(tc.id, output))
 
         return _reading_result(
             ok=False, error=AIErrorKind.TOOL_CAP, data=None, model_id=model_id,
             in_tokens=in_tokens, out_tokens=out_tokens, sandbox=sandbox,
-            unexpected=unexpected, turns=turns, detail=f"읽기 턴 상한({MAX_READING_TURNS})을 넘음",
+            unexpected=unexpected, turns=turns, detail=f"읽기 턴 상한({max_turns})을 넘음",
         )  # fmt: skip
 
     def fix(
@@ -333,9 +355,11 @@ class VertexBackend:
         timeout: float | None = None,
     ) -> EditResult:
         del max_budget_usd
-        limit = _effective_timeout(timeout)
-        deadline = time.monotonic() + limit
         pipeline_names = tuple(tools.keys()) if tools else ()
+        # 명령을 돌리는 호출은 빌드와 테스트를 기다리므로 부르는 쪽이 준 시간을 다 쓴다
+        waits = mcp_pure.RUN_COMMAND in pipeline_names and timeout is not None
+        limit = timeout if waits else _effective_timeout(timeout)
+        deadline = time.monotonic() + limit
         tool_schemas = chat_pure.fix_tools(pipeline_names)
         counter = _PipelineCounter(limits=self._tool_limits)
 
@@ -359,7 +383,7 @@ class VertexBackend:
             detail = ""
             environment = ""
 
-            for _ in range(MAX_FIX_TURNS):
+            while True:  # 끝은 모델이 정하고, 시간 상한만 건다
                 if time.monotonic() >= deadline:
                     error, detail = AIErrorKind.TIMEOUT, f"수정 호출 시간 초과 ({limit:g}초)"
                     break
@@ -398,9 +422,10 @@ class VertexBackend:
                         output = sandbox.execute(tc.name, args)
                         messages.append(chat_pure.tool_message(tc.id, output))
                     elif tools and tc.name in tools:
-                        output = self._run_pipeline_tool(
-                            folder, worktree, tc.name, args, tools[tc.name], counter
-                        )
+                        output = _run_pipeline_tool(
+                            tc.name, args, tools[tc.name], counter,
+                            before=lambda: folder.sync(worktree),
+                        )  # fmt: skip
                         messages.append(
                             chat_pure.tool_message(
                                 tc.id, output, max_chars=mcp_pure.MAX_RESULT_CHARS
@@ -410,9 +435,6 @@ class VertexBackend:
                         unexpected[tc.name] = unexpected.get(tc.name, 0) + 1
                         output = sandbox.execute(tc.name, args or {})
                         messages.append(chat_pure.tool_message(tc.id, output))
-            else:
-                error = AIErrorKind.TIMEOUT
-                detail = f"수정 턴 상한({MAX_FIX_TURNS})을 넘음"
 
             patch, rest = folder.patch(), folder.rest()
 
@@ -445,41 +467,42 @@ class VertexBackend:
             environment=environment,
         )
 
-    def _run_pipeline_tool(
-        self,
-        folder: workdir.ModelFolder,
-        worktree: Path,
-        name: str,
-        raw_args: Mapping[str, object] | None,
-        handler: PipelineTool,
-        counter: _PipelineCounter,
-    ) -> str:
-        narrowed = mcp_pure.tool_arguments(name, raw_args)
-        if narrowed is None:
-            return f"알 수 없는 도구나 인자: {name!r}"
-        reason = mcp_pure.limit_reason(
-            sum(counter.counts.values()), counter.seconds, counter.limits
-        )
-        if reason is not None:
-            counter.limited = True
-            return reason
-        folder.sync(worktree)
-        counter.counts[name] = counter.counts.get(name, 0) + 1
-        started = time.monotonic()
-        try:
-            return handler(narrowed)
-        except Exception as e:
-            log.warning("파이프라인 도구 %s 실패: %s", name, e)
-            return f"도구를 돌리지 못함: {type(e).__name__}"
-        finally:
-            counter.seconds += time.monotonic() - started
-
     def startup_check(self) -> StartupCheck:
         hint = (
             "gcloud auth application-default login 뒤 그 파일을 설정 폴더의 "
             "vertex_credentials.json으로 복사하고 chmod 600 하세요"
         )
         return StartupCheck(SERVER_CHECK, self._client.check(), hint, "vertex_model")
+
+
+def _run_pipeline_tool(
+    name: str,
+    raw_args: Mapping[str, object] | None,
+    handler: PipelineTool,
+    counter: _PipelineCounter,
+    *,
+    before: Callable[[], None] = lambda: None,
+) -> str:
+    """파이프라인 도구 하나를 상한 안에서 돌린다. before는 돌기 직전에 부른다."""
+    narrowed = mcp_pure.tool_arguments(name, raw_args)
+    if narrowed is None:
+        return f"알 수 없는 도구나 인자: {name!r}"
+    reason = mcp_pure.limit_reason(sum(counter.counts.values()), counter.seconds, counter.limits)
+    if reason is not None:
+        counter.limited = True
+        return reason
+    before()
+    counter.counts[name] = counter.counts.get(name, 0) + 1
+    started = time.monotonic()
+    try:
+        return handler(narrowed)
+    except BaseTimeoutException:  # 작업의 시간 상한. 도구의 실패로 삼키면 작업이 끝없이 돈다
+        raise
+    except Exception as e:
+        log.warning("파이프라인 도구 %s 실패: %s", name, e)
+        return f"도구를 돌리지 못함: {type(e).__name__}"
+    finally:
+        counter.seconds += time.monotonic() - started
 
 
 def _structured_error(kind: AIErrorKind, detail: str) -> StructuredResult:

@@ -21,4 +21,4 @@ pr:
 expect:
   violations: ["tests/test_pricing.py:46"]
   not_flagged: ["scripts/wait.py:5"]
-  contains: ["출처: `README.md > 코드 규칙 > 테스트`"]
+  sources: ["README.md > 코드 규칙 > 테스트"]

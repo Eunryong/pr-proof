@@ -16,13 +16,21 @@ PIPELINE_OUTPUTS: Final = (".pipeline-out/", ".venv/")
 _PIPELINE_OUTPUT_DIRS: Final = (".pipeline-out", ".venv")
 
 # 테스트 파일: 이 이름의 폴더 아래 모든 파일, 또는 이 패턴의 파일 이름
-TEST_DIRS: Final = frozenset({"tests", "test"})
+TEST_DIRS: Final = frozenset({"tests", "test", "__tests__", "spec"})
 TEST_FILE_NAMES: Final = frozenset({"conftest.py"})
 GITHUB_DIR: Final = ".github/"
 # 수정 작성의 모델이 새로 만드는 테스트 파일 (4.7). 저장소의 테스트 폴더 바로 아래, 이름으로
 # 파이프라인이 만든 것임이 보이는 새 파일만이다. 있던 테스트 파일, conftest.py, 테스트 설정은 밖이다
 GENERATED_TEST_PREFIX: Final = "test_pipeline_"
 _GENERATED_NAME: Final = re.compile(r"test_pipeline_[a-z0-9_]{1,40}\.py")
+# 줄 실행을 재지 못하는 저장소(환경 처방)의 새 테스트 파일. 테스트의 자리와 이름은 언어와 도구마다
+# 달라 폴더와 확장자를 정하지 않고, 이름에 pipeline과 test(또는 spec)가 있는지만 본다
+_GENERATED_ANYWHERE: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\.[A-Za-z0-9]{1,10}")
+_TEST_WORDS: Final = ("test", "spec")
+_TEST_ENDINGS: Final = tuple(
+    ending for word in ("test", "tests", "spec")
+    for ending in (f"_{word}", f".{word}", f"-{word}", word.capitalize())
+)  # fmt: skip
 # 새 파일로 보이는 porcelain 상태: 추적하지 않는 새 파일, 그리고 diff에 보이려고 `git add -N`한 파일
 _NEW_FILE_CODES: Final = frozenset({"??", " A"})
 
@@ -75,18 +83,26 @@ def is_pipeline_output(path: str) -> bool:
 def is_test_file(path: str) -> bool:
     """테스트 파일인지. 경로만 보고 정한다 (리포 설정의 testpaths 등은 보지 않는다).
 
-    `tests/`·`test/` 폴더 아래의 모든 파일(데이터·픽스처 포함, 어느 깊이든),
-    `test_*.py`, `*_test.py`, `conftest.py`.
+    `TEST_DIRS` 이름의 폴더 아래 모든 파일(데이터·픽스처 포함, 어느 깊이든), `test_*.py`,
+    `*_test.py`, `conftest.py`. 다른 언어는 이름의 마지막 낱말이 test나 spec인 것(`a.test.ts`,
+    `a_test.go`, `ATest.java`, `a_spec.rb`)과 `test_`로 시작하는 것이다.
     """
     p = PurePosixPath(path.rstrip("/"))
     if any(part in TEST_DIRS for part in p.parts[:-1]):
         return True
-    name = p.name
+    stem = p.name.rsplit(".", 1)[0]
     return (
-        name in TEST_FILE_NAMES
-        or (name.startswith("test_") and name.endswith(".py"))
-        or name.endswith("_test.py")
+        p.name in TEST_FILE_NAMES
+        or stem.startswith("test_")
+        or stem.endswith(_TEST_ENDINGS)
+        or stem in _TEST_WORDS
     )
+
+
+def is_test_config(path: str) -> bool:
+    """이름이 도구의 설정 파일로 보이는지 (`jest.config.js`, `vite.config.ts`). 위반이 있는 파일과
+    확장자가 같아도 같이 바꿀 수 있는 코드로 보지 않는다."""
+    return PurePosixPath(path).name.rsplit(".", 1)[0].endswith(".config")
 
 
 def generated_test_dir(dirs: Iterable[str]) -> str:
@@ -102,6 +118,20 @@ def is_generated_test(path: str, test_dir: str) -> bool:
     return folder == test_dir and bool(_GENERATED_NAME.fullmatch(name))
 
 
+def is_generated_anywhere(path: str) -> bool:
+    """이름에 pipeline과 test(또는 spec)가 든 파일인지 (대소문자 무관). 폴더는 점으로 시작하는 것
+    (`.github/` 등)만 밖이다."""
+    *folders, name = path.split("/")
+    low = name.lower()
+    return (
+        bool(_GENERATED_ANYWHERE.fullmatch(name))
+        and "pipeline" in low
+        and any(word in low for word in _TEST_WORDS)
+        and not is_test_config(path)
+        and not any(f.startswith(".") for f in folders)
+    )
+
+
 @dataclass(frozen=True)
 class ScopePolicy:
     """수정 방식마다 다른 허용 규칙."""
@@ -114,6 +144,8 @@ class ScopePolicy:
     test_files_allowed: frozenset[str] = frozenset()
     # 새로 만들어도 되는 테스트 파일의 폴더 (`is_generated_test`). None이면 만들 수 없다
     generated_test_dir: str | None = None
+    # 새 테스트 파일을 어느 폴더에든 만들어도 된다 (`is_generated_anywhere`)
+    generated_anywhere: bool = False
     # 허용 목록(위반이 있는 파일) 밖의 파일도, 있던 파일의 내용 수정이고 확장자가 허용 목록의 어느
     # 파일과 같으면 받는다. 부르는 쪽을 같이 고쳐야 지킬 수 있는 규칙을 고치려는 것이다. 목록 밖의
     # 새 파일·삭제·이름 변경과 설정 파일(pytest.ini, .gitignore 등)은 여전히 밖이다
@@ -157,11 +189,12 @@ class ScopeResult:
 
 def _new_generated_test(e: StatusEntry, policy: ScopePolicy) -> bool:
     """정한 자리에 새로 만든 테스트 파일. 이름 변경·복사의 결과는 새 파일로 보지 않는다."""
-    return (
-        policy.generated_test_dir is not None
-        and e.orig_path is None
-        and e.code in _NEW_FILE_CODES
-        and is_generated_test(e.path, policy.generated_test_dir)
+    if e.orig_path is not None or e.code not in _NEW_FILE_CODES:
+        return False
+    if policy.generated_anywhere:
+        return is_generated_anywhere(e.path)
+    return policy.generated_test_dir is not None and is_generated_test(
+        e.path, policy.generated_test_dir
     )
 
 
@@ -172,7 +205,8 @@ def _path_reason(path: str, code: str, allowed: set[str], policy: ScopePolicy) -
         return "테스트 파일 변경"
     if path in allowed:
         return None
-    if policy.other_files and code == "M" and _same_kind(path, allowed):
+    other = policy.other_files and code == "M" and not is_test_config(path)
+    if other and _same_kind(path, allowed):
         return None
     return "허용 목록 밖"
 
@@ -211,8 +245,9 @@ def judge_scope(
       가리킬 수 있어 허용 파일이라도 버린다.
     - new_ignored: AI 실행 직전 스냅샷에 없던 무시된 파일. 경로와 무관하게 버린다.
     - 경로가 모두 파이프라인 산출물인 변경은 보지 않는다.
-    - policy.generated_test_dir가 있으면 그 폴더에 정한 이름으로 새로 만든 테스트 파일은 허용 목록
-      밖이어도 받는다. 같은 이름이라도 있던 파일의 수정·삭제는 테스트 파일 변경이다.
+    - policy.generated_test_dir가 있으면 그 폴더에 정한 이름으로(generated_anywhere면 이름만 보고
+      어느 폴더에든) 새로 만든 테스트 파일은 허용 목록 밖이어도 받는다. 같은 이름이라도 있던 파일의
+      수정·삭제는 테스트 파일 변경이다.
     """
     allowed_set = set(allowed)
     bad: list[ScopeViolation] = []

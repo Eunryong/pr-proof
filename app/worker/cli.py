@@ -100,7 +100,7 @@ def env_try(recipe_file: Path, repo: Path) -> int:
     except (OSError, ValueError) as e:
         print(f"처방을 읽지 못함: {e}", file=sys.stderr)
         return 2
-    recipe = env.validate(data)
+    recipe = env.validate_recipe(data)
     if isinstance(recipe, list):
         print("처방에서 고칠 곳:", file=sys.stderr)
         for problem in recipe:
@@ -119,12 +119,11 @@ def env_try(recipe_file: Path, repo: Path) -> int:
             if not layer.reused:
                 hosts = ", ".join(install_pure.contacted(layer.egress)) or "없음"
                 print(f"  바깥 연결: {hosts}")
-        with env.open_environment(layers, recipe, repo, limits) as box:
-            run = box.run()
+        run = env.run_recipe(layers, recipe, repo, limits)
     except SandboxError as e:
         print(f"환경 오류: {e}", file=sys.stderr)
         return 1
-    for step in (*run.build, *((run.test,) if run.test is not None else ())):
+    for step in run.steps:
         print(f"단계 {step.name}: 종료 코드 {step.exit_code}, {step.seconds:.1f}초")
     print(f"상태: {run.status}")
     if run.unrunnable_reason:
@@ -151,10 +150,20 @@ def env_plan(settings: config.PipelineConfig, clone: Path, *, base: str, repo_na
     from app.worker.env import cache_dir, default_limits, recipe_pure
     from app.worker.env.plan import EnvReady, plan_environment
     from app.worker.git import repo
+    from app.worker.graph import TOOL_DIR, run_pr_tests
+    from app.worker.lang.python import DependencyInstallError
     from app.worker.model import backends
     from app.worker.sandbox.docker_cli import SandboxError
     from app.worker.store.budget import CallBudget
     from app.worker.store.state import Store
+    from app.worker.testing.test_run_pure import TestRun
+
+    def python_builtin(side: Path) -> TestRun:
+        try:
+            return run_pr_tests(side, venv_cache=settings.data_dir / "venvs",
+                                tool_cache=settings.data_dir / TOOL_DIR)  # fmt: skip
+        except DependencyInstallError as e:
+            return TestRun(verdict="unrunnable", unrunnable_why=str(e))
 
     clone = clone.resolve()
     model = with_default_model(RepoConfig(), settings.model.default).model.env
@@ -168,7 +177,7 @@ def env_plan(settings: config.PipelineConfig, clone: Path, *, base: str, repo_na
         result = plan_environment(
             clone, base_sha, store=store, budget=budget, model=model,
             read_code=backends.from_config(settings.model).reading, limits=default_limits(),
-            cache=cache_dir(settings.data_dir, repo_name),
+            builtin=python_builtin, cache=cache_dir(settings.data_dir, repo_name),
         )  # fmt: skip
     except (SandboxError, repo.GitError) as e:
         print(f"환경 오류: {e}", file=sys.stderr)
@@ -185,7 +194,8 @@ def env_plan(settings: config.PipelineConfig, clone: Path, *, base: str, repo_na
     how = "저장한 처방을 다시 씀 (모델 호출 없음)" if result.cached else "새로 정함"
     print(f"처방 #{result.plan_id}: {how}")
     print(json.dumps(recipe_pure.recipe_json(result.recipe), ensure_ascii=False, indent=2))
-    for overlay in result.recipe.overlays:
+    overlays = () if isinstance(result.recipe, recipe_pure.Builtin) else result.recipe.overlays
+    for overlay in overlays:
         print(f"저장소의 파일 대신 쓴 것: {overlay.path}: {overlay.why}")
     run = result.base_run
     print(f"base 실행: {run.status}")

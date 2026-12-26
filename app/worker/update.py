@@ -1,8 +1,10 @@
 """`update` 작업: PR의 한 커밋을 검사하고 코멘트에 결과를 남긴다."""
 
 import logging
-from dataclasses import dataclass
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Final
 
 from app.shared import notify, ops_alert_pure, state_keys_pure, version
@@ -18,19 +20,24 @@ from app.shared.other_server_pure import (
     should_recommend,
     skips,
 )
-from app.worker import graph, guard, records, retry
-from app.worker.config.access_pure import Author, NeedsApproval
+from app.worker import ahead, graph, guard, records, retry
+from app.worker.config import base_config
+from app.worker.config.access_pure import Author, NeedsApproval, is_trusted
+from app.worker.core.bundle_pure import CONFLICT_BUNDLE
 from app.worker.deps import Deps
 from app.worker.fix import merged_fix_pure, proposal
 from app.worker.fix.merged_fix_pure import CarriedFrom, VerifiedCheck
-from app.worker.git import repo
+from app.worker.fix.proposal_pure import BRANCH_PREFIX
+from app.worker.git import lanes, repo
 from app.worker.git.github import PullRefs, ResultComment
+from app.worker.git.lanes import Divided
+from app.worker.git.lanes_pure import OpenPull
 from app.worker.lang.install_pure import install_failure_outcome
 from app.worker.lang.python import DependencyInstallError
 from app.worker.report import report
-from app.worker.rules import doc_rules
 from app.worker.rules.doc_rules_pure import Found
 from app.worker.sandbox import docker_cli
+from app.worker.store.locks import exclusive
 
 CLOSED_HEAD: Final = state_keys_pure.CLOSED_HEAD  # PR이 닫혔다는 Redis 최신 head 표시
 
@@ -62,6 +69,10 @@ def admit(job: PRJob, deps: Deps, final: bool) -> PullRefs | str:
             deps.store.release(job)
         raise
     return refs
+
+
+WAITING: Final = "waiting"  # 같은 갈래의 앞 PR을 기다린다 (4.15)
+NEXT: Final = "next"  # 이 커밋의 다음 묶음을 큐에 넣었다
 
 
 def flow_context(
@@ -118,6 +129,7 @@ def resume_fix(job: PRJob, deps: Deps, approval: dict[str, Any], author: Author)
         return "no_pending_fix"
     if result.get("stopped"):
         store.finish_run(run_id, "cancelled", comment_id=ctx.comment_id)
+        _push_new_commit(job, deps, result)
         return "stale"
     # 다시 돌린 수정 판단이 모두 skip이면 그 묶음의 수정이 돌지 않는다
     done = result.get(graph.STATE_KEYS[approval["skill"]][0])
@@ -131,7 +143,219 @@ def process_update(job: PRJob, deps: Deps) -> str:
     admitted = admit(job, deps, final)
     if isinstance(admitted, str):
         return admitted  # closed, needs_approval: 할 일이 없다
-    return run_admitted(job, deps, admitted)
+    if deps.push_next is None or _continues(job, deps):
+        return _checked(job, deps, admitted)
+    try:
+        found = _lanes(job.repo, admitted.base_ref, deps)
+        _start_freed(job, deps, found)
+        first = found.waiting.get(job.pr_number)
+        if first is None:
+            if _promote(job, deps, admitted, found):
+                return "stale"
+        else:
+            waited = _wait_for(job, deps, admitted, first)
+            target = _targets(job.repo, deps, found).get(job.pr_number)
+            if waited != WAITING or target is None:
+                return waited
+            result = _run_ahead(job, deps, admitted, target)
+            if result != NEXT:
+                _start_ahead(job, deps, found)
+            return result
+    except retry.EnvironmentFailure:
+        if final:
+            deps.store.release(job)
+        raise
+    return _checked(job, deps, admitted)
+
+
+def _checked(job: PRJob, deps: Deps, refs: PullRefs) -> str:
+    """실제 커밋의 검사. 끝나면 이 결과를 기다리던 다음 PR을 시작한다."""
+    result = run_admitted(job, deps, refs)
+    if deps.push_next is not None and result not in (NEXT, "stale", ELSEWHERE, DEFERRED):
+        _start_ahead(job, deps, _lanes(job.repo, refs.base_ref, deps))
+    return result
+
+
+def _lanes(repo_name: str, base_ref: str, deps: Deps) -> Divided:
+    """대상 브랜치가 base_ref인 열린 PR의 갈래 (4.15). 믿지 않는 작성자의 PR과 파이프라인의
+    수정안은 넣지 않는다. 다른 PR을 기다리게 하지 않는다."""
+    data_dir = deps.settings.data_dir
+    prs = [
+        p for p in deps.github.open_prs(repo_name)
+        if p.base_ref == base_ref and not p.head_ref.startswith(BRANCH_PREFIX)
+    ]  # fmt: skip
+    if not prs:
+        return Divided()
+    with _lanes_lock(data_dir, repo_name):
+        access = base_config.load_access(data_dir, repo_name, prs[0].base_sha)
+        prs = [p for p in prs if is_trusted(Author(p.author_association, p.author_login), access)]
+        found = lanes.divide(data_dir, repo_name, prs, base_ref)
+    log.info("갈래 %s %s: %s, 기다림 %s", repo_name, base_ref, found.lanes, dict(found.waiting))
+    return found
+
+
+def _lanes_lock(data_dir: Path, repo_name: str) -> AbstractContextManager[None]:
+    return exclusive(data_dir / "locks" / f"lanes-{repo_name.replace('/', '__')}")
+
+
+def _targets(repo_name: str, deps: Deps, found: Divided) -> dict[int, ahead.Target]:
+    """갈래마다 지금 미리 처리할 PR."""
+
+    def passed(number: int, head: str) -> bool:
+        runs = [r for r in deps.store.runs(repo_name, number, head) if r.state == "done"]
+        return bool(runs) and runs[-1].test_status not in ahead.BAD
+
+    out = {}
+    with _lanes_lock(deps.settings.data_dir, repo_name):
+        for lane in found.lanes:
+            target = ahead.next_in_lane(
+                deps.store.redis, repo.bare_path(deps.settings.data_dir, repo_name), repo_name,
+                lane, found.heads, found.tip, waiting=found.waiting, passed=passed,
+            )  # fmt: skip
+            if target is not None:
+                out[target.number] = target
+    return out
+
+
+def _start_ahead(job: PRJob, deps: Deps, found: Divided) -> None:
+    """갈래마다 다음으로 미리 처리할 PR을 큐에 넣는다."""
+    targets = _targets(job.repo, deps, found)
+    for pr in sorted(found.prs, key=lambda p: -p.number):
+        if pr.number in targets and pr.number != job.pr_number:
+            deps.push_next(_job_of(job.repo, pr), held=False, front=False)
+
+
+def _job_of(repo_name: str, pr: OpenPull) -> PRJob:
+    return PRJob(
+        repo=repo_name, pr_number=pr.number, kind="update", head_sha=pr.head_sha,
+        base_sha=pr.base_sha, source="sync", author_login=pr.author_login or None,
+    )  # fmt: skip
+
+
+def _promote(job: PRJob, deps: Deps, refs: PullRefs, found: Divided) -> bool:
+    """미리 고쳐 둔 것이 있고 대상 브랜치의 내용이 예상과 같으면, 고친 것을 한 커밋으로 올리고 그
+    커밋의 검사를 큐에 넣는다."""
+    data_dir, name, number = deps.settings.data_dir, job.repo, job.pr_number
+    state = ahead.load(deps.store.redis, name, number)
+    if state is None or not state.merged or not state.notes or state.head != refs.head_sha:
+        return False
+    bare = repo.bare_path(data_dir, name)
+    if refs.head_repo != name or repo.tree_of(bare, found.tip) != state.base_tree:
+        return False
+    message = f"{refs.base_ref}를 합치고 {', '.join(state.notes)} (pr-proof)"
+    commit = repo.bare_commit(
+        bare, repo.tree_of(bare, state.merged), (refs.head_sha, found.tip), message,
+        deps.github.identity(),
+    )  # fmt: skip
+    try:
+        repo.push_bare(bare, commit, refs.head_ref)
+    except repo.GitError as e:
+        log.warning("미리 고친 커밋을 올리지 못해 다시 검사함 %s#%s: %s", name, number, e)
+        return False
+    deps.github.reply(name, number, f"✅ 미리 고쳐 둔 것을 올림: 커밋 {commit}\n\n"
+                      + "\n".join(f"- {n}" for n in state.notes))  # fmt: skip
+    base_sha = deps.github.pr_refs(name, number).base_sha
+    deps.push_next(job.model_copy(update={"head_sha": commit, "base_sha": base_sha}), held=False)
+    return True
+
+
+def _run_ahead(job: PRJob, deps: Deps, refs: PullRefs, target: ahead.Target) -> str:
+    """앞 PR이 머지된 것으로 보고 이 PR의 한 묶음을 돌린다. 충돌과 실패한 테스트를 고친 커밋은
+    저장소 캐시에만 둔다."""
+    store, name, number = deps.store, job.repo, job.pr_number
+    attempt, final = retry.attempt()
+    bare = repo.bare_path(deps.settings.data_dir, name)
+    state = ahead.load(store.redis, name, number)
+    if (
+        state is None or state.head != job.head_sha or state.merged or state.failed
+        or state.base_tree != repo.tree_of(bare, target.base)
+    ):  # fmt: skip
+        state = ahead.begin(bare, refs.head_sha, target)
+        ahead.save(store.redis, bare, name, number, state)
+        log.info("미리 시작 %s#%s: %s 다음", name, number, state.after)
+    local = job.model_copy(update={"head_sha": state.tip, "base_sha": state.base})
+    store.stands_for[state.tip] = refs.head_sha
+    resume = _continues(local, deps)
+    run_id = (store.running_run(local) if resume else None) or store.start_run(
+        local, author=guard.author(refs)
+    )
+    github = ahead.AheadGitHub(deps.github, job, state)
+    ctx = flow_context(replace(deps, github=github), run_id,
+                       store.last_comment_id(name, number), guard.author(refs))  # fmt: skip
+    ctx.predicted = True
+    try:
+        result = graph.run_flow(local, ctx, retry=attempt > 1, resume=resume, staged=True)
+    except Exception as e:
+        if final:
+            ahead.save(store.redis, bare, name, number,
+                       state.model_copy(update={"failed": True}))  # fmt: skip
+        if isinstance(e, retry.EnvironmentFailure):
+            retry.environment_failure(local, ctx, run_id, final, e)
+        else:
+            retry.unexpected_error(local, ctx, run_id, final, e)
+        raise
+    stopped = result.get("stopped")
+    if stopped == "next":
+        store.heartbeat(run_id)
+    elif stopped == "pushed":
+        store.finish_run(run_id, "cancelled", comment_id=ctx.comment_id)
+        kind, made = next((k, p) for k, p in result["proposals"].items() if p.commit)
+        note = (
+            (f"충돌 {result['conflict'].places}곳 해결" if result["conflict"].files
+             else "커밋 기록을 이음") if kind == CONFLICT_BUNDLE
+            else f"실패한 테스트 {len(result['test_fix'].failed)}개 고침"
+        )  # fmt: skip
+        state = state.model_copy(update={"tip": made.commit, "notes": [*state.notes, note]})
+        ahead.save(store.redis, bare, name, number, state)
+    elif stopped:
+        store.finish_run(run_id, "cancelled", comment_id=ctx.comment_id)
+        return "stale"
+    else:
+        status = result["test_run"].status
+        store.finish_run(run_id, "done", test_status=status, comment_id=ctx.comment_id)
+        merged = None if status in ahead.BAD else ahead.merge(bare, state.base, state.tip)
+        state = state.model_copy(update={"merged": merged or "", "failed": merged is None})
+        ahead.save(store.redis, bare, name, number, state)
+        log.info("미리 끝냄 %s#%s: %s, %s", name, number, status, state.notes)
+        return f"ahead:{status}"
+    deps.push_next(job, held=True, front=False)
+    return NEXT
+
+
+def _wait_for(job: PRJob, deps: Deps, refs: PullRefs, first: int) -> str:
+    """앞 PR이 머지되거나 닫힐 때까지 검사하지 않는다. 이미 그렇게 적었으면 다시 적지 않는다."""
+    store = deps.store
+    store.set_latest_head(job.repo, job.pr_number, refs.head_sha)
+    if refs.head_sha != job.head_sha:
+        return "stale"
+    found = deps.github.result_comment(job.repo, job.pr_number)
+    if skips(other_server(job, deps, found)):
+        return ELSEWHERE
+    runs = store.runs(job.repo, job.pr_number, job.head_sha)
+    if runs and runs[-1].state == WAITING and runs[-1].waits_for == first:
+        return WAITING
+    comment_id = deps.github.upsert_comment(
+        job.repo, job.pr_number, report.render_waiting(job.head_sha, first),
+        found.id if found is not None else None, head_sha=job.head_sha, search=False,
+    )  # fmt: skip
+    run_id = store.start_run(job, author=guard.author(refs))
+    store.finish_run(run_id, WAITING, comment_id=comment_id, waits_for=first)
+    return WAITING
+
+
+def _start_freed(job: PRJob, deps: Deps, found: Divided, *, merged: bool = False) -> None:
+    """기다리던 PR 중 더 기다리지 않아도 되거나 기다릴 PR이 바뀐 것을 큐에 넣는다. merged면
+    대상 브랜치가 나아갔으므로 이미 검사한 PR도 넣는다: 저장한 판단과 닿지 않는
+    테스트의 결과는 다시 쓴다."""
+    others = (pr for pr in found.prs if pr.number != job.pr_number)
+    for pr in sorted(others, key=lambda p: -p.number):  # 맨 앞에 넣으므로 큰 번호부터
+        runs = [r for r in deps.store.runs(job.repo, pr.number, pr.head_sha) if r.kind == "update"]
+        if not runs:
+            continue
+        first, last = found.waiting.get(pr.number), runs[-1]
+        moved = last.state == WAITING and last.waits_for != first
+        if moved or (merged and first is None and last.state == "done"):
+            deps.push_next(_job_of(job.repo, pr), held=False)
 
 
 def run_admitted(
@@ -163,11 +387,14 @@ def run_admitted(
         if final:
             store.release(job)  # 아직 runs 기록 전이다 (admit과 같다)
         raise
+    resume = carry and _continues(job, deps)
     if skips(verdict):
         state = ELSEWHERE if verdict.action == "elsewhere" else DEFERRED
         store.finish_run(store.start_run(job, author=guard.author(refs)), state)
         return state
-    run_id = store.start_run(job, author=guard.author(refs))
+    run_id = (store.running_run(job) if resume else None) or store.start_run(
+        job, author=guard.author(refs)
+    )
     # 결과 코멘트를 방금 찾았으면 그것을 고치고, 없었으면 다시 찾지 않고 단다
     if looked:
         comment_id = found.id if found is not None else None
@@ -175,27 +402,28 @@ def run_admitted(
         comment_id = store.last_comment_id(job.repo, job.pr_number)
     ctx = flow_context(deps, run_id, comment_id, guard.author(refs))
     try:
-        ctx.comment_id = github.upsert_comment(
-            job.repo, job.pr_number, report.render_progress(job.head_sha, "체크아웃"), comment_id,
-            head_sha=job.head_sha, search=not looked,
-        )  # fmt: skip
+        if not resume:
+            ctx.comment_id = github.upsert_comment(
+                job.repo, job.pr_number, report.render_progress(job.head_sha, "체크아웃"),
+                comment_id, head_sha=job.head_sha, search=not looked,
+            )  # fmt: skip
         # 이전 커밋의 열린 제안을 정리한다. 머지됐는지도 여기서 알게 된다 (루프 방지에 쓴다)
         proposal.refresh(store, github, job.repo, job.pr_number)
-        plan = carry_plan(job, ctx) if carry else "/recheck"
+        plan = "이어서 돎" if resume else carry_plan(job, ctx) if carry else "/recheck"
         proposal.supersede(store, github, job.repo, job.pr_number, job.head_sha)
         if isinstance(plan, Carry):
             result = graph.carry_flow(job, ctx, plan.values)
         else:
-            if carry and plan != merged_fix_pure.NOT_MERGE_COMMIT:
+            if carry and not resume and plan != merged_fix_pure.NOT_MERGE_COMMIT:
                 log.info("수정안의 머지 커밋이지만 처음부터 검사함 %s#%s %s: %s",
                          job.repo, job.pr_number, job.head_sha[:7], plan)  # fmt: skip
-            result = graph.run_flow(job, ctx, retry=attempt > 1)
+            result = graph.run_flow(
+                job, ctx, retry=attempt > 1, resume=resume, staged=deps.push_next is not None
+            )
     except DependencyInstallError as e:
         if install_failure_outcome(e.kind, attempt) == "unrunnable":
             body = report.render_install_failure(
-                job.head_sha, e.detail, base=ctx.base,
-                doc_rules=ctx.doc_rules,
-                checkers=doc_rules.shown_checkers(ctx.doc_rules, store), kind=e.kind,
+                job.head_sha, base=ctx.base, doc_rules=ctx.doc_rules, kind=e.kind,
                 packages=e.packages, pr=ctx.pr_checks, description=ctx.pr_description,
                 issues=ctx.linked_issues,
             )  # fmt: skip
@@ -213,12 +441,39 @@ def run_admitted(
         retry.unexpected_error(job, ctx, run_id, final, e)
         raise
 
+    if result.get("stopped") == "next":
+        store.heartbeat(run_id)
+        deps.push_next(job, held=True)
+        return NEXT
     if result.get("stopped"):
         store.finish_run(run_id, "cancelled", comment_id=ctx.comment_id)
+        _push_new_commit(job, deps, result)
         return "stale"  # 새 커밋의 작업이 코멘트를 이어서 고친다
     run = result["test_run"]
     store.finish_run(run_id, "done", test_status=run.status, comment_id=ctx.comment_id)
     return run.status
+
+
+def _continues(job: PRJob, deps: Deps) -> bool:
+    """이 커밋의 검사를 멈춘 곳부터 이어 갈지. 파이프라인의 코드가 그 뒤 바뀌었으면 저장된 상태의
+    모양이 다를 수 있어 처음부터 한다."""
+    runs = [r for r in deps.store.runs(job.repo, job.pr_number, job.head_sha) if r.kind == "update"]
+    if (
+        deps.push_next is None
+        or not runs
+        or runs[-1].pipeline_commit != (version.current() or None)
+    ):
+        return False
+    return graph.unfinished(job, flow_context(deps, run_id=0, comment_id=None))
+
+
+def _push_new_commit(job: PRJob, deps: Deps, result: graph.FlowState) -> None:
+    """충돌이나 테스트를 고친 커밋을 올렸으면 그 커밋의 검사를 바로 큐에 넣는다."""
+    if result.get("stopped") != "pushed" or deps.push_next is None:
+        return
+    commit = next((p.commit for p in result.get("proposals", {}).values() if p.commit), "")
+    base_sha = deps.github.pr_refs(job.repo, job.pr_number).base_sha
+    deps.push_next(job.model_copy(update={"head_sha": commit, "base_sha": base_sha}), held=False)
 
 
 def other_server(
@@ -391,7 +646,8 @@ def process_close(job: PRJob, deps: Deps) -> str:
 
     돌고 있는 검사를 멈추는 것은 이 작업이 아니라 웹훅을 받은 api다(`app/api/queue.py`): 닫힘
     소식을 받는 즉시 최신 head를 닫힘 표시로 바꾸고, 돌던 작업이 다음 확인(단계 사이, 테스트 중에는
-    10초마다)에서 낡은 작업으로 보고 멈춘다. 워커는 하나라 이 작업은 돌던 검사가 끝난 뒤에야 돈다.
+    10초마다)에서 낡은 작업으로 보고 멈춘다. 한 PR의 작업은 한 번에 하나라
+    이 작업은 돌던 검사가 끝난 뒤에야 돈다.
     여기서는 표시를 한 번 더 적고(동기화가 넣은 닫힘 작업은 api가 표시하지 않는다) 수정안을 닫는다.
     다시 열리면(reopened) 웹훅이 최신 head를 새로 적는다.
 
@@ -407,6 +663,10 @@ def process_close(job: PRJob, deps: Deps) -> str:
             return "still_open"
         deps.store.set_latest_head(job.repo, job.pr_number, CLOSED_HEAD)
         closed = proposal.close_all(deps.store, deps.github, job.repo, job.pr_number)
+        if deps.push_next is not None:
+            found = _lanes(job.repo, refs.base_ref, deps)
+            _start_freed(job, deps, found, merged=refs.merged)
+            _start_ahead(job, deps, found)
     except Exception:
         if final:
             deps.store.release(job)

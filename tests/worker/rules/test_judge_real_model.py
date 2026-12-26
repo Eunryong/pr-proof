@@ -1,4 +1,5 @@
-"""실제 claude CLI로 확인한다: 위반 판단 모델이 hunk 밖의 코드를 찾아 읽고 판단한다 (4.5).
+"""실제 모델(Vertex AI의 Gemini, `tests/real_vertex.py`)로 확인한다: 위반 판단 모델이 hunk
+밖의 코드를 찾아 읽고 판단한다 (4.5).
 
 운영에서 "확인하지 못한 규칙"이 나온 모양을 작게 재현한다. PR은
 `sample["verified"] = _validate(sample)` 한 줄만 더하고, `_validate`의 본문은 다른 파일에 있다.
@@ -11,6 +12,8 @@
 
 import os
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 
@@ -20,14 +23,14 @@ from app.worker.config.repo_config_pure import CallSettings
 from app.worker.core.diff_pure import added_lines
 from app.worker.core.rule_pure import CheckMethod, Rule, RuleSource
 from app.worker.git import repo
-from app.worker.model.claude import claude_cli
-from app.worker.model.claude.claude_backend import ClaudeCliBackend
+from app.worker.model.model_backend import AskModel, ReadCode, StructuredResult
 from app.worker.rules.detect import source_lines
 from app.worker.rules.judge import Judged, judge
 from app.worker.rules.judge_pure import basis_from_json, hunks_for, judge_key, reads_from_json
 from app.worker.store.budget import CallBudget
 from app.worker.store.state import Store
 
+from ... import real_vertex
 from ...redis_stand_ins import MemoryKeys
 
 REAL_AI_ENV: Final = "PR_PROOF_REAL_AI"
@@ -99,7 +102,7 @@ def _worktree(tmp_path: Path, checks: str) -> tuple[Path, str]:
 def _judge(wt: Path, diff: str, store: Store) -> Judged:
     budget = CallBudget(store, "o/r", 1, "a" * 40, CallSettings())
     return judge((RULE,), wt, diff, store=store, budget=budget, model=MODEL,
-                 read_code=ClaudeCliBackend().reading)  # fmt: skip
+                 read_code=real_vertex.backend().reading)  # fmt: skip
 
 
 @pytest.fixture
@@ -134,13 +137,20 @@ def test_body_that_skips_the_validator_is_read_and_flagged(tmp_path: Path, store
 class _Recorder:
     """실제 호출을 그대로 하고 도구 횟수와 토큰을 적어 둔다."""
 
-    def __init__(self) -> None:
-        self.results: list[claude_cli.StructuredResult] = []
+    def __init__(self, read_code: ReadCode) -> None:
+        self.results: list[StructuredResult] = []
+        self._read_code = read_code
 
-    def __call__(self, prompt: str, **kw: object) -> claude_cli.StructuredResult:
-        result = claude_cli.run_structured(prompt, **kw)  # type: ignore[arg-type]
-        self.results.append(result)
-        return result
+    @contextmanager
+    def reading(self, worktree: Path, **kw: object) -> Iterator[AskModel]:
+        with self._read_code(worktree, **kw) as ask:
+
+            def recorded(prompt: str, **args: object) -> StructuredResult:
+                result = ask(prompt, **args)
+                self.results.append(result)
+                return result
+
+            yield recorded
 
     def since(self, start: int) -> tuple[int, int, int, int]:
         """start번째 뒤의 (호출, 도구, 입력 토큰, 출력 토큰)."""
@@ -165,13 +175,13 @@ def test_prior_answer_is_kept_for_unrelated_changes_and_revised_when_the_body_ch
     파일에 동작과 관계없는 주석을 더해 다시 묻게 한다. (다) `_validate`가 검증 함수를 부르지 않게
     바뀐 커밋은 위반으로 바뀌고 근거에 까닭이 적힌다. 호출은 3–4회다."""
     wt, diff = _worktree(tmp_path, CALLS_VALIDATOR)
-    rec = _Recorder()
+    rec = _Recorder(real_vertex.backend().reading)
 
     def judge_at_head() -> Judged:
         head = _git(wt, "rev-parse", "HEAD").strip()
         budget = CallBudget(store, "o/r", 1, head, CallSettings())
         return judge((RULE,), wt, diff, store=store, budget=budget, model=MODEL,
-                     read_code=ClaudeCliBackend(run_structured=rec).reading)  # fmt: skip
+                     read_code=rec.reading)  # fmt: skip
 
     first = judge_at_head()
     stored = _stored(wt, diff, store)

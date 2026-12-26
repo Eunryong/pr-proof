@@ -18,17 +18,22 @@ from app.worker.testing.generated_tests_pure import (
     LineRun,
     Suite,
     after_check,
+    after_unmeasured,
     file_of_test,
     group_lines,
     has_checks,
     judge_tests,
+    judge_unmeasured,
     line_runs,
     parse_contexts,
     parse_report,
+    refused_unmeasured,
     render_before,
     render_check,
+    render_now,
 )
-from app.worker.testing.test_run_pure import TestReport
+from app.worker.testing.test_lines import generated_lines
+from app.worker.testing.test_run_pure import EnvUse, StepRun, TestReport, TestRun
 
 from ..helpers import pytest_run
 
@@ -283,3 +288,76 @@ def test_tool_usage_adds_up() -> None:
 def test_judge_without_candidates_is_empty() -> None:
     assert judge([]) == ()
     assert replace(BEFORE, lines={}).lines == {}
+
+
+# --- 어느 줄을 실행하는지 잴 수 없는 저장소 (환경 처방) ---
+
+GO: Final = Candidate("pkg/pipeline_a_test.go", "func TestA(t *testing.T) {}\n")
+TS: Final = Candidate("web/b.pipeline.test.ts", "test('b', () => expect(1).toBe(1))\n")
+
+
+def _run(passed: int, failed: int = 0) -> TestRun:
+    report = TestReport(passed=passed, failed=failed, total=passed + failed)
+    return TestRun(test=StepRun("t", 1 if failed else 0), verdict="failed" if failed else "passed",
+                   report=report, env=EnvUse(1))  # fmt: skip
+
+
+BY_EXIT: Final = TestRun(test=StepRun("t", 0), verdict="passed", env=EnvUse(1))
+
+
+@pytest.mark.parametrize(
+    ("baseline", "before", "rejected"),
+    [
+        (_run(5), _run(7), None),
+        (_run(5), _run(6), "not_added"),  # 파일 둘 중 하나만 돌았다
+        (_run(5), _run(5), "not_added"),
+        (_run(5), _run(6, failed=1), "fails_before"),
+        (_run(5), TestRun(build=(StepRun("b", 2),), env=EnvUse(1)), "fails_before"),
+        (BY_EXIT, BY_EXIT, "uncounted"),  # 돌았는지 모르는 것을 통과로 세지 않는다
+    ],
+)
+def test_unmeasured_tests_are_taken_when_they_ran_and_passed(baseline, before, rejected) -> None:
+    judged = judge_unmeasured([GO, TS], {}, baseline, before)
+    assert [t.rejected for t in judged] == [rejected, rejected]
+    assert all(not t.measured and t.covers == () for t in judged)
+
+
+def test_files_refused_before_the_run_do_not_count() -> None:
+    empty = Candidate("tests/test_pipeline_e.py", "def test_e():\n    pass\n")
+    big = Candidate("pkg/pipeline_z_test.go", "x\n" * (MAX_TEST_LINES + 1))
+    refused = refused_unmeasured([GO, empty, big])
+    assert refused == {empty.file: "empty", big.file: "too_big"}
+    judged = {t.file: t.rejected for t in judge_unmeasured([GO, empty, big], refused, _run(5),
+                                                           _run(6))}  # fmt: skip
+    assert judged == {GO.file: None, empty.file: "empty", big.file: "too_big"}
+    many = [Candidate(f"p/pipeline_{i:02}_test.go", "x\n") for i in range(MAX_TEST_FILES + 1)]
+    assert refused_unmeasured(many, kept=[many[-1].file]) == {many[-2].file: "too_many"}
+
+
+@pytest.mark.parametrize(
+    ("expected", "after", "ok"),
+    [
+        (_run(6), _run(6), True),
+        (_run(6), _run(5), False),
+        (_run(6), _run(5, failed=1), False),
+        (BY_EXIT, BY_EXIT, True),
+        (_run(6), BY_EXIT, False),
+    ],
+)
+def test_after_the_fix_the_same_tests_must_pass(expected, after, ok) -> None:
+    judged = judge_unmeasured([GO], {}, _run(5), _run(6))
+    check = after_unmeasured(judged, expected, after)
+    assert check.ok is ok and check.broken == ()
+    assert check.tests[0].after == ("passed" if ok else "failed")
+
+
+def test_unmeasured_lines_are_reported_as_not_confirmed() -> None:
+    target = violation(5, covered=None)
+    judged = judge_unmeasured([GO], {}, _run(5), _run(6))
+    (run,) = line_runs([target], judged)
+    assert run.status == "unknown" and "확인 못 함" in LINE_LABEL[run.status]
+    assert "실행하는지는 확인 못 함" in generated_lines(judged)[0]
+    ran = Suite(_run(6), {}, {}, {})
+    text = render_before(judged, ran, [target])
+    assert "받아들임" in text and "잴 수 없음" in text and "실행하지 않는 대상 위반" not in text
+    assert GO.file not in render_now(ran, [GO.file])  # 파일마다의 결과를 모르면 적지 않는다

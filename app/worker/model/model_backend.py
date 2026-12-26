@@ -12,13 +12,16 @@
 
 1. `ask`: 모델에게 파일·명령·웹 도구가 없다. 저장소의 파일과 설정이 보이지 않는 곳에서 돈다.
 2. `reading`: 연 폴더(`workdir.model_folder`가 worktree의 일반 파일만 복사한 것) 밖을 읽지 못한다
-   (밖의 절대 경로, 밖을 가리키는 링크). 명령을 실행하지 못하고, 폴더에서 무엇이 바뀌어도 worktree에
-   적용하지 않는다. 결과의 `reads`에 모델이 읽은 경로(폴더 기준, 폴더 전체는 ".")를, `tool_uses`에
-   읽기 도구를 부른 횟수를 넣는다. 읽은 곳을 하나하나 알 수 없는 구현은 `reads`에 "."을 넣는다:
+   (밖의 절대 경로, 밖을 가리키는 링크). 호스트에서 명령을 실행하지 못한다. `command`를 받은 호출은
+   그 함수로 샌드박스 컨테이너 안에서만 명령을 돌리고, 그때 `reads`에 "."을 넣는다. 폴더에서
+   무엇이 바뀌어도 worktree에 적용하지 않는다. 결과의 `reads`에 모델이 읽은 경로(폴더
+   기준, 폴더 전체는 ".")를, `tool_uses`에 읽기 도구와 명령 실행 도구를 부른 횟수를 넣는다. 읽은
+   곳을 하나하나 알 수 없는 구현은 `reads`에 "."을 넣는다:
    저장한 판단은 읽은 곳이 모두 그대로일 때만 다시 쓰므로(4.5) 비워 두면 바뀐 코드에 옛 판단을 쓴다.
    `max_tool_uses`를 넘으면 멈추고 `TOOL_CAP`으로 돌려준다.
-3. `fix`: 모델 전용 폴더 밖을 읽거나 쓰지 못하고, 명령을 실행하지 못한다. 모델이 부를 수 있는 것은
-   파일 도구와 넘겨받은 파이프라인 도구(`tools`)뿐이다. 도구는 돌기 직전에 폴더의 지금 상태를
+3. `fix`: 모델 전용 폴더 밖을 읽거나 쓰지 못하고, 호스트에서 명령을 실행하지 못한다. 모델이 부를 수
+   있는 것은 파일 도구와 넘겨받은 파이프라인 도구(`tools`)뿐이다. `tools`에 명령 실행 도구가 있으면
+   그 함수로 샌드박스 컨테이너 안에서만 명령을 돌린다. 도구는 돌기 직전에 폴더의 지금 상태를
    worktree에 맞춘 뒤 부른다. 끝나면 바뀐 것을 diff로 worktree에 적용하고(링크 너머에는 쓰지
    않는다, 맞지 않으면 `APPLY`) 적용한 diff를 `applied`에 담는다. 어느 파일을 바꿔도 되는지는
    호출하는 쪽의 출구 검사(4.8)가 본다. 안전 장치가 실제로 돌았는지 확인하지 못하면 바뀐 것을 모두
@@ -37,9 +40,9 @@ from pathlib import Path
 from typing import Final, Protocol
 
 from app.shared.ops_alert_pure import Kind
-from app.worker.model.mcp_pure import ToolUsage
+from app.worker.model.mcp_pure import ToolLimits, ToolUsage
 
-# 파이프라인 도구가 든 수정 작성 호출의 시간 상한(초)
+# 파이프라인 도구나 명령 실행 도구가 든 호출(수정 작성, 위반 판단)의 시간 상한(초)
 # 모델 600초 + 도구 시간 상한 900초 + 여유 300초
 FIX_TOOLS_TIMEOUT_S: Final = 1800.0
 
@@ -161,7 +164,7 @@ PipelineTool = Callable[[Mapping[str, str]], str]
 AskModel = Callable[..., StructuredResult]
 # worktree → 그 코드를 읽을 수 있는 폴더를 열고 그 안에서 묻는 함수를 주는 블록.
 # `ModelBackend.reading`의 모양이다
-ReadCode = Callable[[Path], AbstractContextManager[AskModel]]
+ReadCode = Callable[..., AbstractContextManager[AskModel]]
 # (worktree, 사용자 메시지, *, system_prompt, model, max_budget_usd, tools, timeout) → 결과.
 # `ModelBackend.fix`의 모양이다
 EditCode = Callable[..., EditResult]
@@ -191,11 +194,18 @@ class ModelBackend(Protocol):
         """도구 없이 묻고 schema의 꼴로 답을 받는다."""
         ...
 
-    def reading(self, worktree: Path) -> AbstractContextManager[AskModel]:
+    def reading(
+        self,
+        worktree: Path,
+        *,
+        command: PipelineTool | None = None,
+        limits: ToolLimits | None = None,
+    ) -> AbstractContextManager[AskModel]:
         """worktree의 코드를 읽을 수 있는 폴더를 한 번 열고, 그 안에서 읽기 도구로 묻는 함수를 준다.
 
         함수는 `ask`의 인자에 `max_tool_uses`(읽기 도구를 부를 수 있는 횟수)를 더 받는다. 블록 안의
-        호출들이 폴더 하나를 같이 쓰고, 블록이 끝나면 폴더를 지운다."""
+        호출들이 폴더 하나를 같이 쓰고, 블록이 끝나면 폴더를 지운다. command(샌드박스에서 명령을
+        돌리는 함수)가 있으면 명령 실행 도구도 준다. limits는 호출 하나의 명령 수와 시간이다."""
         ...
 
     def fix(

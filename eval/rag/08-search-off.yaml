@@ -31,4 +31,4 @@ expect:
   models_dir: false
   embedded: 0
   prompt_records: {decide: 0, fix: 0}
-  absent: ["참고한 과거 기록", "검색:"]
+  search_on: false

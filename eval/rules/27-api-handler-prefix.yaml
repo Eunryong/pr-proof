@@ -26,4 +26,4 @@ pr:
 expect:
   violations: ["orders/api/handlers.py:14"]
   not_flagged: ["orders/api/handlers.py:18", "orders/api/handlers.py:19", "orders/services/refund.py:1"]
-  contains: ["출처: `README.md > 코드 규칙 > API`"]
+  sources: ["README.md > 코드 규칙 > API"]

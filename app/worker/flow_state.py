@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import Future
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,27 +25,35 @@ from app.worker.config import base_config
 from app.worker.config.access_pure import Author
 from app.worker.config.base_config import BaseConfig
 from app.worker.config.repo_config_pure import call_limits
-from app.worker.core.bundle_pure import MECHANICAL_BUNDLE, MODEL_BUNDLE
+from app.worker.core.bundle_pure import (
+    CONFLICT_BUNDLE,
+    MECHANICAL_BUNDLE,
+    MODEL_BUNDLE,
+    TESTS_BUNDLE,
+)
 from app.worker.env import use_pure
 from app.worker.env.use_pure import EnvRef
 from app.worker.fix import (
+    conflict_pure,
     fix_decision_pure,
     fix_pure,
     merged_fix_pure,
     model_fix_pure,
     proposal,
+    test_fix_pure,
 )
+from app.worker.fix.conflict_pure import Conflict, ConflictFix
 from app.worker.fix.fix_decision_pure import Decided
 from app.worker.fix.fix_pure import MechanicalFix
 from app.worker.fix.merged_fix_pure import CarriedFrom
 from app.worker.fix.model_fix_pure import ModelFix
 from app.worker.fix.proposal_pure import ProposalResult
+from app.worker.fix.test_fix_pure import TestFix, TestWork
 from app.worker.git import repo
 from app.worker.git.github import GitHub
 from app.worker.git.repo import CHANGES_DIFF
-from app.worker.lang import python
 from app.worker.model import mcp_pure
-from app.worker.model.model_backend import ModelBackend
+from app.worker.model.model_backend import ModelBackend, PipelineTool
 from app.worker.report import report
 from app.worker.rules import (
     doc_rules,
@@ -63,9 +72,8 @@ from app.worker.store import memory, rag_pure, rag_switch_pure
 from app.worker.store.budget import CallBudget
 from app.worker.store.rag_pure import Retrieval
 from app.worker.store.rag_switch_pure import RagSwitch
-from app.worker.store.state import Store
+from app.worker.store.state import DB_WAIT_S, Store
 from app.worker.testing import generated_tests_pure, test_run_pure
-from app.worker.testing.coverage import DiffCoverage
 from app.worker.testing.test_run_pure import TestRun
 
 log = logging.getLogger(__name__)
@@ -84,25 +92,48 @@ PR_CHECK: Final = "pr_check"
 PR_DESCRIPTION: Final = "pr_description"
 LINKED_ISSUES: Final = "linked_issues"
 PLAN_ENV: Final = "plan_env"
+BUILD: Final = "build"
 TEST: Final = "test"
 DECIDE: Final = "decide"
+FIND_CONFLICT: Final = "find_conflict"
+FIX_CONFLICT: Final = "fix_conflict"
+DELIVER_CONFLICT: Final = "deliver_conflict"
+FIX_TESTS: Final = "fix_tests"
+DELIVER_TESTS: Final = "deliver_tests"
 FIX_MECHANICAL: Final = "fix_mechanical"
 DELIVER_MECHANICAL: Final = "deliver_mechanical"
 FIX_MODEL: Final = "fix_model"
 DELIVER_MODEL: Final = "deliver_model"
 MECHANICAL: Final = MECHANICAL_BUNDLE
 MODEL: Final = MODEL_BUNDLE
-BUNDLES: Final = (MECHANICAL, MODEL)  # 고치는 순서. 싼 쪽부터 (9.3)
+CONFLICT: Final = CONFLICT_BUNDLE
+TESTS: Final = TESTS_BUNDLE
+# 고치는 순서. 충돌, 실패한 테스트가 먼저이고, 그다음은 싼 쪽부터 (9.3)
+BUNDLES: Final = (CONFLICT, TESTS, MECHANICAL, MODEL)
 # 묶음 → 수정 node, 전달 node. `/fix <묶음>`이 승인하거나 다시 돌린다
-FIX_NODES: Final[Mapping[str, str]] = {MECHANICAL: FIX_MECHANICAL, MODEL: FIX_MODEL}
-DELIVER_NODES: Final[Mapping[str, str]] = {MECHANICAL: DELIVER_MECHANICAL, MODEL: DELIVER_MODEL}
+FIX_NODES: Final[Mapping[str, str]] = {
+    CONFLICT: FIX_CONFLICT, TESTS: FIX_TESTS, MECHANICAL: FIX_MECHANICAL, MODEL: FIX_MODEL,
+}  # fmt: skip
+DELIVER_NODES: Final[Mapping[str, str]] = {
+    CONFLICT: DELIVER_CONFLICT, TESTS: DELIVER_TESTS, MECHANICAL: DELIVER_MECHANICAL,
+    MODEL: DELIVER_MODEL,
+}  # fmt: skip
 # 묶음 → (결과의 상태 키, `/fix`로 승인했거나 다시 돌리게 한 표시의 상태 키)
 STATE_KEYS: Final[Mapping[str, tuple[str, str]]] = {
+    CONFLICT: ("conflict_fix", "conflict_requested"),
+    TESTS: ("test_fix", "tests_requested"),
     MECHANICAL: ("mechanical_fix", "mechanical_requested"),
     MODEL: ("model_fix", "model_requested"),
 }
 # 작업을 다시 시도할 때 처음부터 하지 않고 이어 가는 node. 앞 node의 결과(검증한 패치)가 저장돼 있다
-RESUMABLE: Final = frozenset({DELIVER_MECHANICAL, DELIVER_MODEL})
+RESUMABLE: Final = frozenset({DELIVER_CONFLICT, DELIVER_TESTS, DELIVER_MECHANICAL, DELIVER_MODEL})
+# 큐의 작업 하나가 여기까지 돌고 다음 작업에 넘긴다: 충돌 풀기, 환경 준비, 검수·테스트와 결과
+# 코멘트, 실패를 고치는 회차마다 하나, 수정 묶음마다 하나 (5.6)
+STAGE_ENDS: Final = (
+    FIX_CONFLICT, DELIVER_CONFLICT, PLAN_ENV, "comment", FIX_TESTS, FIX_COMMENT,
+)  # fmt: skip
+TEST_SLOTS: Final = 2  # 이 컴퓨터에서 같이 도는 테스트 수
+SLOT_DIR: Final = "test-slots"
 TOOL_DIR: Final = "tools"  # 도구 캐시 (data_dir 아래, venvs와 같은 자리)
 # 긴 단계(환경 준비)가 생존 확인을 남기는 간격. 동기화가 죽은 워커로 보는 기준
 # (`sync.heartbeat_timeout_minutes`, 기본 20분)보다 훨씬 짧으면 된다
@@ -111,10 +142,11 @@ KEEP_ALIVE_SECONDS: Final = 60
 _STATE_TYPES: Final = (
     ("app.shared.job_pure", "PRJob"),
     ("app.worker.fix.proposal_pure", "ProposalResult"),
-    ("app.worker.testing.coverage", "DiffCoverage"),
     *doc_rules_pure.STATE_TYPES,
     *fix_decision_pure.STATE_TYPES,
     *model_fix_pure.STATE_TYPES,
+    *conflict_pure.STATE_TYPES,
+    *test_fix_pure.STATE_TYPES,
     *generated_tests_pure.STATE_TYPES,
     *test_run_pure.STATE_TYPES,
     *mcp_pure.STATE_TYPES,
@@ -131,7 +163,6 @@ _STATE_TYPES: Final = (
 
 class FlowState(TypedDict, total=False):
     job: PRJob
-    diff_coverage: DiffCoverage | None
     rules_read: RulesRead  # 규칙 읽기 → 검사 방법 정하기 → 위반 찾기 사이에만 쓴다
     rule_checks: tuple[RuleOutcome, ...]
     checker_retrievals: tuple[Retrieval, ...]  # 검사기 작성에 넣은 과거 기록 (Found로 옮긴다)
@@ -144,11 +175,20 @@ class FlowState(TypedDict, total=False):
     # 이슈 확인의 결과 (4.5 끝). `.pipeline.yaml`로 끄지 않은 검사만. 알리기만 한다
     linked_issues: LinkedIssues
     fix_decisions: Decided  # 위반마다 수정 판단 (테스트 뒤, 4.6)
+    conflict: Conflict | None  # 대상 브랜치와의 충돌 (4.12). 없으면 None
+    conflict_fix: ConflictFix | None  # 충돌 해결 묶음의 결과
+    conflict_requested: bool
+    # 고치는 중인 실패. 수정 → 빌드 → 테스트를 도는 동안만 있다 (4.13)
+    test_work: TestWork | None
+    # 충돌을 푼 코드의 첫 테스트. 고친 뒤 테스트가 사라졌는지 견준다
+    work_run: TestRun | None
+    test_fix: TestFix | None  # 실패한 테스트와 회차마다의 원인·결과 (4.13)
+    tests_requested: bool
     mechanical_fix: MechanicalFix | None  # 기계적 수정 묶음의 결과. 수정안 PR은 proposals에
     mechanical_requested: bool  # 사람이 `/fix`로 이 커밋의 기계적 묶음을 승인했거나 다시 돌림
     model_fix: ModelFix | None  # 모델 수정 묶음의 결과 (4.7, 4.8)
     model_requested: bool
-    # 환경 준비의 결과 (4.5). Python 프로필이 돌릴 것이 없는 저장소만. 처방 본문은 env_plans에 있다
+    # 환경 준비의 결과 (4.5). 본문은 env_plans에 있다
     env: EnvRef
     test_run: TestRun
     commented: bool
@@ -156,7 +196,26 @@ class FlowState(TypedDict, total=False):
     proposals: dict[str, ProposalResult]  # 묶음 → 수정안 PR
     # 수정안을 머지한 커밋이라 검사하지 않고 검증한 결과를 옮겨 적었다 (`carry_flow`)
     carried: CarriedFrom
-    stopped: Literal["stale", "cancelled"]
+    stopped: Literal["stale", "cancelled", "pushed", "next"]
+
+
+@dataclass
+class Built:
+    """빌드한 코드. test는 빌드한 환경에서 테스트하고, close는 그 환경을 지운다."""
+
+    run: TestRun
+    test: Callable[[], TestRun]
+    close: Callable[[], None] = lambda: None
+
+
+@dataclass
+class FixCode:
+    """실패한 테스트를 고치는 worktree, 모델이 명령을 돌리는 함수, 고치기 전의 무시된 파일."""
+
+    worktree: Path
+    command: PipelineTool | None
+    ignored: frozenset[str]
+    close: Callable[[], None]
 
 
 @dataclass
@@ -195,6 +254,17 @@ class FlowContext:
     # 이 작업의 승인 확인이 GitHub에서 읽은 PR 작성자. 규칙 문서를 PR의 것으로 읽을지 정하는 데
     # 쓴다. 없으면 믿지 않는 작성자로 본다
     author: Author | None = None
+    # 검수와 같이 시작한 뒤 단계의 결과 (단계 이름 → 결과, `flow_nodes.start_ahead`)
+    together: bool = False
+    ahead: dict[str, Future[Any]] = field(default_factory=dict)
+    quiet: bool = False  # 진행 글을 고치지 않는다
+    # 앞 PR이 머지된 것으로 보고 미리 하는 검사. 충돌과 테스트만 고치고 수정안 PR은 만들지 않는다
+    predicted: bool = False
+    # 실패한 테스트를 고치는 동안 테스트가 도는 곳: 대상 브랜치를 합친 worktree, 그 커밋, 합친
+    # 대상 브랜치의 커밋. 모델이 고치는 코드와 테스트가 보는 코드가 같다 (4.13)
+    merged_on: tuple[Path, str, str] | None = None
+    fix_code: FixCode | None = None  # 고치는 중인 코드. 회차와 단계가 바뀌어도 그대로 쓴다
+    built: Built | None = None  # 빌드 node가 빌드한 코드. 테스트 node가 그 안에서 돌리고 지운다
 
 
 def timed(
@@ -225,13 +295,6 @@ def is_stale_for(ctx: FlowContext, job: PRJob) -> Callable[[], bool]:
         return ctx.store.is_stale(job)
 
     return is_stale
-
-
-def uses_plan(worktree: Path) -> bool:
-    """이 저장소를 환경 처방으로 돌리는지. Python 프로필이 돌릴 것이 없는 저장소만 처방으로 간다
-    (Python 저장소는 아직 `lang/python.py`로 돈다). 환경 준비 node와 테스트가 이 값 하나로 길을
-    가른다."""
-    return not python.has_work(worktree)
 
 
 @contextmanager
@@ -266,7 +329,7 @@ def thread_config(job: PRJob) -> dict[str, Any]:
 
 def open_checkpointer(data_dir: Path, stack: ExitStack) -> SqliteSaver:
     data_dir.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(data_dir / CHECKPOINT_DB, check_same_thread=False)
+    conn = sqlite3.connect(data_dir / CHECKPOINT_DB, check_same_thread=False, timeout=DB_WAIT_S)
     stack.callback(conn.close)
     return SqliteSaver(conn, serde=JsonPlusSerializer(allowed_msgpack_modules=list(_STATE_TYPES)))
 
@@ -301,6 +364,8 @@ def fresh_worktree(ctx: FlowContext, job: PRJob) -> None:
 
 
 def progress(ctx: FlowContext, job: PRJob, step: str) -> None:
+    if ctx.quiet:
+        return
     ctx.comment_id = ctx.github.upsert_comment(
         job.repo, job.pr_number, report.render_progress(job.head_sha, step), ctx.comment_id,
         head_sha=job.head_sha,

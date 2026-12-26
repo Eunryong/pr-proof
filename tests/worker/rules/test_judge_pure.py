@@ -11,6 +11,7 @@ from app.worker.rules.judge_pure import (
     ANSWER_SCHEMA,
     MAX_BASIS_CHARS,
     MAX_CHANGED_SHOWN,
+    MAX_HUNKS_PER_CALL,
     PROMPT_VERSION,
     SYSTEM_PROMPT,
     Asked,
@@ -19,6 +20,7 @@ from app.worker.rules.judge_pure import (
     Origin,
     Prior,
     basis_from_json,
+    batches,
     build_prompt,
     flags_from_json,
     flags_to_json,
@@ -180,15 +182,32 @@ def test_stored_flags_that_no_longer_match_are_not_trusted() -> None:
     assert flags_from_json(RULE.id, edited, text) == ()
 
 
-def test_undecided_rule_marks_only_pairs_without_a_finding() -> None:
-    """판단하지 못했다는 답은 같은 호출에서 위반을 찾은 hunk에는 붙지 않는다."""
+def test_hunks_of_many_files_fill_each_call() -> None:
+    """파일마다 부르지 않는다: 파일 12개의 hunk 하나씩은 두 호출이다."""
+    asked = [Asked(Hunk(f"f{n}.ts", 1, ("x",), frozenset({1})), (RULE,)) for n in range(12)]
+    sizes = [len(b) for b in batches(asked)]
+    assert sizes == [MAX_HUNKS_PER_CALL, 12 - MAX_HUNKS_PER_CALL]
+    assert [a for b in batches(asked) for a in b] == asked and batches([]) == []
+
+
+def test_same_line_number_in_two_files_is_two_findings() -> None:
+    twin = Hunk("orders/b.py", HUNK.start, HUNK.lines, HUNK.changed)
+    asked = (Asked(HUNK, (RULE,)), Asked(twin, (RULE,)))
+    result = _verify(_item(), _item(file="orders/b.py"), asked=asked)
+    assert len(result.kept[(0, RULE.id)]) == len(result.kept[(1, RULE.id)]) == 1
+
+
+def test_undecided_marks_only_the_pair_it_names_and_not_one_with_a_finding() -> None:
+    """한 호출에 여러 파일이 들어가므로 같은 규칙의 다른 hunk로 번지지 않는다."""
     other_hunk = Hunk("orders/a.py", 40, ("y = 2",), frozenset({40}))
-    asked = (Asked(HUNK, (RULE, OTHER)), Asked(other_hunk, (RULE,)))
+    asked = (Asked(HUNK, (RULE, OTHER)), Asked(other_hunk, (RULE, OTHER)))
     answer = parse_answer({
         "violations": [_item()],
-        "undecided": [{"rule_id": RULE.id, "why": "  hunk 밖의\n 데이터를 봐야 함 "},
-                      {"rule_id": OTHER.id, "why": "승인 절차"},
-                      {"rule_id": "R-묻지-않음", "why": "x"}],
+        "undecided": [{"hunk": 1, "rule_id": RULE.id, "why": "위반을 찾은 쌍"},
+                      {"hunk": 2, "rule_id": RULE.id, "why": "  hunk 밖의\n 데이터를 봐야 함 "},
+                      {"hunk": 1, "rule_id": OTHER.id, "why": "승인 절차"},
+                      {"hunk": 3, "rule_id": RULE.id, "why": "없는 hunk"},
+                      {"hunk": 1, "rule_id": "R-묻지-않음", "why": "x"}],
     })  # fmt: skip
     result = verify_answer(asked, answer)
     assert result.undecided == {
@@ -270,7 +289,7 @@ def test_keep_reuses_the_prior_answer_and_ignores_what_the_model_wrote_for_that_
     asked = (Asked(HUNK, (RULE,), {RULE.id: prior}),)
     answer = parse_answer({
         "violations": [_item(line=5, quote="return 1", why="새로 쓴 답")],
-        "undecided": [{"rule_id": RULE.id, "why": "모름"}],
+        "undecided": [{"hunk": 1, "rule_id": RULE.id, "why": "모름"}],
         "pairs": [{"hunk": 1, "rule_id": RULE.id, "basis": "notes.txt는 관계없음", "keep": True}],
     })  # fmt: skip
     result = verify_answer(asked, answer)

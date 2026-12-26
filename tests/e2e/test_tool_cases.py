@@ -7,7 +7,7 @@ ruff·ast-grep(케이스마다 빈 도구 캐시에 받는다), GitHub만 가짜
 
 케이스 형식은 문서 규칙 케이스(eval/README.md)에 아래를 더한다.
 
-    expect.rule_line: 코멘트 맨 위의 "규칙:" 줄
+    expect.rule_line: 코멘트의 규칙 줄
     expect.fetched / not_fetched: 도구 캐시의 `<도구>/<버전>` (not_fetched는 `<도구>`도 된다)
     expect.branch, fix_file, same_as_base, pr_contains: 기계적 수정안 PR
     expect.second_run_fetches_nothing: 같은 데이터 폴더로 두 번째 PR을 검사해 받는 것이 없다
@@ -33,7 +33,7 @@ from ..redis_stand_ins import MemoryKeys
 from ..worker.git.test_github import FakeGh
 from .conftest import needs_model
 from .test_lint_cases import _bodies, _git, shared_venvs  # noqa: F401
-from .test_rules_cases import _remote, doc_rules_section
+from .test_rules_cases import _remote, check_values, final_values, result_text
 
 CASES_DIR: Final = Path(__file__).resolve().parents[2] / "eval" / "tools"
 CASES: Final = sorted(CASES_DIR.glob("*.yaml"))
@@ -89,8 +89,9 @@ def test_tool_case(case_path: Path, eval_repo: Path, shared_venvs: Path,  # noqa
     deps = Deps(store=Store(data / "pipeline.db", redis), github=GitHub(gh), settings=settings)
 
     body = _check(deps, gh, redis, remote, pr=1)
-    section = doc_rules_section(body)
-    assert section.splitlines()[0] == expect["rule_line"], body
+    section = result_text(body)
+    assert expect["rule_line"] in section, body
+    check_values(expect, final_values(deps, remote))
     for text in expect.get("contains", ()):
         assert text in section, (text, section)
     for text in expect.get("absent", ()):
@@ -103,7 +104,7 @@ def test_tool_case(case_path: Path, eval_repo: Path, shared_venvs: Path,  # noqa
     branch = expect.get("branch")
     if branch:
         ((number, pull),) = gh.pulls.items()
-        assert pull["head"] == branch and f"수정안 PR #{number}을 열었습니다." in section
+        assert pull["head"] == branch and f"수정안 #{number}\n" in section
         for text in expect.get("pr_contains", ()):
             assert text in pull["body"], pull["body"]
         pushed = _git(remote["path"], "rev-parse", branch)
@@ -119,6 +120,6 @@ def test_tool_case(case_path: Path, eval_repo: Path, shared_venvs: Path,  # noqa
         first = len(downloads)
         assert first >= 1
         _git(remote["path"], "update-ref", "refs/pull/2/head", remote["head"])
-        again = doc_rules_section(_check(deps, gh, redis, remote, pr=2))
-        assert again.splitlines()[0].startswith(expect["rule_line"].split(" · 수정안")[0])
+        again = result_text(_check(deps, gh, redis, remote, pr=2))
+        assert expect["rule_line"] in again
         assert len(downloads) == first, downloads  # 3-5: 두 번째 실행은 아무것도 받지 않는다

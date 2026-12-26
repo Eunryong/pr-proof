@@ -49,6 +49,14 @@ def test_backends_from_config_selects_vertex() -> None:
     assert isinstance(backend, VertexBackend) and backend.settings == SETTINGS
 
 
+def test_vertex_from_config_calls_the_configured_gemini_model_not_the_stage_name() -> None:
+    """단계가 고른 이름(sonnet)이 아니라 설정의 Vertex 모델로 부른다 (pr-proof#191)."""
+    chosen = VertexSettings(project="my-project-123", model="gemini-x")
+    built = backends.from_config(ModelConfig(backend="vertex", vertex=chosen))
+    assert isinstance(built, VertexBackend)
+    assert built._effective_model("sonnet") == "gemini-x"
+
+
 def test_timeout_defaults_to_and_is_capped_at_20_minutes() -> None:
     assert vertex_backend._effective_timeout(None) == 1200.0
     assert vertex_backend._effective_timeout(1800) == 1200.0

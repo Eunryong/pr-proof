@@ -48,7 +48,7 @@ def test_recheck_runs_current_head(env) -> None:
 
     use_runner(env, lambda *a, **k: PASSED)
     assert main.handle(_command("/recheck"), env["deps"]) == "recheck:passed"
-    assert "**테스트:** 통과 (9개)" in bodies(env["gh"])[-1]
+    assert "✅ 테스트 9개 통과" in bodies(env["gh"])[-1]
     assert env["deps"].store.command_handled(9)
 
 

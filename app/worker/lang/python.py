@@ -39,10 +39,9 @@ import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Final
 
-from app.worker.core.rule_pure import PYTHON_SUFFIXES
 from app.worker.core.text_edit_pure import TextEdit
 from app.worker.core.tools_pure import RUFF_CODE, RuffConfig
 from app.worker.core.violation_pure import Violation
@@ -81,6 +80,7 @@ from app.worker.testing.test_run_pure import (
     TestReport,
     TestRun,
     TestVerdict,
+    nothing_ran,
 )
 
 # ---- 런타임 ----
@@ -254,18 +254,6 @@ def dependency_files(worktree: Path) -> list[Path]:
     return files
 
 
-def has_work(worktree: Path) -> bool:
-    """이 저장소에 Python 프로필이 돌릴 것이 있는지 (7.7): 의존성 파일이나 Python 파일. 이름만 보고
-    내용은 읽지 않는다."""
-    if dependency_files(worktree):
-        return True
-    for _, dirs, files in os.walk(worktree):
-        dirs[:] = [d for d in dirs if d != ".git"]
-        if any(name.endswith(PYTHON_SUFFIXES) for name in files):
-            return True
-    return False
-
-
 def cache_key(worktree: Path, image: Image, runtime_version: str) -> str:
     """의존성 파일 내용 + 이미지 id + 런타임 버전 + 검사 도구 버전 + 설치 방법 버전."""
     h = hashlib.sha256()
@@ -411,6 +399,16 @@ def pythonpath_for(worktree: Path) -> str:
     return "/work/src:/work" if (worktree / "src").is_dir() else "/work"
 
 
+def shell_env(worktree: Path) -> dict[str, str]:
+    """모델이 이 방법의 컨테이너에서 명령을 돌릴 때의 환경 변수. python과 pytest가 PATH에 있다."""
+    return {
+        "PATH": f"{VENV_IN_CONTAINER}/bin:{PurePosixPath(PYTHON_IN_CONTAINER).parent}:"
+        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "PYTHONPATH": pythonpath_for(worktree),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+
+
 def pytest_argv(*, contexts: bool = False) -> list[str]:
     """contexts면 줄마다 실행한 테스트를 coverage.json에 남긴다(`--cov-context=test`)."""
     extra = ["--cov-context=test", f"--cov-report=json:{COVERAGE_JSON}"] if contexts else []
@@ -484,7 +482,8 @@ def _pytest_verdict(exit_code: int | None, report: TestReport | None) -> tuple[T
     if report is not None and exit_code == 0:
         return "passed", ""
     if report is not None and exit_code in PYTEST_FAILED:
-        return "failed", ""
+        why = nothing_ran(report)
+        return ("unrunnable", why) if why else ("failed", "")
     if exit_code in _PYTEST_UNRUNNABLE_WHY:
         return "unrunnable", _PYTEST_UNRUNNABLE_WHY[exit_code]
     if report is None:

@@ -17,7 +17,7 @@
 import logging
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Final, Literal
 
@@ -31,6 +31,7 @@ from app.worker.config.repo_config_pure import RepoConfig, call_limits
 from app.worker.core.bundle_pure import FEEDBACK_BUNDLE
 from app.worker.core.rule_pure import Rule
 from app.worker.deps import Deps
+from app.worker.env.use_pure import EnvRef
 from app.worker.feedback import feedback_triage
 from app.worker.feedback.feedback_pure import Item, flat_item, thread_item, unhandled
 from app.worker.feedback.feedback_report_pure import (
@@ -272,7 +273,8 @@ def fix_accepted(
         ctx.base = base_config.load(
             co.path, work.base_sha, ctx.max_memory_gb, default_model=ctx.default_model
         )
-        run = graph.pr_tests(ctx, work)
+        env = graph.environment_for(ctx, {**checked, "job": work})
+        run = graph.pr_tests(ctx, work, env=env)
         if run.cancelled:
             return None
         gap = safety_gap(SafetyNet.of(run))
@@ -283,7 +285,7 @@ def fix_accepted(
         violations = list(python.annotate_coverage(violations, run.coverage_xml, co.path))
         found = feedback_found(base, violations, new_rules)
         picked = Picked(tuple(violations), ())
-        outcome = _write_fix(ctx, work, deps, found, picked, run, base, len(accepted))
+        outcome = _write_fix(ctx, work, deps, found, picked, run, env, base, len(accepted))
         if outcome is None:
             return None
         if not outcome.ready:
@@ -307,7 +309,7 @@ def fix_accepted(
 
 
 def _write_fix(ctx: graph.FlowContext, work: PRJob, deps: Deps, found: Found, picked: Picked,
-               run: TestRun, base: Found | None, count: int):  # fmt: skip
+               run: TestRun, env: EnvRef, base: Found | None, count: int):  # fmt: skip
     """`model_fix.fix_violations`를 부르고 시도를 저장한다. 규칙 재검사는 같은 커밋의 규칙 검사가
     채택한 검사기로 한다(그 결과가 없으면 돌릴 검사기가 없다)."""
     store, settings = deps.store, ctx.base.repo
@@ -326,16 +328,18 @@ def _write_fix(ctx: graph.FlowContext, work: PRJob, deps: Deps, found: Found, pi
     tools = model_fix.FixTools(
         run_model=deps.backend.fix, unavailable=fix_unavailable(deps.backend), recheck=recheck,
         rules_rechecked=sum(1 for c in checks if isinstance(c, Checked)),
-        run_suite=lambda generated, files: graph.pr_suite(ctx, work, generated, files),
+        run_suite=lambda generated, files: graph.pr_suite(ctx, work, generated, files, env),
         is_stale=lambda: store.is_stale(work), secrets=proposal.pipeline_secrets(),
     )  # fmt: skip
     notes = model_fix.notes_for(found, picked, ctx.worktree)
-    outcome = model_fix.fix_violations(
-        found, picked, worktree=ctx.worktree, merge_base=ctx.merge_base, test_before=run,
-        store=store, budget=_budget(deps, work, settings).with_targets(count),
-        models=settings.model, max_attempts=settings.fix.max_retries, tools=tools,
-        generation=store.call_grants(work.repo, work.pr_number), note=FIX_NOTE,
-    )  # fmt: skip
+    with graph.shell_for(ctx, work, env) as command:
+        outcome = model_fix.fix_violations(
+            found, picked, worktree=ctx.worktree, merge_base=ctx.merge_base, test_before=run,
+            store=store, budget=_budget(deps, work, settings).with_targets(count),
+            models=settings.model, max_attempts=settings.fix.max_retries,
+            tools=replace(tools, command=command),
+            generation=store.call_grants(work.repo, work.pr_number), note=FIX_NOTE,
+        )  # fmt: skip
     if outcome is None:
         return None
     return model_fix.save_attempt(

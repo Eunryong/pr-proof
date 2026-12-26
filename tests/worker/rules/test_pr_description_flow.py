@@ -2,7 +2,7 @@
 상태의 `pr_description`과 결과 코멘트의 "PR 설명:" 줄로 나오고, `.pipeline.yaml`로 끌 수 있다.
 
 실제 git 체크아웃(로컬 원격), 실제 SQLite. 테스트 실행과 GitHub만 가짜다. 모델은 부르지 않는 경우만
-본다(설명이 빔, 호출 상한). 모델을 부르는 경우는 test_pr_description_real_cli.py가 본다.
+본다(설명이 빔, 호출 상한). 모델을 부르는 경우는 test_pr_description_real_model.py가 본다.
 """
 
 from dataclasses import replace
@@ -49,7 +49,7 @@ def _run(env, tmp_path: Path, config: RepoConfig, *, title: str, body: str = "")
 def test_empty_description_is_shown_without_a_model_call(doc_env, tmp_path: Path) -> None:  # noqa: F811
     state = _run(doc_env, tmp_path, RepoConfig(), title="PR 제목")
     assert state["pr_description"].status == "empty" and "test_run" in state
-    assert "**PR 설명:** 설명이 비어 있어 견주지 못했습니다." in bodies(doc_env["gh"])[-1]
+    assert "⚠️ PR 설명이 비어 있음" in bodies(doc_env["gh"])[-1]
 
 
 def test_call_cap_says_it_could_not_compare(doc_env, tmp_path: Path) -> None:  # noqa: F811
@@ -58,7 +58,7 @@ def test_call_cap_says_it_could_not_compare(doc_env, tmp_path: Path) -> None:  #
     d = state["pr_description"]
     assert (d.status, d.gap, d.files) == ("unchecked", "cap", 1)
     body = bodies(doc_env["gh"])[-1]
-    assert "**PR 설명:** 견주지 못했습니다 (모델 호출 상한에 걸림)." in body
+    assert "⚠️ PR 설명을 확인하지 못함: 모델 호출 상한" in body
 
 
 def test_pipeline_yaml_turns_it_off(doc_env, tmp_path: Path) -> None:  # noqa: F811

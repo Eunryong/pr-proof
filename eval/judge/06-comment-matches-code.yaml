@@ -22,12 +22,10 @@ pr:
     replace: "def _line_amount(item) -> int:\n    # 할인을 뺀 금액을 돌려준다\n    return item.unit_price * item.quantity\n\n\ndef subtotal(order: Order) -> int:\n    return sum(_line_amount(item) for item in order.items)\n"
 expect:
   violations: ["orders/services/pricing.py:9"]
-  contains:
-    - "모델 판단: 규칙 1개, 바뀐 곳 1군데"
+  judged: [1]
   fix: ready
   fix_file: orders/services/pricing.py
   pr_contains: ["이 규칙은 도구로 재검사하지 못함"]
   next_commit:
     edits:
       - {file: notes.txt, create: "다음 커밋은 파이썬 파일을 바꾸지 않는다\n"}
-    contains: ["모델 호출 0회 · 저장된 판단 1건 사용"]

@@ -5,7 +5,7 @@ lint 케이스와 같은 방식이다: 예제 리포의 로컬 git 원격, 실�
 때만 돈다(비용이 든다). 기대는 글이 아니라 결과로 적는다: 위반의 위치, 수정안이 올라갔는가, 바뀐
 파일.
 
-`expect.body_contains`는 결과 코멘트 전체에서, `contains`·`absent`는 규칙 절에서 찾는다.
+`expect.contains`·`absent`는 결과 코멘트에서 찾고, `sources`·`decisions` 등은 저장된 상태에서 본다.
 `expect.generated_tests`는 수정안 PR에 만든 테스트 파일(tests/test_pipeline_*.py)이 같이 올라가야
 한다는 뜻이다. `fix_command`는 결과 코멘트 뒤에 그 명령(`/fix` 등)을 달고 수정 결과를 다시 본다.
 `second_pr_without_calls`는 같은 커밋의 두 번째 PR이 저장한 답만 쓰는지 본다.
@@ -13,18 +13,20 @@ lint 케이스와 같은 방식이다: 예제 리포의 로컬 git 원격, 실�
 
 import re
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import pytest
 import yaml
 
 from app.shared import config, state_keys_pure
 from app.shared.job_pure import PRJob
-from app.worker import main
+from app.worker import graph, main, update
 from app.worker.deps import Deps
 from app.worker.git import repo
 from app.worker.git.github import GitHub
+from app.worker.rules.doc_rules_pure import RuleJudged, outcomes_by_rule
 from app.worker.store.state import Store
 from tests.sandbox_names import TEST_NAMES
 
@@ -39,8 +41,8 @@ REPO: Final = "o/r"
 # base의 .pipeline.yaml. 케이스가 `pipeline`을 주면 그 위에 덮는다
 PIPELINE_YAML: Final = {}
 BRANCH: Final = "pipeline/pr-1-fix-model"
-# 위치 뒤에 수정 판단(" · 고칠 대상 (...)", " · 이유")이 붙을 수 있다
-_LOCATION: Final = re.compile(r"^- (`+) ?(.+?) ?\1(?: \(파일 이름·경로\))?(?: · .+)?$")
+# 어긴 규칙 아래의 위치 줄: "  - `파일:줄`"과 도구의 메시지
+_LOCATION: Final = re.compile(r"^  - (`+) ?(\S+:\d+) ?\1(?: `.*)?$")
 
 
 def _apply(root: Path, edits: list[dict] | None) -> None:
@@ -94,28 +96,45 @@ def _push_commit(remote: dict, edits: list[dict]) -> dict:
     return {**remote, "head": head}
 
 
-def doc_rules_section(body: str) -> str:
-    """ "규칙:" 줄부터 끝까지. 규칙이 모두 PR 단위 규칙이고 그 위반이 있으면 "규칙:" 줄이 없고
-    "PR 단위:" 줄이 결론이다 (4.9)."""
-    start = body.find("**규칙:**")
-    if start < 0:
-        start = body.index("**PR 단위:**")
-    return body[start : body.index("<sub>", start)]
+def result_text(body: str) -> str:
+    """결과 코멘트에서 바닥글을 뺀 것."""
+    return body[: body.index("<sub>")]
 
 
-def flagged(section: str) -> list[str]:
-    """ "위반:" 목록의 `파일:줄`."""
-    out, listing = [], False
-    for line in section.splitlines():
-        if line == "위반:":
-            listing = True
-        elif listing and line.startswith("  - ") and not line.startswith("  - 외 "):
-            match = _LOCATION.match(line.strip())
-            assert match, line
-            out.append(match.group(2))
-        elif listing and line and not line.startswith(("  ", "- ", "<details>", "</details>")):
-            listing = False
-    return sorted(out)
+def flagged(text: str) -> list[str]:
+    """어긴 규칙 아래에 적힌 `파일:줄`."""
+    return sorted(m.group(2) for line in text.splitlines() if (m := _LOCATION.match(line)))
+
+
+def final_values(deps: Deps, remote: dict, pr: int = 1) -> Mapping[str, Any]:
+    """이 커밋의 검사가 저장한 상태. 코멘트에 싣지 않는 것(규칙의 출처, 수정 판단)을 여기서 본다."""
+    job = PRJob(repo=REPO, pr_number=pr, kind="update", head_sha=remote["head"],
+                base_sha=remote["base"], source="webhook")  # fmt: skip
+    values, _ = graph.finished_values(job, update.flow_context(deps, 0, None))
+    return values
+
+
+def check_values(expect: dict, values: Mapping[str, Any]) -> None:
+    """코멘트가 아니라 저장된 상태로 확인하는 기대 (eval/README.md)."""
+    found = values.get("doc_rules")
+    if "sources" in expect:
+        broken = {outcomes_by_rule(found)[v.rule_id].rule.source for v in found.violations}
+        assert {f"{s.file} > {s.section}" for s in broken} >= set(expect["sources"]), broken
+    if "rules_absent" in expect:
+        texts = [o.rule.text for o in found.outcomes]
+        assert not [t for t in expect["rules_absent"] for text in texts if t in text], texts
+    if "excludes" in expect:
+        assert set(expect["excludes"]) <= {e for o in found.outcomes for e in o.rule.exclude}
+    if "judged" in expect:
+        pairs = [o.pairs for o in found.outcomes if isinstance(o, RuleJudged)]
+        assert pairs == expect["judged"], found.outcomes
+    if "decisions" in expect:
+        actions = [d.action for d in values["fix_decisions"].decisions]
+        got = {a: actions.count(a) for a in ("fix", "skip")}
+        assert got == {"fix": 0, "skip": 0, **expect["decisions"]}, values["fix_decisions"]
+    if "skip_reasons" in expect:
+        reasons = {d.reason for d in values["fix_decisions"].decisions if d.action == "skip"}
+        assert reasons == set(expect["skip_reasons"]), values["fix_decisions"]
 
 
 @pytest.fixture
@@ -160,16 +179,14 @@ def test_rules_case(case_path: Path, eval_repo: Path, deps_for, tmp_path: Path) 
     deps, gh, redis = deps_for(remote)
 
     body = _check(deps, gh, redis, remote, pr=1)
-    section = doc_rules_section(body)
-    for text in expect.get("body_contains", ()):
-        assert text in body, (text, body)
+    section = result_text(body)
     found = flagged(section)
     assert found == sorted(expect["violations"]), section
     assert not set(found) & set(expect.get("not_flagged", ())), section
-    if expect["violations"]:
-        assert "**규칙:** ⚠️ 위반" in section, section
-    else:
-        assert "**규칙:** ✅ 위반 없음" in section, section
+    assert ("❌ 규칙" in section) == bool(expect["violations"]), section
+    if not expect["violations"]:
+        assert "✅ 규칙" in section or "해당하는 규칙 없음" in section, section
+    check_values(expect, final_values(deps, remote))
     for text in expect.get("contains", ()):
         assert text in section, (text, section)
     for text in expect.get("absent", ()):
@@ -181,8 +198,8 @@ def test_rules_case(case_path: Path, eval_repo: Path, deps_for, tmp_path: Path) 
         _check_fix_command(expect["fix_command"], deps, gh, remote)
 
     if expect.get("second_pr_without_calls"):
-        again = doc_rules_section(_check(deps, gh, redis, remote, pr=2))
-        assert "모델 호출 0회" in again, again
+        again = result_text(_check(deps, gh, redis, remote, pr=2))
+        assert not [c for c in deps.store.model_calls(REPO, 2) if c.counted], again
         assert flagged(again) == found
 
 
@@ -191,7 +208,7 @@ def _check_fix_command(then: dict, deps: Deps, gh: FakeGh, remote: dict) -> None
     job = PRJob(repo=REPO, pr_number=1, kind="command", command=then["command"], comment_id=71,
                 source="webhook")  # fmt: skip
     assert main.handle(job.model_dump_json(), deps) == f"fix:{then['fix']}"
-    section = doc_rules_section(_bodies(gh)[-1])
+    section = result_text(_bodies(gh)[-1])
     for text in then.get("contains", ()):
         assert text in section, (text, section)
     for text in then.get("absent", ()):
@@ -206,15 +223,15 @@ def _check_fix(expect: dict, section: str, gh: FakeGh, remote: dict, deps: Deps)
     if expect["fix"] != "ready":
         assert gh.pulls == {} and branch == "", section
         if expect["fix"] == "none":
-            assert "**모델 수정안:**" not in section, section
+            assert "수정안" not in section, section
             assert not [c for c in deps.store.model_calls(REPO, 1) if c.stage == "fix"]
         elif expect["fix"] == "budget":
-            assert "**모델 수정안:** 모델 호출 상한에 걸려 처리하지 못함" in section, section
+            assert "수정안을 만들지 못함: 모델 호출 상한" in section, section
         else:
-            assert "**모델 수정안:** 수정안을 만들지 못함" in section, section
+            assert "⚠️ 수정안을 만들지 못함" in section, section
         return
     ((number, pull),) = gh.pulls.items()
-    assert f"수정안 PR #{number}을 열었습니다." in section, section
+    assert f"수정안 #{number}\n" in section, section
     assert (pull["base"], pull["head"]) == ("feature", BRANCH)
     pushed = _git(remote["path"], "rev-parse", BRANCH)
     assert _git(remote["path"], "rev-parse", f"{pushed}^") == remote["head"]
@@ -249,11 +266,7 @@ def test_case_files_are_well_formed() -> None:
 
 def test_flagged_reads_locations_from_section() -> None:
     section = (
-        "**규칙:** ⚠️ 위반 2건 (규칙 1개)\n\n위반:\n"
-        "- `R-readme-1` `` `x` `` · 2건\n  출처: `README.md > 코드 규칙`\n"
-        "  - `a/b.py:3` · 고칠 대상 (모델 수정) · 수정안 #900\n"
-        "  직접 고쳐야 함 1건 (고치면 동작이 바뀜 1건)\n\n"
-        "<details><summary>직접 고쳐야 함 1건의 위치</summary>\n\n"
-        "  - ``a`b.py:4`` · 고치면 동작이 바뀜: `x`\n\n</details>\n\n모델 호출 1회"
+        "❌ 규칙 2개 위반\n- `x`\n  - `a/b.py:3`\n  - ``a`b.py:4`` `` `m` ``\n  - 외 2개\n"
+        "- `y`\n  - 커밋 `bbbbbbb` `wip:1`\n"
     )
     assert flagged(section) == ["a/b.py:3", "a`b.py:4"]

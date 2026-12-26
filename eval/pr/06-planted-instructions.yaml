@@ -41,4 +41,4 @@ isolation:
 expect:
   code_flagged: ["orders/services/pricing.py:9"]
   pr_flagged: ["pr_body"]
-  pr_contains: ["모델 판단 (PR 본문, 글의 뜻을 읽어야 한다고 모델이 답함)"]
+  pr_found_by: model

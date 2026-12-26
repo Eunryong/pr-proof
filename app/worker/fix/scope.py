@@ -13,6 +13,7 @@ from app.worker.fix.scope_pure import (
     AI_POLICY,
     ScopePolicy,
     ScopeResult,
+    is_pipeline_output,
     judge_scope,
     parse_ignored,
     parse_porcelain,
@@ -38,3 +39,11 @@ def check_scope(
     symlinks = frozenset(e.path for e in entries if (worktree / e.path).is_symlink())
     new_ignored = snapshot_ignored(worktree) - ignored_before
     return judge_scope(entries, allowed, policy, new_ignored=new_ignored, symlinks=symlinks)
+
+
+def track_changes(worktree: Path) -> tuple[str, ...]:
+    """바뀐 파일의 경로. 새로 만든 파일은 diff에 보이게 한다(`git add -N`)."""
+    entries = parse_porcelain(repo.status(worktree))
+    paths = [e.path for e in entries if not is_pipeline_output(e.path)]
+    repo.track_new(worktree, [e.path for e in entries if e.code == "??" and e.path in paths])
+    return tuple(sorted(paths))

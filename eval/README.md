@@ -47,11 +47,17 @@ pipeline: {}             # (선택) base의 .pipeline.yaml에 더할 값
 base: [...]              # (선택) base 커밋의 변경. 형식은 위와 같고 create: 내용으로 새 파일을 만든다
 pr: [...]
 expect:
-  violations: [파일:줄, ...]   # 문서 규칙 절의 위반 목록과 정확히 같아야 한다
+  violations: [파일:줄, ...]   # 코멘트에 적힌 위반과 정확히 같아야 한다
   not_flagged: [파일:줄, ...]  # 잡히면 안 되는 바뀐 줄
-  contains: [...]              # 문서 규칙 절에 있어야 할 글
+  contains: [...]              # 결과 코멘트에 있어야 할 글
   absent: [...]                # 없어야 할 글
-  body_contains: [...]         # 결과 코멘트 전체("설정:" 포함)에 있어야 할 글
+  # 아래 여섯은 코멘트가 아니라 저장된 검사 상태로 본다 (test_rules_cases.check_values)
+  sources: [문서 > 절, ...]    # 어긴 규칙의 출처
+  rules_absent: [...]          # 읽은 규칙의 글에 없어야 할 글
+  excludes: [경로 패턴, ...]   # 규칙이 빼는 경로
+  judged: [수, ...]            # 모델이 판단한 규칙마다 바뀐 곳의 수
+  decisions: {fix: 수, skip: 수}  # 수정 판단
+  skip_reasons: [...]          # 고치지 않기로 한 까닭 (fix_decision_pure.SkipReason)
   second_pr_without_calls: true  # 같은 base의 두 번째 PR은 모델 호출 0회
   fix: ready               # (선택) ready | failed | budget | none (budget: 호출 상한, none: 부르지 않음)
   fix_file: 경로           # ready일 때 수정안 브랜치에서 바뀐, 위반이 있는 파일
@@ -63,6 +69,6 @@ expect:
   fix_command:             # (선택) 결과 코멘트 뒤에 명령을 달고 다시 본다
     command: /fix
     fix: ready             # 그 뒤의 수정 결과. fix_file 등 위와 같은 키를 쓴다
-    contains: [...]        # 그 뒤 문서 규칙 절에 있어야 할 글
+    contains: [...]        # 그 뒤 결과 코멘트에 있어야 할 글
     absent: [...]
 ```

@@ -17,6 +17,5 @@ expect:
     - orders/services/pricing.py:31
     - orders/services/pricing.py:35
     - tests/test_pricing.py:44
-  contains:
-    - 퍼센트 계산의 `100`은 예외다
-    - "범위 추정: `tests/**` 제외 (문서에 범위 없음)"
+  contains: [퍼센트 계산의 `100`은 예외다]
+  excludes: ["tests/**"]

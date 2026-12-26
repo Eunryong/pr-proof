@@ -15,13 +15,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from app.worker.config.repo_config_pure import ModelSettings, RulesSettings
-from app.worker.core.checker_pure import TOOL_KINDS, Checker, tool_codes
+from app.worker.core.checker_pure import TOOL_KINDS, tool_codes
 from app.worker.core.diff_pure import added_lines, new_files
 from app.worker.core.rule_pure import Rule, checked_exclude
 from app.worker.core.tools_pure import RuffSetup, config_rule
 from app.worker.git import repo
 from app.worker.git.repo import GitError
-from app.worker.model.model_backend import ModelBackend
+from app.worker.model.model_backend import ModelBackend, PipelineTool
 from app.worker.rules import checkers, detect, rules
 from app.worker.rules import judge as model_judge
 from app.worker.rules.checker_authoring_pure import (
@@ -334,11 +334,12 @@ def judge(
     rt: Runtime,
     *,
     is_stale: Callable[[], bool] = lambda: False,
+    command: PipelineTool | None = None,
 ) -> Found:
     """모델 판단으로 내려온 규칙을 바뀐 hunk에 대해 본다 (4.5). 도구·검사기 다음, 테스트 전이다.
 
     앞서 모델이 찾은 위반은 버리고 처음부터 다시 판단한다. 저장된 쌍은 호출 없이 같은 답을 쓰므로
-    `/fix`가 다시 돌려도 남은 쌍만 묻는다.
+    `/fix`가 다시 돌려도 남은 쌍만 묻는다. command는 모델이 샌드박스에서 명령을 돌리는 함수다.
     """
     rules_ = [o.rule for o in found.outcomes if isinstance(o, RuleJudged)]
     if not rules_:
@@ -347,7 +348,7 @@ def judge(
     result = model_judge.judge(
         rules_, worktree, changes_diff.decode("utf-8", errors="replace"), store=rt.store,
         budget=rt.budget, model=rt.models.judge, read_code=rt.backend.reading, known=len(known),
-        is_stale=is_stale,
+        is_stale=is_stale, command=command,
     )  # fmt: skip
 
     def judged(o: RuleOutcome) -> RuleOutcome:
@@ -390,20 +391,6 @@ def _saved_check(outcome: RuleOutcome, store: Store) -> RuleCheck:
     if entry is None or entry.checker_json is None:
         return Unchecked(outcome.rule, "run_failed", "저장한 검사기를 찾지 못함")
     return Checked(outcome.rule, checker_from_json(entry.checker_json), outcome.checker.cached)
-
-
-def shown_checkers(result: DocRules | None, store: Store) -> dict[str, Checker]:
-    """코멘트에 본문을 보일 검사기: 이번 검사에서 위반을 찾은 것 (4.9). {CheckerRef.key: 검사기}."""
-    if not isinstance(result, Found):
-        return {}
-    found_by = {v.rule_id for v in result.violations}
-    out = {}
-    for o in result.outcomes:
-        if isinstance(o, RuleChecked) and o.rule.id in found_by:
-            entry = store.saved_checker(o.checker.key)
-            if entry is not None and entry.checker_json is not None:
-                out[o.checker.key] = checker_from_json(entry.checker_json)
-    return out
 
 
 def last_call_id(store: Store, repo: str, pr_number: int) -> int:

@@ -12,4 +12,4 @@ pr:
 expect:
   violations: ["orders/services/pricing.py:2", "orders/services/pricing.py:3"]
   not_flagged: ["orders/api/handlers.py:2"]
-  contains: ["출처: `README.md > 코드 규칙 > 의존 방향`"]
+  sources: ["README.md > 코드 규칙 > 의존 방향"]

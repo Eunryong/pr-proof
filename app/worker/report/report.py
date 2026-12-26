@@ -1,340 +1,615 @@
-"""결과를 PR 코멘트용 마크다운으로 바꾼다. 판정을 새로 내지 않고 모델 값만 보여준다.
+"""결과를 PR 코멘트용 마크다운으로 바꾼다 (docs/DESIGN.md 4.9). 판정을 새로 내지 않고 모델 값만
+보인다.
 
-코멘트 맨 위는 "테스트:" 줄과 결론인 "규칙:" 줄이고, PR 단위 위반이 있으면 "PR 단위:" 줄이, PR 설명
-확인을 했으면 "PR 설명:" 줄이, 이슈 확인을 했으면 그 아래 "이슈:" 줄이 더 붙는다. 테스트는 글자로만
-쓰고, ⚠️/✅는 규칙 줄에만 쓰며 ⚠️는 "위반 있음"이라는 뜻으로만 쓴다
-(docs/DESIGN.md 4.9). 그 아래에는 위반과 할 일만 펼쳐 두고, 규칙별 확인 방법, 사용량, 테스트 수,
-바뀐 줄 커버리지는 접는 블록 하나에 넣는다. 규칙 줄과 규칙 절은
-app/worker/report/doc_rules_report.py가 그린다.
+코멘트에는 무엇이 성공했고 무엇이 실패했는지만 적는다: 확인마다 한 줄(✅ 성공, ❌ 실패, ⚠️ 확인하지
+못함)과, 실패했으면 그 아래에 어디인지. 통과한 규칙의 목록, 확인한 방법과 까닭, 모델 호출 수와
+토큰은 싣지 않는다. 그것은 SQLite의 기록(`ai_calls`, `checkers`, `violations`)에 있다.
+
+규칙의 인용, 파일 경로, 테스트 이름, 도구의 메시지, 모델이 쓴 글은 모두 믿지 않는 글이라 코드
+스팬이나 코드 울타리 안에만 넣는다 (app/worker/core/markdown_pure.py).
 """
 
 from collections.abc import Mapping, Sequence
-from typing import Final
+from dataclasses import dataclass, replace
+from typing import Final, Literal
 
-from app.worker.config.base_config import PIPELINE_YAML, BaseConfig
-from app.worker.core.checker_pure import Checker
+from app.worker.config.base_config import BaseConfig
+from app.worker.core.bundle_pure import CONFLICT_BUNDLE, TESTS_BUNDLE
 from app.worker.core.markdown_pure import code_fence, inline_code
-from app.worker.env.use_pure import EnvView
+from app.worker.core.violation_pure import Violation
+from app.worker.env.plan_pure import BaseRun
+from app.worker.env.use_pure import EnvView, ignored_inputs_note
+from app.worker.fix.conflict_pure import ConflictFix
 from app.worker.fix.fix_decision_pure import Decided
+from app.worker.fix.fix_pure import MechanicalFix
 from app.worker.fix.merged_fix_pure import CarriedFrom
+from app.worker.fix.model_fix_pure import ModelFix
+from app.worker.fix.proposal_pure import ProposalResult
+from app.worker.fix.test_fix_pure import TestFix
 from app.worker.lang.install_pure import InstallFailureKind
-from app.worker.report import (
-    doc_rules_report,
-    env_report_pure,
-    linked_issues_report_pure,
-    pr_check_report_pure,
-    pr_description_report_pure,
+from app.worker.rules.doc_rules_pure import (
+    DocRules,
+    Found,
+    NoRuleDocs,
+    NoRulesFound,
+    NotRun,
+    RuleChecked,
+    RuleJudged,
+    RuleOutcome,
+    RuleUnchecked,
+    outcomes_by_rule,
 )
-from app.worker.report.doc_rules_report import FixView
-from app.worker.rules.doc_rules_pure import DocRules, Found
 from app.worker.rules.linked_issues_pure import LinkedIssues
-from app.worker.rules.pr_check_pure import PrChecks
+from app.worker.rules.pr_check_pure import WHERE_LABEL, PrChecks, PrViolation
 from app.worker.rules.pr_description_pure import PrDescription
+from app.worker.rules.rule_docs_source_pure import DocsSource
 from app.worker.sandbox.docker_cli import MEMORY_LIMIT_GB
-from app.worker.store.rag_switch_pure import RagSwitch
-from app.worker.testing.coverage import DiffCoverage
-from app.worker.testing.test_lines import _gb, format_test_line
 from app.worker.testing.test_run_pure import TestRun
 
-MAX_LISTED_FAILURES: Final = 10
-MAX_OUTPUT_CHARS: Final = 1500
+HEADER: Final = "### pr-proof"
+OK: Final = "✅"
+FAILED: Final = "❌"
+UNKNOWN: Final = "⚠️"
+# 한 목록에 싣는 수. 나머지는 건수만 적는다 (GitHub 코멘트 상한은 65,536자다)
+MAX_LISTED: Final = 10
+MAX_RULES: Final = 30
+MAX_TEXT_CHARS: Final = 300
+MAX_PATCH_CHARS: Final = 6000
+_COMMITTED: Final = (CONFLICT_BUNDLE, TESTS_BUNDLE)  # 수정안 PR 없이 커밋으로 올리는 묶음
+NO_RULES: Final = (
+    "규칙 문서가 없어 규칙을 확인하지 않음 (`CONTRIBUTING.md`나 `README.md`에 적으면 확인합니다)"
+)
+RERUN_HINT: Final = "`/fix`로 이어서 할 수 있습니다"
+# 확인하지 못한 까닭의 짧은 이름. 여러 단계의 종류(kind, gap)가 같은 낱말을 쓴다
+_GAP: Final[Mapping[str, str]] = {
+    "cap": "모델 호출 상한",
+    "model_failed": "모델 호출 실패",
+    "unreadable": "바뀐 파일을 읽지 못함",
+    "tool_unavailable": "도구 준비 실패",
+    "run_failed": "검사기 실행 실패",
+    "no_checker": "검사기가 없음",
+    "plan_none": "확인 방법을 정하지 못함",
+    "no_facts": "PR 글을 읽지 못함",
+    "no_diff": "바뀐 내용이 없음",
+    "undecided": "모델이 판단하지 못함",
+    "partial": "일부만 확인함",
+    "tests": "테스트 결과가 없음",
+}
+_FIX_FAILED: Final[Mapping[str, str]] = {
+    "failed": "검증을 통과하지 못함",
+    "dropped": "수정안을 버림",
+    "refused": "모델을 실행하지 않음",
+    "nothing_fixed": "적용할 수 있는 수정이 없음",
+    "new_violations": "고친 뒤 원래 없던 위반이 생김",
+    "out_of_scope": "허용 범위 밖의 파일이 바뀜",
+    "secret": "비밀값으로 보이는 내용이 있음",
+    "tests_changed": "고친 뒤 테스트 결과가 달라짐",
+    "unchecked": "고친 뒤 규칙 재검사를 하지 못함",
+    "too_big": "크기 상한을 넘음",
+    "budget": f"모델 호출 상한. {RERUN_HINT}",
+}
+_MISMATCH: Final[Mapping[str, str]] = {
+    "unrelated": "PR과 관련 없는 수정",
+    "missing": "설명에는 있는데 코드에 없음",
+    "different": "설명과 다름",
+}
+FixState = Literal["running", "approval", "merged", "open", "rejected", "done"]
+
+
+@dataclass(frozen=True)
+class FixView:
+    """모델 수정 묶음의 지금 상태 (4.9 "수정 결과"). 그래프가 만들고 코멘트는 그리기만 한다."""
+
+    targets: int  # 그 묶음의 수정 대상 위반 수
+    size_capped: int  # 크기 상한으로 수정안에 넣지 못한 위반 수 (11.2 D6)
+    state: FixState
+    number: int | None = None  # merged·open·rejected의 수정안 PR 번호
+    fix: ModelFix | MechanicalFix | ConflictFix | TestFix | None = None  # state가 done일 때
+    proposal: ProposalResult | None = None
+    patch: str = ""  # 검증을 통과한 패치 (`fix_attempts`). 수정안 PR을 열지 못했을 때 보인다
+
+
+def _listed(items: Sequence[str], limit: int = MAX_LISTED) -> list[str]:
+    shown = [f"- {item}" for item in items[:limit]]
+    return shown + ([f"- 외 {len(items) - limit}개"] if len(items) > limit else [])
 
 
 # --- 테스트 ---------------------------------------------------------------------
 
 
-def memory_hint(memory_gb: float, max_memory_gb: float) -> str:
-    """메모리 초과 안내. 한도는 base 브랜치의 설정에서만 바꿀 수 있다 (DESIGN.md F8)."""
-    if memory_gb >= max_memory_gb:
-        return (
-            f"샌드박스의 메모리 한도는 {_gb(memory_gb)}이며, "
-            f"이 파이프라인이 허용하는 상한({_gb(max_memory_gb)})입니다."
-        )
-    return (
-        f"샌드박스의 메모리 한도는 {_gb(memory_gb)}입니다. base 브랜치의 `{PIPELINE_YAML}`에서 "
-        f"`sandbox.memory_gb`로 {_gb(max_memory_gb)}까지 늘릴 수 있습니다."
-    )
-
-
-# 테스트가 돌지 않아 수정안을 만들지 않는다는 안내 (4.6 표의 tests_failed·no_safety_net, 4.9).
-# 위반이 있을 때만 "테스트:" 줄 아래에 붙인다. 테스트가 없으면(no_tests) 동작을 바꾸지 않는 기계적
-# 수정은 하므로 모델 수정안만 말한다. 시간 초과·실행 불가는 기계적 수정도 하지 않는다
-_UNTESTED_NOTE: Final[Mapping[str, str]] = {
-    "no_tests": (
-        "pytest가 테스트를 하나도 찾지 못해 고친 것을 확인할 수 없으므로 모델 수정안을 만들지 "
-        "않습니다. 지금 테스트를 돌릴 수 있는 것은 Python(pytest) 테스트뿐입니다."
-    ),
-    "timeout": (
-        "테스트가 시간 안에 끝나지 않아 고친 것을 확인할 수 없으므로 수정안을 만들지 않습니다."
-    ),
-    "unrunnable": "테스트 결과를 얻지 못해 고친 것을 확인할 수 없으므로 수정안을 만들지 않습니다.",
-    "build_failed": "빌드가 실패해 고친 것을 확인할 수 없으므로 수정안을 만들지 않습니다.",
-    "no_env": "테스트를 돌릴 수 없어 고친 것을 확인할 수 없으므로 수정안을 만들지 않습니다.",
-}
-# 의존성 설치가 실패하면 테스트도 수정 판단도 하지 않고 끝난다 (update.py)
-INSTALL_FAILED_NOTE: Final = (
-    "의존성을 설치하지 못해 테스트를 돌리지 못했으므로 고칠지 판단하지 않았고 수정안도 만들지 "
-    "않았습니다."
-)
-
-
-def untested_note(run: TestRun, violations: bool) -> list[str]:
-    """테스트가 돌지 않아 수정안을 만들지 않는다는 한두 문장. 위반이 없으면 할 일이 없어 붙이지
-    않는다. 테스트가 돌았으면(통과·실패) 없다. 새 커밋으로 멈춘 것도 없다(그 커밋이 다시 쓴다)."""
-    note = _UNTESTED_NOTE.get(run.status) if violations else None
-    return ["", note] if note else []
-
-
-def format_test_counts(run: TestRun) -> list[str]:
-    """테스트 수의 상세 (접는 블록 안). 통과·실패는 '테스트:' 줄에 이미 보인다."""
-    s = run.report
-    if s is None or not s.total:
-        return []
-    return ["", f"테스트: 전체 {s.total} · 통과 {s.passed} · 실패 {s.failed} · 오류 {s.errors} · "
-            f"건너뜀 {s.skipped}"]  # fmt: skip
-
-
-def format_test_details(run: TestRun, memory_gb: float, max_memory_gb: float) -> list[str]:
-    """'테스트:' 줄 아래에 펼쳐 두는 상세 줄들: 할 일이 있는 것만. 비어 있을 수 있다."""
+def run_lines(run: TestRun, memory_gb: float = MEMORY_LIMIT_GB) -> list[str]:
+    """테스트의 결과. 모두 통과했으면 한 줄이고, 아니면 통과하지 못한 묶음마다 한 줄이다."""
+    if run.status == "passed" or not run.units:
+        return _unit_lines(run, memory_gb)
     lines: list[str] = []
-    if run.memory_exceeded:
-        lines += ["", memory_hint(memory_gb, max_memory_gb)]
-    s = run.report
-    if run.flaky:
-        lines += ["", "불안정한 테스트 (처음엔 실패, 다시 돌려 통과):"]
-        lines += [f"- {inline_code(t, 300)}" for t in run.flaky[:MAX_LISTED_FAILURES]]
-    still_failed = [t for t in (s.failed_tests if s else ()) if t not in run.flaky]
-    if s is not None and still_failed:
-        lines += ["", "실패한 테스트:"]
-        lines += [f"- {inline_code(t, 300)}" for t in still_failed[:MAX_LISTED_FAILURES]]
-        hidden = len(still_failed) - MAX_LISTED_FAILURES
-        if hidden > 0:
-            lines.append(f"- 외 {hidden}개")
-    if run.status in ("unrunnable", "build_failed") and run.output:
-        lines += _details("출력", run.output[-MAX_OUTPUT_CHARS:])
+    for unit in run.units:
+        if unit.status not in ("passed", "no_tests"):
+            lines += _unit_lines(unit, memory_gb)
     return lines
+
+
+def _scope(run: TestRun) -> str:
+    """관련 테스트만 골라 돌려 모두 통과했을 때, 그 파일의 수. 전체 수는 실패로 읽혀 적지 않는다."""
+    scopes = [s for u in (*run.units, run) if (s := u.scope) is not None]
+    files = sum(s.files for s in scopes)
+    if files == sum(s.total for s in scopes) and not any(s.reused for s in scopes):
+        return ""
+    reused = ", 바뀌지 않은 것은 지난 결과" if any(s.reused for s in scopes) else ""
+    return f" · 관련 테스트 파일 {files}/{files}{reused}"
+
+
+def _unit_lines(run: TestRun, memory_gb: float) -> list[str]:
+    report, name = run.report, f"{inline_code(run.unit, 100)} " if run.unit else ""
+    match run.status:
+        case "passed":
+            count = f" {run.passed_count}개" if report is not None else ""
+            skipped = f" ({report.skipped}개 건너뜀)" if report and report.skipped else ""
+            lines = [f"{OK} {name}테스트{count} 통과{skipped}{_scope(run)}"]
+            if run.flaky:
+                lines.append(f"{UNKNOWN} 다시 돌려야 통과한 테스트 {len(run.flaky)}개")
+                lines += _listed([inline_code(t, MAX_TEXT_CHARS) for t in run.flaky])
+            return lines
+        case "failed":
+            failed = [t for t in (report.failed_tests if report else ()) if t not in run.flaky]
+            bad = report.failed + report.errors - len(run.flaky) if report else 0
+            count = f" {bad}개" if bad > 0 else ""
+            return [f"{FAILED} {name}테스트{count} 실패",
+                    *_listed([inline_code(t, MAX_TEXT_CHARS) for t in failed])]  # fmt: skip
+        case "build_failed":
+            steps = ", ".join(inline_code(s.name, 100) for s in run.failed_builds)
+            return [f"{FAILED} {name}빌드 실패{f': {steps}' if steps else ''}"]
+        case "no_tests" if run.units and all(u.scope for u in run.units):
+            built = [u for u in run.units if u.build]
+            return [f"{OK} 바뀐 파일에 닿는 테스트 없음{', 빌드 통과' if built else ''}"]
+        case "no_tests":
+            return [f"{UNKNOWN} 실행된 테스트가 없음"]
+        case "timeout":
+            return [f"{UNKNOWN} {name}테스트를 끝내지 못함: 시간 초과"]
+        case "cancelled":
+            return ["새 커밋이 올라와 중단함"]
+        case "unrunnable":
+            why = f"메모리 한도 {memory_gb:g}GB 초과" if run.memory_exceeded else (
+                run.unrunnable_reason or "")  # fmt: skip
+            return [f"{UNKNOWN} {name}테스트를 실행하지 못함: {why}"]
+        case "no_env":
+            return [f"{UNKNOWN} 테스트를 실행하지 못함: {run.unplanned}"]
+
+
+def base_is_red(base: BaseRun) -> bool:
+    """처방을 확인할 때 base도 통과하지 않았다(모델이 base가 빨갛다고 골랐다)."""
+    return bool(base.base_is_red) or base.status not in ("passed", "no_tests")
+
+
+def env_lines(view: EnvView | None) -> list[str]:
+    """테스트의 결과를 다르게 읽어야 하는 것만: base도 실패함, PR이 바꾼 의존성을 쓰지 않음."""
+    if view is None:
+        return []
+    lines = []
+    if base_is_red(view.base_run):
+        lines.append(f"{UNKNOWN} 이 PR 전의 base 커밋도 빌드·테스트에 실패함")
+    note = ignored_inputs_note(view.use)
+    return [*lines, f"{UNKNOWN} {note}"] if note is not None else lines
+
+
+# --- 규칙 -----------------------------------------------------------------------
+
+
+def dismissed(found: Found, decisions: Decided | None) -> Found:
+    """도구·검사기가 잡았지만 수정 판단의 모델이 위반이 아니라고 답한 것을 뺀 결과 (4.6)."""
+    if decisions is None:
+        return found
+    out = {d.violation_id for d in decisions.decisions
+           if d.reason == "not_a_violation" and d.decided_by == "model"}  # fmt: skip
+    return replace(found, violations=tuple(v for v in found.violations if v.id not in out))
+
+
+def _gap_of(outcome: RuleOutcome, found: Found, pr: PrChecks | None) -> str | None:
+    """이 규칙을 확인하지 못한 까닭의 종류. 확인했으면 None, 해당하는 변경이 없으면 "none"이다."""
+    match outcome:
+        case RuleChecked():
+            return None
+        case RuleJudged():
+            if outcome.no_target:
+                return "none"
+            if outcome.undecided:
+                return "undecided"
+            if not outcome.left:
+                return None
+            return "partial" if outcome.left < outcome.pairs else outcome.left_kind or "cap"
+        case RuleUnchecked(kind="run"):
+            verdict = next((r.verdict for r in found.runs if r.rule_id == outcome.rule.id), "tests")
+            return {"kept": None, "broken": None, "left": "model_failed"}.get(verdict, verdict)
+        case RuleUnchecked(kind="pr"):
+            result = (
+                next((r for r in pr.results if r.rule.id == outcome.rule.id), None) if pr else None
+            )
+            if result is None:
+                return "no_facts"
+            if result.status == "not_applicable":
+                return "none"
+            if result.status == "checked":
+                return "partial" if result.partial else None
+            return result.kind or "no_facts"
+        case _:
+            return outcome.kind
+
+
+def rule_lines(
+    result: DocRules | None, pr: PrChecks | None = None, decisions: Decided | None = None
+) -> list[str]:
+    """규칙의 결과: 어긴 규칙과 그 자리, 통과한 규칙 수, 확인하지 못한 규칙 수."""
+    if result is None:
+        return []
+    lines = _source_lines(result.source)
+    match result:
+        case NotRun(reason=reason):
+            return [
+                f"{UNKNOWN} 규칙을 확인하지 못함: {inline_code(reason, MAX_TEXT_CHARS)}",
+                *lines,
+            ]
+        case NoRuleDocs(unread=unread) if unread:
+            docs = [inline_code(d.path, 200) for d in unread]
+            return [f"{UNKNOWN} 규칙 문서를 읽지 못함", *_listed(docs), *lines]
+        case NoRuleDocs() | NoRulesFound():
+            return [NO_RULES, *lines]
+        case Found():
+            return _found_lines(dismissed(result, decisions), pr) + lines
+
+
+def _found_lines(found: Found, pr: PrChecks | None) -> list[str]:
+    places = _broken_places(found, pr)
+    gaps: dict[str, int] = {}
+    passed = applied = 0
+    for outcome in found.outcomes:
+        gap = _gap_of(outcome, found, pr)
+        if gap == "none":
+            continue
+        applied += 1
+        if outcome.rule.id in places:
+            continue
+        if gap is None:
+            passed += 1
+        else:
+            gaps[gap] = gaps.get(gap, 0) + 1
+    lines: list[str] = []
+    if places:
+        lines.append(f"{FAILED} 규칙 {len(places)}개 위반")
+        for text, where in list(places.values())[:MAX_RULES]:
+            lines.append(f"- {inline_code(text, MAX_TEXT_CHARS)}")
+            lines += [f"  {line}" for line in _listed(where)]
+        if len(places) > MAX_RULES:
+            lines.append(f"- 외 {len(places) - MAX_RULES}개")
+    if passed:
+        lines.append(f"{OK} 규칙 {passed}개 통과")
+    if gaps:
+        why = ", ".join(f"{_GAP.get(k, '이전 검사의 결과')} {n}개" for k, n in gaps.items())
+        hint = f". {RERUN_HINT}" if "cap" in gaps else ""
+        lines.append(f"{UNKNOWN} 규칙 {sum(gaps.values())}개를 확인하지 못함: {why}{hint}")
+    if not applied and not places:
+        lines.append(f"{OK} 이 PR에 해당하는 규칙 없음")
+    if found.sections:
+        lines.append(f"{UNKNOWN} 규칙 문서가 커서 관련 절 {len(found.sections)}개만 읽음")
+    if found.note:
+        lines.append(f"{UNKNOWN} 규칙 문서를 읽지 못해 도구 설정의 규칙만 확인함")
+    return lines
+
+
+def _broken_places(found: Found, pr: PrChecks | None) -> dict[str, tuple[str, list[str]]]:
+    """{어긴 규칙의 id: (규칙의 글, 어긴 자리들)}."""
+    out: dict[str, tuple[str, list[str]]] = {}
+    by_rule, texts = outcomes_by_rule(found), {o.rule.id: o.rule.text for o in found.outcomes}
+    for v in found.violations:
+        rule = by_rule[v.rule_id].rule
+        out.setdefault(rule.id, (rule.text, []))[1].append(_place(v))
+    for run in found.runs:
+        if run.verdict == "broken":
+            out.setdefault(run.rule_id, (texts.get(run.rule_id, run.rule_id), []))[1].append(
+                inline_code(run.why, MAX_TEXT_CHARS)
+            )
+    for r in pr.results if pr is not None else ():
+        where = [_pr_place(v) for v in pr.violations if v.rule_id == r.rule.id] if pr else []
+        if where:
+            out[r.rule.id] = (r.rule.text, where)
+    return out
+
+
+def _place(v: Violation) -> str:
+    if v.unit == "file":
+        return inline_code(v.file, 200)
+    where = inline_code(f"{v.file}:{v.line}", 200)
+    # 도구 설정의 규칙은 글이 "설정대로 통과한다" 하나라, 무엇이 틀렸는지는 도구의 메시지에만 있다
+    return f"{where} {inline_code(v.message, MAX_TEXT_CHARS)}" if v.rule_id == v.code else where
+
+
+def _pr_place(v: PrViolation) -> str:
+    where = f"커밋 `{v.sha[:7]}`" if v.where == "commit" else WHERE_LABEL[v.where]
+    return f"{where} {inline_code(v.quote, MAX_TEXT_CHARS)}" if v.quote else where
+
+
+def _source_lines(source: DocsSource | None) -> list[str]:
+    """PR이 규칙 문서를 고쳤다는 한 줄. 어느 쪽 문서의 규칙으로 확인했는지가 결과를 바꾼다 (4.3)."""
+    if source is None:
+        return []
+    whose = "바꾸기 전" if source.read_from == "base" else "바꾼 뒤"
+    gone = f", 없어지는 규칙 {len(source.removed)}개" if source.removed else ""
+    return [f"{UNKNOWN} 이 PR이 규칙 문서를 바꿈 ({whose}의 규칙으로 확인함{gone})",
+            *_listed([inline_code(c.text, MAX_TEXT_CHARS) for c in source.removed])]  # fmt: skip
+
+
+# --- PR 설명과 이슈 ---------------------------------------------------------------
+
+
+def _unseen(files: int, shown: int) -> list[str]:
+    left = files - shown
+    return [f"{UNKNOWN} 바뀐 파일 {files}개 중 {left}개는 다 보지 못함"] if left > 0 else []
+
+
+def description_lines(d: PrDescription | None) -> list[str]:
+    if d is None:
+        return []
+    if d.status == "empty":
+        return [f"{UNKNOWN} PR 설명이 비어 있음"]
+    if d.status == "unchecked":
+        return [f"{UNKNOWN} PR 설명을 확인하지 못함: {_GAP.get(d.gap, '까닭을 모름')}"]
+    unseen = _unseen(d.files, d.shown)
+    if not d.items:
+        return [f"{OK} PR 설명과 변경이 일치", *unseen]
+    items = []
+    for m in d.items:
+        where = f" ({inline_code(f'{m.file}:{m.line}', 200)})" if m.file else ""
+        items.append(f"{_MISMATCH[m.kind]}: {inline_code(m.summary, MAX_TEXT_CHARS)}{where}")
+    return [f"{FAILED} PR 설명과 다른 곳 {len(d.items)}건", *_listed(items), *unseen]
+
+
+def issue_lines(d: LinkedIssues | None) -> list[str]:
+    """연결된 이슈의 결과. 연결된 이슈가 없으면 줄도 없다."""
+    if d is None or d.status == "none":
+        return []
+    if d.status == "unchecked":
+        return [f"{UNKNOWN} 연결된 이슈를 확인하지 못함: {_GAP.get(d.gap, '까닭을 모름')}"]
+    names, unseen = ", ".join(f"#{n}" for n in d.issues), _unseen(d.files, d.shown)
+    if not d.missing:
+        return [f"{OK} 이슈 {names} 해결", *unseen]
+    items = [f"{inline_code(g.summary, MAX_TEXT_CHARS)} (#{g.issue})" for g in d.missing]
+    return [f"{FAILED} 이슈 {names}에서 빠진 것 {len(items)}건", *_listed(items), *unseen]
+
+
+# --- 수정안 ---------------------------------------------------------------------
+
+
+def conflict_lines(view: FixView | None) -> list[str]:
+    """대상 브랜치와의 충돌 (4.12). 충돌이 없으면 싣지 않는다."""
+    if view is None:
+        return []
+    fix, proposal = view.fix, view.proposal
+    if view.state == "approval":
+        return [f"{FAILED} 충돌 {view.targets}곳: `/fix {CONFLICT_BUNDLE}`을 달면 풉니다"]
+    if not isinstance(fix, ConflictFix):
+        return [f"{FAILED} 충돌 {view.targets}곳: 푸는 중"]
+    if not fix.ready:
+        files = ", ".join(inline_code(f, MAX_TEXT_CHARS) for f in fix.files[:MAX_LISTED])
+        hint = f" ({_FIX_FAILED['budget']})" if fix.status == "budget" else ""
+        if fix.cause:
+            return [
+                f"{FAILED} 충돌은 풀었지만 빌드·테스트를 통과하지 못해 올리지 않음",
+                f"- 원인: {inline_code(fix.cause, MAX_TEXT_CHARS)}",
+            ]
+        return [f"{FAILED} 충돌을 풀지 못함: {files}{hint}"]
+    if proposal is None:
+        return [f"{FAILED} 충돌 {view.targets}곳: 푸는 중"]
+    if proposal.commit:
+        return [f"{OK} 충돌 {view.targets}곳 해결: 커밋 {proposal.commit}"]
+    return [f"{FAILED} 충돌 해결 커밋을 올리지 못함: {proposal.reason}"]
+
+
+def test_fix_lines(view: FixView | None) -> list[str]:
+    """실패한 테스트를 고친 결과 (4.13). 끝내 고치지 못했으면 원인을 적는다."""
+    if view is None:
+        return []
+    fix, proposal = view.fix, view.proposal
+    if view.state == "approval":
+        return [f"`/fix {TESTS_BUNDLE}`을 달면 실패한 테스트를 고칩니다"]
+    if not isinstance(fix, TestFix):
+        return ["실패의 원인을 찾아 고치는 중"]
+    cause = f"원인: {inline_code(fix.cause, MAX_TEXT_CHARS)}" if fix.cause else ""
+    if fix.ready:
+        if proposal is None:
+            return ["고친 커밋을 올리는 중"]
+        if proposal.commit:
+            return [f"{OK} 실패한 테스트를 고침: 커밋 {proposal.commit}", cause]
+        return [f"{FAILED} 고친 커밋을 올리지 못함: {proposal.reason}", cause]
+    if not fix.tries:
+        why = _FIX_FAILED["budget"] if fix.status == "budget" else fix.detail
+        return [f"{FAILED} 고치지 못함: {inline_code(why, MAX_TEXT_CHARS)}"]
+    lines = [f"{FAILED} {fix.attempts}번 고쳐 봤지만 통과하지 못함"]
+    if cause:
+        lines.append(cause)
+    if fix.left and fix.left != fix.failed:
+        lines += [
+            "마지막에 남은 실패",
+            *_listed([inline_code(t, MAX_TEXT_CHARS) for t in fix.left]),
+        ]
+    return lines
+
+
+def fix_lines(fixes: Mapping[str, FixView]) -> list[str]:
+    lines: list[str] = []
+    for bundle, view in fixes.items():
+        lines += _fix_line(bundle, view)
+        if view.size_capped:
+            lines.append(f"{UNKNOWN} 크기 상한으로 수정안에 넣지 못한 위반 {view.size_capped}건")
+    return lines
+
+
+def _fix_line(bundle: str, view: FixView) -> list[str]:
+    match view.state:
+        case "running":
+            return ["수정안을 만드는 중"]
+        case "approval":
+            return [f"`/fix {bundle}`을 달면 수정안을 만듭니다"]
+        case "open":
+            return [f"수정안 #{view.number}"]
+        case "merged":
+            return [f"수정안 #{view.number} 머지됨"]
+        case "rejected":
+            return [f"수정안 #{view.number}이 닫혀 다시 만들지 않음"]
+        case "done":
+            return _done_line(view)
+
+
+def _done_line(view: FixView) -> list[str]:
+    fix, proposal = view.fix, view.proposal
+    if fix is None:
+        return []
+    if not fix.ready:
+        return [f"{UNKNOWN} 수정안을 만들지 못함: {_FIX_FAILED.get(fix.status, fix.status)}"]
+    if proposal is None:
+        return []
+    if proposal.number is not None:
+        return [f"수정안 #{proposal.number}"]
+    return [f"{UNKNOWN} 수정안 PR을 열지 못함: {proposal.reason}", *_patch(view, proposal)]
+
+
+def _patch(view: FixView, proposal: ProposalResult) -> list[str]:
+    """수정안 PR을 열지 못했을 때만 검증을 통과한 패치를 접어 보인다. 비밀값이면 싣지 않는다."""
+    if proposal.secret_blocked or not view.patch:
+        return []
+    patch = view.patch
+    if len(patch) > MAX_PATCH_CHARS:
+        patch = patch[:MAX_PATCH_CHARS] + "\n… (생략)"
+    fence = code_fence(patch)
+    return ["", "<details><summary>수정 내용</summary>", "", f"{fence}diff", patch, fence, "",
+            "</details>", ""]  # fmt: skip
 
 
 # --- PR 코멘트 전체 -------------------------------------------------------------
 
-HEADER: Final = "### pr-proof"
+
+def _comment(head_sha: str, *parts: Sequence[str]) -> str:
+    """확인마다의 줄들을 빈 줄로 나눠 한 코멘트로."""
+    blocks = ["\n".join(_spaced(part)) for part in parts if part]
+    return "\n\n".join([HEADER, *blocks, f"<sub>커밋 `{head_sha[:7]}`</sub>"]) + "\n"
 
 
-def _details(summary: str, text: str) -> list[str]:
-    fence = code_fence(text)
-    return ["", f"<details><summary>{summary}</summary>", "", fence, text, fence, "", "</details>"]
+def _spaced(lines: Sequence[str]) -> list[str]:
+    """목록이 아닌 줄 앞에 빈 줄을 둔다. 없으면 GitHub이 앞줄에 이어 붙인다."""
+    out: list[str] = []
+    fenced = False
+    for line in lines:
+        if out and out[-1] and not fenced and not line.startswith(("- ", "  - ", "```")):
+            out.append("")
+        fenced = fenced or line.startswith("<details>")
+        fenced = fenced and line != "</details>"
+        out.append(line)
+    return out
 
 
-def _footer(head_sha: str, seconds: float | None = None, *, from_sync: bool = False) -> str:
-    parts = [f"커밋 `{head_sha[:7]}`"]
-    if seconds is not None:
-        parts.append(f"{seconds:.0f}초")
-    if from_sync:
-        # 동기화가 넣은 작업이다. 웹훅이 빠졌다고 적지 않는다: 등록하기 전에 열려 있던 PR이나
-        # 새 판으로 다시 검사하는 PR도 동기화가 넣는다 (4.1)
-        parts.append("동기화로 처리됨")
-    return "<sub>" + " · ".join(parts) + "</sub>"
-
-
-def _compose(
-    test_line: str,
-    details: list[str],
-    head_sha: str,
-    *,
-    base: BaseConfig | None,
-    seconds: float | None = None,
-    from_sync: bool = False,
-    folded: list[str] | None = None,
-    doc_rules: DocRules | None = None,
-    checkers: Mapping[str, Checker] | None = None,
-    decisions: Decided | None = None,
-    fixes: Mapping[str, FixView] | None = None,
-    rag: RagSwitch | None = None,
-    pr: PrChecks | None = None,
-    description: PrDescription | None = None,
-    issues: LinkedIssues | None = None,
-    tail: list[str] | None = None,
-) -> str:
-    lines = [HEADER, "", f"**테스트:** {test_line}"]
-    rules_line = doc_rules_report.title(doc_rules, fixes, pr, decisions)
-    if rules_line is not None:
-        lines.append(rules_line)
-    source_line = doc_rules_report.source_line(doc_rules)
-    if source_line is not None:
-        lines.append(source_line)
-    pr_line = pr_check_report_pure.title(pr) if isinstance(doc_rules, Found) else None
-    if pr_line is not None:
-        lines.append(pr_line)
-    description_line = pr_description_report_pure.title(description)
-    if description_line is not None:
-        lines.append(description_line)
-    issues_line = linked_issues_report_pure.title(issues)
-    if issues_line is not None:
-        lines.append(issues_line)
-    lines += details
-    lines += pr_description_report_pure.expanded(description)
-    lines += linked_issues_report_pure.expanded(issues)
-    more = (
-        (folded or [])
-        + pr_description_report_pure.folded(description)
-        + linked_issues_report_pure.folded(issues)
+def _config_lines(base: BaseConfig | None) -> list[str]:
+    return (
+        [f"{UNKNOWN} 설정 문제", *(f"- {p}" for p in base.problems)]
+        if base and base.problems
+        else []
     )
-    lines += doc_rules_report.section(
-        doc_rules, checkers or {}, decisions, fixes, rag, pr, more=more
-    )
-    lines += tail or []
-    if base is not None and base.problems:
-        lines += ["", "설정:"] + [f"- {p}" for p in base.problems]
-    lines += ["", _footer(head_sha, seconds, from_sync=from_sync)]
-    return "\n".join(lines) + "\n"
-
-
-def render_progress(head_sha: str, step: str) -> str:
-    return f"{HEADER}\n\n**테스트:** 진행 중 ({step})\n\n{_footer(head_sha)}\n"
-
-
-def diff_coverage_line(cov: DiffCoverage | None) -> list[str]:
-    """PR이 바꾼 줄의 커버리지 (참고 지표, F8). 잴 수 없으면 쓰지 않는다. 위반이 아니라 있던
-    테스트가 바뀐 코드에 얼마나 닿는지를 알려 주는 값이라 접는 블록에 들어간다 (4.9)."""
-    if cov is None:
-        return []
-    ran = cov.measured_lines - cov.uncovered_lines
-    return [
-        "",
-        f"바뀐 줄 커버리지 {cov.percent:g}% (참고, 위반이 아님): 있던 테스트가 PR이 바꾼 줄 "
-        f"{cov.measured_lines}줄 중 {ran}줄을 실행함",
-    ]
-
-
-_CARRIED_LABEL: Final[Mapping[str, str]] = {"mechanical": "기계적 수정", "model": "모델 수정"}
 
 
 def carried_lines(carried: CarriedFrom | None) -> list[str]:
-    """수정안을 머지한 커밋이라 다시 검사하지 않고 옮겨 적었다는 안내 (4.9 "수정안 PR 상태
-    관리")."""
+    """수정안을 머지한 커밋이라 다시 검사하지 않고 결과를 옮겨 적었다는 안내 (4.9)."""
     if carried is None:
         return []
-    n, verified = carried.number, carried.verified_sha[:7]
-    label = _CARRIED_LABEL.get(carried.bundle, carried.bundle)
-    return [
-        "",
-        f"이 커밋은 수정안 #{n}({label})을 머지한 커밋이고, 내용이 검증한 수정안과 같아 다시 "
-        f"검사하지 않았습니다. 결과는 커밋 `{verified}`의 검사와 수정안 #{n}의 검증에서 옮겨 "
-        "적었습니다. 테스트는 수정안을 검증할 때 고친 뒤 다시 돌려 수정 전과 같은 결과를 확인한 "
-        "것입니다.",
-        *(
-            [
-                f"수정안이 고친 위반 중 {carried.unverified}건은 모델 판단으로 찾은 것이라 도구로 "
-                "재검사하지 못했고, 그 줄이 바뀐 것까지만 확인했습니다."
-            ]
-            if carried.unverified
-            else []
-        ),
-    ]
+    lines = [f"수정안 #{carried.number}을 머지한 커밋이라 그 검사의 결과를 옮겨 적음"]
+    if carried.unverified:
+        lines.append(f"{UNKNOWN} 고친 위반 {carried.unverified}건은 도구로 재검사하지 못함")
+    return lines
 
 
 def render_result(
     run: TestRun,
     head_sha: str,
-    seconds: float,
     *,
     base: BaseConfig | None = None,
-    diff_coverage: DiffCoverage | None = None,
-    from_sync: bool = False,
     doc_rules: DocRules | None = None,
-    checkers: Mapping[str, Checker] | None = None,
     decisions: Decided | None = None,
     fixes: Mapping[str, FixView] | None = None,
-    rag: RagSwitch | None = None,
     pr: PrChecks | None = None,
     carried: CarriedFrom | None = None,
     description: PrDescription | None = None,
     issues: LinkedIssues | None = None,
     env: EnvView | None = None,
 ) -> str:
-    """결과 코멘트. fixes는 묶음마다 수정했으면 그 결과, 아니면 상태(대기, 진행 중 등)다. rag는 이
-    검사의 검색 상태다(규칙 절에 한 줄로 보인다). pr은 PR 단위 확인의 결과다. carried는 수정안을
-    머지한 커밋이라 결과를 옮겨 적었을 때 그 출처다(테스트 줄 아래에 안내가 붙는다). description은
-    PR 설명 확인의 결과다(이 확인을 끈 저장소는 None). issues는 이슈 확인의 결과다(끈 저장소는
-    None). env는 환경 처방으로 돌렸을 때 그 환경이다(안내가 테스트 줄 아래에, 접는 블록 「이
-    저장소를 돌린 환경」이 규칙 절 아래에 붙는다)."""
-    memory_gb = base.memory_gb if base else MEMORY_LIMIT_GB
-    max_memory_gb = base.max_memory_gb if base else MEMORY_LIMIT_GB
-    note = untested_note(run, doc_rules_report.has_violations(doc_rules, decisions))
-    return _compose(
-        format_test_line(run, memory_gb),
-        carried_lines(carried)
-        + note
-        + format_test_details(run, memory_gb, max_memory_gb)
-        + env_report_pure.expanded(env),
+    """결과 코멘트. fixes는 묶음마다 수정했으면 그 결과, 아니면 상태(대기, 진행 중 등)다."""
+    return _comment(
         head_sha,
-        base=base,
-        seconds=seconds,
-        from_sync=from_sync,
-        folded=format_test_counts(run) + diff_coverage_line(diff_coverage),
-        doc_rules=doc_rules,
-        checkers=checkers,
-        decisions=decisions,
-        fixes=fixes,
-        rag=rag,
-        pr=pr,
-        description=description,
-        issues=issues,
-        tail=env_report_pure.folded(env),
+        carried_lines(carried),
+        [*run_lines(run, base.memory_gb if base else MEMORY_LIMIT_GB), *env_lines(env)],
+        test_fix_lines((fixes or {}).get(TESTS_BUNDLE)),
+        rule_lines(doc_rules, pr, decisions),
+        description_lines(description),
+        issue_lines(issues),
+        conflict_lines((fixes or {}).get(CONFLICT_BUNDLE)),
+        fix_lines({b: v for b, v in (fixes or {}).items() if b not in _COMMITTED}),
+        _config_lines(base),
     )
 
 
 def render_install_failure(
     head_sha: str,
-    detail: str,
     *,
     base: BaseConfig | None = None,
     doc_rules: DocRules | None = None,
-    checkers: Mapping[str, Checker] | None = None,
     kind: InstallFailureKind = "unknown",
     packages: Sequence[str] = (),
     pr: PrChecks | None = None,
     description: PrDescription | None = None,
     issues: LinkedIssues | None = None,
 ) -> str:
-    """의존성 설치 실패. 규칙 검사는 설치와 따로 돌므로 결과가 있으면 같이 보여준다. 위반이 있으면
-    수정안을 만들지 않은 까닭을 테스트 줄 아래에 적는다."""
-    note = ["", INSTALL_FAILED_NOTE] if doc_rules_report.has_violations(doc_rules) else []
-    return _compose(
-        f"실행 불가 ({install_failure_reason(kind, packages)})",
-        note + _details("pip 출력", detail[-MAX_OUTPUT_CHARS:]),
+    """의존성 설치 실패. 규칙 검사는 설치와 따로 돌므로 결과가 있으면 같이 보인다."""
+    return _comment(
         head_sha,
-        base=base,
-        doc_rules=doc_rules,
-        checkers=checkers,
-        pr=pr,
-        description=description,
-        issues=issues,
+        [f"{UNKNOWN} 테스트를 실행하지 못함: {install_failure_reason(kind, packages)}"],
+        rule_lines(doc_rules, pr),
+        description_lines(description),
+        issue_lines(issues),
+        _config_lines(base),
     )
 
 
 def install_failure_reason(kind: InstallFailureKind, packages: Sequence[str] = ()) -> str:
     if kind == "source_only" and packages:
-        names = ", ".join(inline_code(p, 100) for p in packages[:10])
-        return f"의존성을 설치하지 못함: 소스 배포본만 있는 패키지 {names}. wheel만 설치합니다"
+        names = ", ".join(inline_code(p, 100) for p in packages[:MAX_LISTED])
+        return f"의존성 설치 실패 (wheel이 없는 패키지 {names})"
     if kind == "disallowed":
-        return "의존성을 설치하지 못함: wheel만 설치하므로 받지 않는 줄이 의존성 파일에 있음"
-    return "의존성을 설치하지 못함"
+        return "의존성 설치 실패 (wheel로 설치할 수 없는 줄이 의존성 파일에 있음)"
+    return "의존성 설치 실패"
+
+
+def render_progress(head_sha: str, step: str) -> str:
+    return _comment(head_sha, [f"진행 중 ({step})"])
+
+
+def with_progress(result: str, step: str) -> str:
+    """결과 코멘트의 끝(커밋 줄 앞)에 지금 하는 일을 붙인다."""
+    body, mark, commit = result.rpartition("<sub>커밋 ")
+    return f"{body}진행 중 ({step})\n\n{mark}{commit}"
+
+
+def render_waiting(head_sha: str, first: int) -> str:
+    """같은 갈래의 앞 PR을 기다린다 (4.15)."""
+    return _comment(
+        head_sha, [f"대기 중: 서로 겹치는 #{first}의 검사가 끝나면 그 위에서 이어 검사합니다"]
+    )
 
 
 def render_environment_wait(head_sha: str, *, final: bool) -> str:
     """환경 오류. 실패처럼 보이는 표시를 남기지 않는다 (DESIGN.md F9)."""
     if final:
-        line = "환경 문제로 검사하지 못함 (다음 커밋에서 다시 검사합니다)"
-    else:
-        line = "환경 문제로 대기 중 (잠시 뒤 다시 시도합니다)"
-    return f"{HEADER}\n\n**테스트:** {line}\n\n{_footer(head_sha)}\n"
+        return _comment(head_sha, ["환경 문제로 검사하지 못함 (다음 커밋에서 다시 검사합니다)"])
+    return _comment(head_sha, ["환경 문제로 대기 중 (잠시 뒤 다시 시도합니다)"])
 
 
 def render_pipeline_error(head_sha: str, *, final: bool) -> str:
     """환경 오류가 아닌 예외(파이프라인 버그, 작업 시간 초과). PR 코드 탓으로 보이지 않게 쓴다."""
     if final:
-        line = "파이프라인 오류로 검사하지 못함 (다음 커밋에서 다시 검사합니다)"
-    else:
-        line = "파이프라인 오류로 대기 중 (잠시 뒤 다시 시도합니다)"
-    return f"{HEADER}\n\n**테스트:** {line}\n\n{_footer(head_sha)}\n"
+        return _comment(
+            head_sha, ["파이프라인 오류로 검사하지 못함 (다음 커밋에서 다시 검사합니다)"]
+        )
+    return _comment(head_sha, ["파이프라인 오류로 대기 중 (잠시 뒤 다시 시도합니다)"])

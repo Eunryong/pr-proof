@@ -10,6 +10,7 @@
 | 검사기 작성 (Python ast) | `checker_authoring.md` + `checker_authoring.python_ast.md` | `checker_authoring_pure.py` |
 | 검사기 작성 (경로 패턴) | `checker_authoring.path.md` | `checker_authoring_pure.py` |
 | 위반 판단 | `judge.md` | `judge_pure.py` |
+| 위반 판단 (샌드박스의 명령 실행 도구를 줄 때) | `judge.md` + `judge.command.md` | `judge_pure.py` |
 | PR 단위 확인: 계획 | `pr_check.plan.md` | `pr_check_pure.py` |
 | PR 단위 확인: 판단 | `pr_check.judge.md` | `pr_check_pure.py` |
 | PR 설명과 diff 견주기 | `pr_description.md` | `pr_description_pure.py` |

@@ -249,8 +249,8 @@ class CountedBackend:
         return self._calls.count(self._inner.ask, prompt, **kwargs)
 
     @contextmanager
-    def reading(self, worktree: Path) -> Iterator[AskModel]:
-        with self._inner.reading(worktree) as ask_in_folder:
+    def reading(self, worktree: Path, **options) -> Iterator[AskModel]:
+        with self._inner.reading(worktree, **options) as ask_in_folder:
             yield lambda prompt, **kw: self._calls.count(ask_in_folder, prompt, **kw)
 
 

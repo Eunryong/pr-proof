@@ -247,19 +247,19 @@ def test_fix_retries_above_the_pipeline_maximum_are_clamped(requested: int, expe
 def test_call_limits_default_and_parsed() -> None:
     calls = parse_repo_config(None)[0].model.calls
     assert (calls.pr_max, calls.ruleset_base, calls.per_rule, calls.ruleset_max) == (
-        150,
-        10,
+        None,
+        None,
         4,
-        100,
+        None,
     )
-    assert calls.repo_daily == 500
+    assert calls.repo_daily is None  # 적지 않으면 상한이 없다
     config, problem = parse_repo_config("model:\n  calls:\n    pr_max: 3\n    repo_daily: 0\n")
     assert (config.model.calls.pr_max, config.model.calls.repo_daily, problem) == (3, 0, None)
 
 
 def test_negative_call_limit_falls_back_with_reason() -> None:
     config, problem = parse_repo_config("model:\n  calls:\n    ruleset_max: -1\n")
-    assert config.model.calls.ruleset_max == 100
+    assert config.model.calls.ruleset_max is None
     assert problem is not None and "model.calls.ruleset_max" in problem
 
 

@@ -14,7 +14,9 @@ from app.worker.store.call_budget_pure import (
     limits_for,
 )
 
-DEFAULTS: Final = CallSettings()
+DEFAULTS: Final = CallSettings(
+    pr_base=20, pr_max=150, ruleset_base=10, ruleset_max=100, repo_daily=500
+)
 
 
 @pytest.mark.parametrize(
@@ -36,6 +38,14 @@ def test_pr_cap_grows_with_target_violations_up_to_max(targets: int, expected: i
     assert limits_for(DEFAULTS, RulesetScope("k", 0), targets=targets).scope == 10
 
 
+@pytest.mark.parametrize(("judging", "expected"), [(0, 20), (16, 36), (130, 150), (131, 150)])
+def test_pr_cap_grows_with_the_calls_judging_needs_up_to_max(judging: int, expected: int) -> None:
+    assert limits_for(DEFAULTS, PrScope(), judging=judging).scope == expected
+    assert limits_for(DEFAULTS, RulesetScope("k", 0), judging=judging).scope == 10
+    with pytest.raises(ValueError):
+        limits_for(DEFAULTS, PrScope(), judging=-1)
+
+
 def test_low_pr_max_caps_even_without_violations() -> None:
     assert limits_for(CallSettings(pr_max=3), PrScope()).scope == 3
     assert limits_for(CallSettings(pr_base=0, per_violation=0), PrScope(), targets=50).scope == 0
@@ -47,7 +57,7 @@ def test_low_pr_max_caps_even_without_violations() -> None:
 def test_each_fix_command_grants_pr_max_once_more(grants: int, targets: int, expected: int) -> None:
     """9.2: `/fix`는 PR 상한을 한 번 더(pr_max만큼) 받는다. 저장소 하루 상한과 규칙 묶음 상한은
     그대로다."""
-    settings = CallSettings(pr_base=0, per_violation=1, pr_max=3)
+    settings = DEFAULTS.model_copy(update={"pr_base": 0, "per_violation": 1, "pr_max": 3})
     assert limits_for(settings, PrScope(), grants, targets) == CallLimits("pr", expected, 500)
     assert limits_for(settings, RulesetScope("k", 0), grants).scope == 10
 

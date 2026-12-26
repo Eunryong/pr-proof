@@ -24,4 +24,4 @@ pr:
 expect:
   violations: ["orders/services/pricing.py:30"]
   not_flagged: ["orders/services/pricing.py:34", "orders/services/pricing.py:39"]
-  contains: ["출처: `README.md > 코드 규칙 > 예외`"]
+  sources: ["README.md > 코드 규칙 > 예외"]

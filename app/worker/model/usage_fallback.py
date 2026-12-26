@@ -103,8 +103,8 @@ class LimitWatch:
         return self._checked(self._inner.ask(prompt, **kwargs))
 
     @contextmanager
-    def reading(self, worktree: Path) -> Iterator[AskModel]:
-        with self._inner.reading(worktree) as ask:
+    def reading(self, worktree: Path, **kwargs: object) -> Iterator[AskModel]:
+        with self._inner.reading(worktree, **kwargs) as ask:
 
             def watched(prompt: str, **kwargs: object) -> StructuredResult:
                 return self._checked(ask(prompt, **kwargs))

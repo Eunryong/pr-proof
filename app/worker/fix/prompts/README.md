@@ -1,11 +1,13 @@
 # 수정 단계의 프롬프트
 
-위반을 고칠지 정하고 수정을 쓰는 단계의 지시문(시스템 프롬프트)이다.
+위반을 고칠지 정하고 수정을 쓰고 충돌과 실패한 테스트를 고치는 단계의 지시문(시스템 프롬프트)이다.
 
 | 단계 | 파일 | 읽는 모듈 (`app/worker/fix/`) |
 | --- | --- | --- |
 | 수정할지 정하기 | `fix_decision.md` | `fix_decision_pure.py` |
 | 수정 작성 | `model_fix.md` | `model_fix_pure.py` |
+| 충돌 해결 | `conflict_fix.md` | `conflict_pure.py` |
+| 실패한 테스트 고치기 | `test_fix.md` | `test_fix_pure.py` |
 
 조건이 맞을 때만 위 지시문 끝에 빈 줄 하나를 두고 붙는 조각이다.
 
@@ -13,10 +15,13 @@
 | --- | --- | --- | --- |
 | `fix_decision.records.md` | 수정할지 정하기 | 지난 기록을 자료로 줄 때 | `fix_decision_pure.py` |
 | `model_fix.records.md` | 수정 작성 | 지난 기록을 자료로 줄 때 | `model_fix_pure.py` |
+| `model_fix.unmeasured.md` | 수정 작성 | 어느 테스트가 어느 줄을 실행하는지 잴 수 없을 때(환경 처방) | `model_fix_pure.py` |
+| `model_fix.command.md` | 수정 작성 | 샌드박스의 명령 실행 도구를 줄 때 | `model_fix_pure.py` |
 | `model_fix.feedback.md` | 수정 작성 | PR 코멘트를 받아 고칠 때 | `feedback_fix_pure.py` |
 
 `model_fix.md`의 `$check_rules`, `$run_tests`, `$max_test_files`, `$max_test_lines`는 코드가 값을
-넣는 자리다(도구 이름과 상한). 수정 작성에서 모델이 부르는 도구의 설명은
+넣는 자리다(도구 이름과 상한). `model_fix.command.md`의
+`$run_command`, `$check_rules`, `$run_tests`도 같다. 수정 작성에서 모델이 부르는 도구의 설명은
 `app/worker/model/mcp_pure.py`에 있다.
 
 ## 고칠 때

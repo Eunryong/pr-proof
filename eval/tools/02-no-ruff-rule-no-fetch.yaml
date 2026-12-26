@@ -11,7 +11,7 @@ pr:
     find: "def discount(order: Order) -> int:\n"
     replace: "def discount(order: Order) -> int:\n    print(\"coupon\", order.coupon_percent)\n"
 expect:
-  rule_line: "**규칙:** ⚠️ 위반 1건 (규칙 1개)"
-  absent: ["F401", "도구 `ruff`"]
+  rule_line: "❌ 규칙 1개 위반"
+  absent: ["F401", "imported but unused"]
   fetched: [ast-grep/0.51.3]
   not_fetched: [ruff]

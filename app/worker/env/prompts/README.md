@@ -6,6 +6,7 @@
 | 단계 | 파일 | 읽는 모듈 (`app/worker/env/`) |
 | --- | --- | --- |
 | 환경 처방 정하기 | `plan_env.md` | `plan_pure.py` |
+| 바뀐 파일에 닿는 테스트 고르기 | `subset.md` | `subset_pure.py` |
 
 `plan_env.md`의 `$env_root`, `$src_dir`, `$overlay_dir`, `$out_dir` 자리에는
 `app/worker/env/recipe_pure.py`의 같은 이름의 상수가 들어간다.

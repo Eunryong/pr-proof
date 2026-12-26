@@ -113,7 +113,7 @@ class CallUsage:
     """이번 검사에서 규칙 읽기와 검사기 작성이 쓴 모델 호출 (9.4)."""
 
     calls: int  # 상한에서 센 값의 합
-    limit: int  # 규칙 묶음 상한
+    limit: int | None  # 규칙 묶음 상한
     cache_hits: int
     models: tuple[str, ...]
     input_tokens: int
@@ -201,7 +201,7 @@ def with_run_failures(
     return tuple(by_id.get(o.rule.id, o) for o in outcomes)
 
 
-def call_usage(calls: Iterable[ModelCall], limit: int) -> CallUsage:
+def call_usage(calls: Iterable[ModelCall], limit: int | None) -> CallUsage:
     """calls는 이번 검사의 규칙 읽기·검사기 작성 호출 기록이다."""
     rows = [c for c in calls if c.stage in DOC_RULE_STAGES]
     made = [c for c in rows if not c.cache_hit]

@@ -25,12 +25,13 @@ from pydantic import BaseModel, ConfigDict
 from app.worker.core.cache_key_pure import model_cache_key, prompt_version, text_hash
 from app.worker.core.prompt_text_pure import load
 from app.worker.core.rule_pure import CheckMethod, Rule, RuleSource
+from app.worker.model.mcp_pure import COMMAND_TOOL_NAME
 
 # 바뀐 줄 앞뒤로 보이는 줄 수 (4.5)
 HUNK_RADIUS: Final = 20
 # hunk 하나의 줄 수 상한. 넘으면 바뀐 줄을 나눠 hunk를 여럿으로 만든다 (큰 새 파일)
 MAX_HUNK_LINES: Final = 200
-# 한 호출에 넣는 hunk 수. 한 파일의 hunk가 더 많으면 나눠 묻는다
+# 한 호출에 넣는 hunk 수. 여러 파일의 hunk를 이만큼씩 묶어 묻는다
 MAX_HUNKS_PER_CALL: Final = 10
 MAX_WHY_CHARS: Final = 300
 # 근거 메모 한 쌍의 글자 수
@@ -44,6 +45,8 @@ MAX_PATH_CHARS: Final = 300
 CALL_BUDGET_USD: Final = 1.00
 # 호출 하나에서 읽기 도구를 부를 수 있는 횟수. 넘으면 호출을 멈추고 그 묶음은 "판단하지 못함"이다
 MAX_TOOL_USES: Final = 20
+# 명령 실행 도구도 준 호출의 횟수. 읽기의 상한에 명령의 몫을 더한다
+MAX_COMMAND_TOOL_USES: Final = MAX_TOOL_USES + 24
 
 
 @dataclass(frozen=True)
@@ -134,6 +137,8 @@ class Asked:
 
 
 SYSTEM_PROMPT: Final = load(__file__, "judge")
+# 샌드박스의 명령 실행 도구를 줄 때 뒤에 붙는다
+COMMAND_NOTE: Final = "\n\n" + load(__file__, "judge.command", run_command=COMMAND_TOOL_NAME)
 
 ANSWER_SCHEMA: Final[Mapping[str, object]] = {
     "type": "object",
@@ -160,8 +165,12 @@ ANSWER_SCHEMA: Final[Mapping[str, object]] = {
             "items": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["rule_id", "why"],
-                "properties": {"rule_id": {"type": "string"}, "why": {"type": "string"}},
+                "required": ["hunk", "rule_id", "why"],
+                "properties": {
+                    "hunk": {"type": "integer"},
+                    "rule_id": {"type": "string"},
+                    "why": {"type": "string"},
+                },
             },
         },
         "pairs": {
@@ -180,6 +189,12 @@ ANSWER_SCHEMA: Final[Mapping[str, object]] = {
         },
     },
 }
+
+
+def batches(asked: Sequence[Asked]) -> list[Sequence[Asked]]:
+    """호출마다 물을 hunk 묶음. 파일이 달라도 순서대로 `MAX_HUNKS_PER_CALL`개씩 채운다."""
+    size = MAX_HUNKS_PER_CALL
+    return [asked[n : n + size] for n in range(0, len(asked), size)]
 
 
 def _numbered(hunk: Hunk) -> str:
@@ -315,13 +330,16 @@ _FRAME: Final = (
     )}),
     Asked(_FRAME_HUNK, (_FRAME_RULE,), {"R": Prior((), "u", "", "")}),
 )  # fmt: skip
-# 캐시 키에 들어간다. 프롬프트나 스키마를 한 글자라도 바꾸면 달라져 다시 묻는다
-PROMPT_VERSION: Final = prompt_version(SYSTEM_PROMPT, ANSWER_SCHEMA, build_prompt(_FRAME))
+# 캐시 키에 들어간다. 프롬프트나 스키마를 한 글자라도 바꾸면 달라져 다시 묻는다. 명령을 돌릴 수
+# 있었는지는 키를 나누지 않는다
+PROMPT_VERSION: Final = prompt_version(
+    SYSTEM_PROMPT + COMMAND_NOTE, ANSWER_SCHEMA, build_prompt(_FRAME)
+)
 
 
 def judge_key(rule: Rule, hunk: Hunk, model: str) -> str:
     """(규칙, hunk) 쌍 하나의 답을 저장하는 키 (4.5, 9.1): 규칙 id와 원문, hunk 내용, 모델, 프롬프트
-    버전. 호출은 파일 단위로 묶지만 저장은 쌍마다 한다.
+    버전. 호출은 여러 hunk를 묶지만 저장은 쌍마다 한다.
 
     답은 hunk 밖의 코드에도 달려 있다. 그 부분은 키가 아니라 저장한 값의 `reads`(모델이 읽은 경로 →
     해시)로 맞춘다: 꺼낼 때 그 경로들의 지금 해시가 모두 같아야 다시 쓴다(`reads_from_json`)."""
@@ -340,6 +358,7 @@ class AnswerItem(BaseModel):
 
 class AnswerUndecided(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    hunk: int
     rule_id: str
     why: str = ""
 
@@ -393,10 +412,9 @@ def _one_line(text: str, limit: int) -> str:
 def verify_answer(asked: Sequence[Asked], answer: Answer) -> Verified:
     """답마다 4.5의 결정적 확인을 한다: 파일이 물은 파일이고, 줄이 그 hunk에서 PR이 바꾼 줄이고,
     규칙이 그 hunk에 물은 규칙이고, 인용이 그 줄의 실제 내용과 같다(앞뒤 공백은 보지 않는다).
-    아니면 버린다. 같은 (규칙, 줄)의 답이 둘이면 처음 것만 쓴다.
+    아니면 버린다. 같은 (규칙, 파일, 줄)의 답이 둘이면 처음 것만 쓴다.
 
-    판단하지 못했다는 답은 그 규칙을 물은 쌍 중 위반이 남지 않은 쌍에만 붙는다. 같은 호출에서 위반을
-    찾은 hunk는 판단한 것이다.
+    판단하지 못했다는 답은 모델이 적은 쌍에만 붙는다. 그 쌍에 위반이 남았으면 판단한 것이다.
 
     지난 판단이 있는 쌍에 모델이 keep으로 답하면 그 쌍은 모델이 적은 violations·undecided 대신
     지난 답을 쓴다. 지난 위반도 모델의 답과 똑같이 위의 확인을 지나야 남는다. 지난 판단이 없는
@@ -423,7 +441,7 @@ def verify_answer(asked: Sequence[Asked], answer: Answer) -> Verified:
     ]  # fmt: skip
     kept: dict[Pair, list[Flag]] = {pair: [] for pair in sorted(pairs)}
     dropped: list[str] = []
-    seen: set[tuple[str, int]] = set()
+    seen: set[tuple[str, str, int]] = set()
     for item, prior in [*from_prior, *((v, False) for v in answer.violations)]:
         at = next(
             (i for i, a in enumerate(asked)
@@ -442,9 +460,9 @@ def verify_answer(asked: Sequence[Asked], answer: Answer) -> Verified:
         if item.quote.strip() != text.strip():
             dropped.append(f"인용이 그 줄의 내용과 다름: {item.file}:{item.line}")
             continue
-        if (item.rule_id, item.line) in seen:
+        if (item.rule_id, item.file, item.line) in seen:
             continue
-        seen.add((item.rule_id, item.line))
+        seen.add((item.rule_id, item.file, item.line))
         why = _one_line(item.why, MAX_WHY_CHARS) or _one_line(
             basis.get((at, item.rule_id), ""), MAX_WHY_CHARS
         )
@@ -455,10 +473,9 @@ def verify_answer(asked: Sequence[Asked], answer: Answer) -> Verified:
         if why is not None and not kept[pair]:
             undecided[pair] = _one_line(why, MAX_WHY_CHARS)
     for item in answer.undecided:
-        why = _one_line(item.why, MAX_WHY_CHARS)
-        for pair, flags in kept.items():
-            if pair[1] == item.rule_id and not flags and pair not in keep:
-                undecided.setdefault(pair, why)
+        pair = (item.hunk - 1, item.rule_id)
+        if pair in kept and not kept[pair] and pair not in keep:
+            undecided.setdefault(pair, _one_line(item.why, MAX_WHY_CHARS))
     return Verified(
         {k: tuple(v) for k, v in kept.items()}, tuple(dropped), undecided, basis,
         frozenset(priors), frozenset(keep),
@@ -567,7 +584,7 @@ class JudgeUsage:
     (app/worker/rules/doc_rules_pure.py가 체크포인트 타입으로 등록한다)."""
 
     rules: int  # 모델 판단으로 본 규칙 수
-    hunks: int  # 본 hunk 수
+    hunks: int  # 봐야 할 바뀐 곳의 수. 읽지 못한 파일은 하나로 센다
     calls: int  # 상한에서 센 값의 합
     cached: int  # 저장된 답을 쓴 (규칙, hunk) 쌍 수
     dropped: int  # 결정적 확인에서 버린 답 수
@@ -577,3 +594,6 @@ class JudgeUsage:
     # 읽은 곳이 바뀌어 지난 판단을 주고 다시 물은 쌍 수와, 그중 모델이 지난 판단을 유지한 쌍 수
     reasked: int = 0
     kept_prior: int = 0
+    # hunks 중 규칙 하나라도 판단하지 못한 곳의 수와, 그중 호출 상한에 걸린 곳의 수
+    left_hunks: int = 0
+    capped_hunks: int = 0

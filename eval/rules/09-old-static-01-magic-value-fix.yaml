@@ -12,9 +12,7 @@ pr:
     replace: "discount(order) >= 50_000"
 expect:
   violations: ["orders/services/pricing.py:13", "orders/services/pricing.py:21"]
-  contains:
-    - "수정 판단: 고칠 대상 2건, 직접 고쳐야 함 0건"
-  absent: ["직접 고쳐야 함 1건"]
+  decisions: {fix: 2}
   fix: ready
   fix_file: orders/services/pricing.py
   pr_contains:

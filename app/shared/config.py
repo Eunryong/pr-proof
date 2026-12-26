@@ -40,6 +40,7 @@ class ConfigError(RuntimeError):
 
 class SyncConfig(BaseModel):
     interval_minutes: float = 5  # 0이면 동기화 루프를 띄우지 않는다
+    closed_check_seconds: float = 20  # 머지되거나 닫힌 PR을 확인하는 간격. 0이면 하지 않는다
     env_error_backoff_minutes: float = 30
     # .venv 설치(최대 15분) 동안은 생존 확인을 남기지 못하므로 그보다 길게 둔다
     heartbeat_timeout_minutes: float = 20
@@ -55,11 +56,12 @@ class SandboxConfig(BaseModel):
 
 
 class CallMaxima(BaseModel):
-    """리포의 `.pipeline.yaml`이 `model.calls`로 정할 수 있는 각 값의 최댓값 (DESIGN.md 10절)."""
+    """리포의 `.pipeline.yaml`이 `model.calls`로 정할 수 있는 각 값의 최댓값. 적지 않으면
+    걸지 않는다 (DESIGN.md 10절)."""
 
-    max_pr_max: int = 500
-    max_ruleset_max: int = 300
-    max_repo_daily: int = 2000
+    max_pr_max: int | None = None
+    max_ruleset_max: int | None = None
+    max_repo_daily: int | None = None
 
 
 class VertexSettings(BaseModel):
@@ -125,6 +127,8 @@ class PipelineConfig(BaseModel):
     sandbox: SandboxConfig = SandboxConfig()
     model: ModelConfig = ModelConfig()
     rag: RagConfig = RagConfig()
+    # 같이 도는 워커 프로세스 수. PR 하나의 작업은 한 번에 하나만 돈다 (DESIGN 4.15)
+    workers: int = Field(default=4, ge=1)
 
     @property
     def db_path(self) -> Path:

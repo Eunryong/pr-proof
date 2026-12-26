@@ -1,7 +1,7 @@
 """이슈 확인의 실행 코드 (docs/DESIGN.md 4.5 끝 "연결된 이슈 확인"): 모델을 부르지 않는 길. 이슈를
 읽지 못했을 때, 연결된 이슈가 없을 때, 다른 저장소의 이슈만 있을 때, 저장한 답을 다시 쓸 때와 쓰지
 않을 때, 호출 상한. 변경이 커서 묶음의 요약으로 견줄 때는 호출을 나누고 모으는 배선만 본다(정해 둔
-답을 돌려준다). 모델의 판단은 test_linked_issues_real_cli.py가 실제 모델로 본다."""
+답을 돌려준다). 모델의 판단은 test_linked_issues_real_model.py가 실제 모델로 본다."""
 
 import subprocess
 from pathlib import Path

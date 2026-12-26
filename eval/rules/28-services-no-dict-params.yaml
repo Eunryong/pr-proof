@@ -31,4 +31,4 @@ pr:
 expect:
   violations: ["orders/services/pricing.py:30", "orders/services/pricing.py:34"]
   not_flagged: ["orders/services/pricing.py:38", "orders/api/handlers.py:14"]
-  contains: ["출처: `README.md > 코드 규칙 > 계층의 입력`"]
+  sources: ["README.md > 코드 규칙 > 계층의 입력"]

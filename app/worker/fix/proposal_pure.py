@@ -70,14 +70,22 @@ def push_blocker(
     return None
 
 
+def tests_line(count: int) -> str:
+    """있던 테스트를 확인한 한 줄. 종료 코드만 보는 테스트 명령이면 수를 모른다(0)."""
+    if not count:
+        return "테스트 명령이 수정 전후 모두 성공 (테스트 수는 알 수 없음)"
+    return f"있던 테스트 {count}개가 수정 전후 같은 결과로 통과"
+
+
 @dataclass(frozen=True)
 class ProposalResult:
-    """제안 PR을 열었으면 number, 못 열었으면 reason."""
+    """제안 PR을 열었으면 number, 원래 PR에 커밋을 올렸으면(충돌 해결) commit, 못 했으면 reason."""
 
     number: int | None = None
     url: str = ""
     reason: str = ""
     updated: bool = False  # 같은 브랜치의 열린 제안을 새 커밋으로 바꿈
+    commit: str = ""
 
     @property
     def secret_blocked(self) -> bool:

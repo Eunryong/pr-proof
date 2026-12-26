@@ -19,4 +19,4 @@ pr:
 expect:
   violations: ["orders/services/pricing.py:5"]
   not_flagged: ["orders/api/handlers.py:6"]
-  contains: ["출처: `README.md > 코드 규칙 > 로거`"]
+  sources: ["README.md > 코드 규칙 > 로거"]

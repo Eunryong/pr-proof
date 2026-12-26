@@ -5,7 +5,14 @@
 ```mermaid
 flowchart TD
     S([START]) --> checkout["checkout<br/>worktree, merge-base, base 설정"]
-    checkout --> load_rules["load_rules<br/>규칙 읽기 (모델, 캐시)"]
+    checkout --> findc{"find_conflict<br/>대상 브랜치와 충돌?"}
+    findc -->|"있음"| conf[["fix_conflict<br/>충돌한 파일만 고침 (모델)"]]
+    findc -->|"없음 · 승인 필요"| load_rules
+    conf -->|"푼 코드"| build
+    conf -->|"풀지 못함"| load_rules
+    test -->|"푼 코드가 통과"| dconf["deliver_conflict<br/>커밋을 올림"]
+    dconf --> E
+    load_rules["load_rules<br/>규칙 읽기 (모델, 캐시)"]
     load_rules --> plan{"plan_checks<br/>규칙마다 확인 방법"}
     plan -->|"기존 도구<br/>(예시 통과)"| detect
     plan -->|"도구 없음 · 예시 실패"| author[["author_checker<br/>검사기 작성 서브그래프"]]
@@ -13,15 +20,26 @@ flowchart TD
     author -->|"끝내 실패: 방법 = model"| detect
     plan -->|"코드로 표현할 수 없음: 방법 = model"| detect
     plan -->|"확인 대상이 pr·run: 방법 = none<br/>(PR 단위 확인, 실행 결과의 규칙이 봄)"| detect
-    detect["detect<br/>도구·검사기 (샌드박스), 모델 판단"] --> plan_env["plan_env<br/>환경 처방 (Python 프로필이 돌릴 것이 없는 저장소만)"]
-    plan_env --> baseline["baseline<br/>테스트 기준선, 커버리지 (샌드박스)"]
-    baseline --> decide["decide<br/>수정 판단: 파이프라인 먼저, 나머지는 모델"]
+    detect["detect<br/>도구·검사기 (샌드박스)"] --> plan_env["plan_env<br/>환경 처방 또는 Python 실행 방법 (모델이 정함)"]
+    plan_env --> judge["judge<br/>모델 판단 (읽기, 샌드박스의 명령)"]
+    judge --> build["build<br/>빌드 단계 전부 (샌드박스)"]
+    build -->|"처음 검사"| test["test<br/>빌드한 컨테이너에서 테스트, 커버리지"]
+    test -->|"처음 검사"| decide["decide<br/>수정 판단: 파이프라인 먼저, 나머지는 모델"]
     decide --> report["report<br/>결과 코멘트 갱신"]
     report --> gate{"route_fix"}
     gate -->|"fix 없음"| final
     gate -->|"require_approval: true"| wait[/"await_approval<br/>interrupt"/]
-    gate -->|"기본: 바로"| fixm
-    wait -->|"/fix"| fixm
+    gate -->|"기본: 바로"| fixt
+    wait -->|"/fix"| fixt
+    fixt{"테스트 실패?"} -->|"있음"| tfix["fix_tests<br/>원인 찾고 한 번 고치기 (모델), 기록"]
+    fixt -->|"없음"| fixm
+    tfix -->|"고친 코드"| build
+    build -->|"고친 코드의 빌드 실패"| tfix
+    build -->|"고친 코드의 빌드 통과"| test
+    test -->|"고친 코드의 테스트 실패"| tfix
+    test -->|"고친 코드가 통과"| dtests["deliver_tests<br/>커밋을 올림"]
+    dtests --> E
+    tfix -->|"횟수를 다 씀: 원인을 적음"| fixm
     fixm{"기계적 수정 대상?"} -->|"있음"| mech["fix_mechanical<br/>적용, 검증"]
     fixm -->|"없음"| fixa
     mech --> fixa{"모델 수정 대상?<br/>테스트 상태 충족, 호출 상한 남음"}
@@ -37,7 +55,7 @@ flowchart TD
 - `plan_checks`와 `author_checker`는 규칙 묶음이 캐시에 있으면 통째로 건너뛴다.
 - `detect`(지금 코드의 `detect`, `judge`, `pr_check`) 다음, 테스트 전에 `pr_description` node가 돈다(4.5 끝 "PR 설명과 diff 견주기", 2026-11-22). 규칙이 없어 규칙 경로가 일찍 끝나도 이 node를 지나 테스트로 간다. `.pipeline.yaml`의 `pr_description.enabled: false`면 아무것도 하지 않는다. 결과는 상태의 `pr_description`에만 넣고, 수정 판단과 수정 묶음은 읽지 않는다.
 - `pr_description` 다음, 테스트 전에 `linked_issues` node가 돈다(4.5 끝 "연결된 이슈 확인", 2026-11-23). 규칙이 없어도 지난다. 연결된 이슈를 GitHub에서 읽고, 있으면 진행 글을 "이슈 확인"으로 고치고 모델이 견준다(없으면 진행 글도 고치지 않는다). `.pipeline.yaml`의 `linked_issues.enabled: false`면 아무것도 하지 않는다. 결과는 상태의 `linked_issues`에만 넣고(의존성 설치가 실패해도 코멘트에 보이게 `FlowContext`에도 둔다), 수정 판단과 수정 묶음은 읽지 않는다. `/fix`가 앞 node부터 다시 돌 때 이미 견준 결과가 있으면(호출 상한으로 남은 것이 아니면) 그대로 둔다.
-- `linked_issues` 다음, 테스트 전에 `plan_env` node가 돈다(4.5 "Python 프로필이 돌릴 것이 없는 저장소의 테스트", 2026-11-29). PR head의 worktree에 Python 프로필이 돌릴 것이 없을 때만(`flow_state.uses_plan`, `python.has_work`가 거짓) 진행 글을 "환경 준비"로 고치고 base 커밋의 환경 처방을 정하거나 저장한 것을 쓴다(`env/plan.py`). 상태에는 처방의 참조(`env`)만 넣고 처방 본문은 `env_plans`에서 다시 읽는다. 처방은 base에만 의존하므로 새 커밋이 와도 멈추지 않고(구운 층은 다음 커밋에도 쓴다), 낡은 커밋이면 다음 분기가 END로 간다. 처방 정하기는 테스트처럼 낡았는지를 폴링하지 않아 그동안 생존 확인을 60초마다 따로 남긴다(`flow_state.keep_alive`). Python 저장소에서는 아무것도 하지 않는다. 테스트 node는 `env`를 `pr_tests`에 넘기고, `run_pr_tests`가 같은 스위치로 처방 길과 Python 프로필 길을 가른다.
+- `detect` 다음, `judge` 전에 `plan_env` node가 돈다. 판단하는 모델이 그 환경에서 명령을 돌리기 때문이다(2026-12-22. 그 전에는 `linked_issues` 다음이었다). 규칙이 없어 규칙 경로가 일찍 끝나도 지나고, `linked_issues` 다음은 바로 테스트다(4.5 "환경 처방으로 돌리는 테스트", 2026-11-29). 모든 저장소에서 진행 글을 "환경 준비"로 고치고 base 커밋의 환경 처방을 정하거나 저장한 것을 쓴다(`env/plan.py`). 상태에는 처방의 참조(`env`)만 넣고 처방 본문은 `env_plans`에서 다시 읽는다. 처방은 base에만 의존하므로 새 커밋이 와도 멈추지 않고(구운 층은 다음 커밋에도 쓴다), 낡은 커밋이면 다음 분기가 END로 간다. 처방 정하기는 테스트처럼 낡았는지를 폴링하지 않아 그동안 생존 확인을 60초마다 따로 남긴다(`flow_state.keep_alive`). 답이 `python_builtin`이면 처방 자리에 그 사실을 저장한다. 테스트 node는 `env`를 `pr_tests`에 넘기고, `run_pr_tests`가 저장한 답에 따라 처방의 층이나 Python 프로필로 돌린다.
 - 부수 효과가 있는 노드는 `report`, `deliver`, `final_report`, `record`다. `report`와 `final_report`는 같은 코멘트를 덮어쓴다(3.1의 C5).
 
 ### 5.2 조건 분기
@@ -117,7 +135,6 @@ class FlowState(TypedDict, total=False):
     unchecked: Annotated[dict[str, str], merge]         # 규칙 id → 검사하지 못한 이유
     violations: Annotated[dict[str, Violation], merge]  # 위반 id → 위반 (커버 여부 포함)
     test_run: TestRun                                   # 처방으로 돌렸으면 env(EnvUse: 처방 id, 층마다 다시 썼는지, 의존성 입력의 커밋)가 붙는다
-    diff_coverage: DiffCoverage | None
     decisions: Annotated[dict[str, FixDecision], merge] # 위반 id → 수정 판단
     fixes: Annotated[dict[str, FixOutcome], merge]      # 묶음(mechanical | model) → 결과. 패치는 fix_attempts의 id
     proposals: dict[str, ProposalResult]
@@ -126,7 +143,9 @@ class FlowState(TypedDict, total=False):
     linked_issues: LinkedIssues                         # 이슈 확인의 결과 (4.5 끝). 알리기만 한다. 체크포인트 타입으로 등록 (LinkedIssues, IssueGap)
     env: EnvPlanned | EnvSkipped                        # 환경 준비의 결과 (4.5). 처방 id 또는 처방이 없는 까닭의 글. 체크포인트 타입으로 등록 (env/use_pure.py)
     commented: bool
-    stopped: Literal["stale", "cancelled"]
+    test_work: TestWork                                 # 고치는 중인 실패: 지금 실패하는 것, 고친 내용, 회차, 다음 node (4.13)
+    test_fix: TestFix                                   # 실패한 테스트와 회차마다의 원인·결과 (4.13)
+    stopped: Literal["stale", "cancelled", "pushed"]
 ```
 
 - 패치 본문, 모델의 응답, 검사기 본문은 상태에 넣지 않는다. 테이블에 두고 id나 키만 넣는다.
@@ -137,10 +156,12 @@ class FlowState(TypedDict, total=False):
 **체크포인트**
 
 - `SqliteSaver`, thread_id는 `repo#pr#head_sha`.
-- 새 검사(새 커밋의 첫 검사, `/recheck`)는 같은 thread의 이전 체크포인트를 지우고 시작한다.
-- 도중에 실패하면 RQ의 재시도가 같은 thread를 실패한 노드부터 이어 간다(`invoke(None, config)`). 끝난 노드는 다시 돌지 않는다.
+- 처음부터 하는 검사(새 커밋의 첫 검사, `/recheck`)는 같은 thread의 이전 체크포인트를 지우고 시작한다.
+- **큐의 작업 하나가 한 묶음을 돈다 (2026-12-25).** 묶음은 충돌 풀기, 푼 코드의 확인과 올리기, 실패를 고치는 회차, 환경 준비, 검수(규칙·PR 설명·이슈)·테스트와 결과 코멘트, 수정 묶음마다 하나다(`flow_state.STAGE_ENDS`). 묶음이 끝나면 워커가 다음 묶음을 큐의 맨 앞에 넣고, 다음 작업은 저장된 상태에서 이어 간다. 한 PR이 끝난 뒤 다음 PR로 가고, 작업 시간 상한(30분)은 묶음마다 새로 센다. 검사 기록(`runs`)은 묶음이 여럿이어도 한 줄이다.
+- 충돌이나 테스트를 고친 커밋을 올리면 워커가 그 커밋의 검사를 바로 큐에 넣는다. 동기화를 기다리지 않는다.
+- 도중에 멈춘 검사(실패, 워커 종료)는 같은 커밋의 다음 작업이 멈춘 노드부터 이어 간다. 끝난 노드는 다시 돌지 않는다. 처음부터 하는 것은 새 커밋, `/recheck`, 끝난 검사를 다시 할 때, 파이프라인의 코드가 바뀌었을 때다.
 - 새 커밋이 오면 SHA가 달라져, 멈춰 있던 그래프는 따로 지우지 않아도 쓰이지 않는다.
-- 수정안의 머지 커밋에 검증한 결과를 옮겨 적을 때(4.9 "수정안 PR 상태 관리")는 검증한 커밋의 thread에서 끝난 상태를 읽어, 고친 위반을 빼고 남은 위반의 줄 번호를 머지 커밋에 맞춘 값으로 이 커밋의 thread를 채운다(`update_state`, 수정 판단이 끝난 것처럼). 그 뒤 코멘트 node만 돌린다(`graph.carry_flow`). 그래서 이 커밋의 체크포인트와 위반 기록(`violations`)도 보통의 검사처럼 남고, 코멘트 수정(4.11)과 다음 커밋이 그것을 읽는다.
+- 수정안의 머지 커밋에 검증한 결과를 옮겨 적을 때(4.9 "수정안 PR 상태 관리")는 검증한 커밋의 thread에서 끝난 상태를 읽어, 고친 위반을 빼고 남은 위반의 줄 번호를 머지 커밋에 맞춘 값으로 이 커밋의 thread를 채운다(`update_state`, 수정 판단이 끝난 것처럼). 그 뒤 코멘트 node부터 돌린다(`graph.carry_flow`). 그래서 이 커밋의 체크포인트와 위반 기록(`violations`)도 보통의 검사처럼 남고, 코멘트 수정(4.11)과 다음 커밋이 그것을 읽는다.
 
 **모델 호출 결과는 그래프 상태가 아니라 해시 키 캐시 테이블에 둔다.**
 

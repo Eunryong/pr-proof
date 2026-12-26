@@ -29,6 +29,7 @@ class FakeGh:
         self.head_repo = "o/r"
         self.author_association = "OWNER"
         self.author_login = "author"
+        self.base_ref = ""  # 비면 충돌을 찾지 않는다
         self.head_error: str | None = None
         # 제안 PR: 번호 → {"state", "merged", "merge_commit", "title", "body", "head", "base"}
         self.pulls: dict[int, dict] = {}
@@ -62,7 +63,7 @@ class FakeGh:
                 raise GitHubError(self.head_error)
             return (
                 f"{self.head}\t{self.base}\t{self.state}\t{self.head_ref}\t{self.head_repo}"
-                f"\t{self.author_association}\t{self.author_login}\n"
+                f"\t{self.author_association}\t{self.author_login}\t{self.base_ref}\n"
             )
         if args[:2] == ["api", "graphql"] and any("closingIssuesReferences" in x for x in args):
             self.linked_lookups += 1
