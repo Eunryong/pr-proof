@@ -222,7 +222,7 @@ def _start_ahead(job: PRJob, deps: Deps, found: Divided) -> None:
     targets = _targets(job.repo, deps, found)
     for pr in sorted(found.prs, key=lambda p: -p.number):
         if pr.number in targets and pr.number != job.pr_number:
-            deps.push_next(_job_of(job.repo, pr), held=False)
+            deps.push_next(_job_of(job.repo, pr), held=False, front=False)
 
 
 def _job_of(repo_name: str, pr: OpenPull) -> PRJob:
@@ -318,7 +318,7 @@ def _run_ahead(job: PRJob, deps: Deps, refs: PullRefs, target: ahead.Target) -> 
         ahead.save(store.redis, bare, name, number, state)
         log.info("미리 끝냄 %s#%s: %s, %s", name, number, status, state.notes)
         return f"ahead:{status}"
-    deps.push_next(job, held=True)
+    deps.push_next(job, held=True, front=False)
     return NEXT
 
 

@@ -44,5 +44,6 @@ def enqueue(redis: Redis, job: PRJob) -> EnqueueResult:
         job.model_dump_json(),
         retry=Retry(max=len(RETRY_INTERVALS), interval=list(RETRY_INTERVALS)),
         job_timeout=JOB_TIMEOUT_SECONDS,
+        at_front=job.kind == "close",  # 머지를 기다리던 PR을 바로 시작하게 한다
     )
     return "queued"

@@ -17,18 +17,30 @@ from app.worker.model.model_backend import ModelBackend
 from app.worker.store.state import Store
 
 
-def push_next(redis: Redis, job: PRJob, *, held: bool, wait_s: int = 0) -> None:
-    """이어서 할 작업을 큐의 맨 앞에 넣는다. 한 PR의 검사가 끝난 뒤 다음 PR로 간다. held는 이
-    작업의 키를 지금 작업이 쥐고 있는지다. 아니면 이미 대기 중인 같은 작업은 다시 넣지 않는다.
-    wait_s를 주면 그만큼 뒤에 큐에 들어간다."""
+def _to_front(queue: Queue, job: PRJob) -> None:
+    """대기 중인 같은 작업을 맨 앞으로 옮긴다. 이미 돌고 있으면 그대로 둔다."""
+    for queued in queue.jobs:
+        if PRJob.model_validate_json(queued.args[0]).dedup_key == job.dedup_key:
+            if queue.connection.lrem(queue.key, 1, queued.id):
+                queue.push_job_id(queued.id, at_front=True)
+            return
+
+
+def push_next(redis: Redis, job: PRJob, *, held: bool, wait_s: int = 0, front: bool = True) -> None:
+    """이어서 할 작업을 큐의 맨 앞에 넣는다. 한 PR의 검사가 끝난 뒤 다음 PR로 간다. front가
+    아니면 맨 뒤에 넣는다(앞 PR이 머지된 것으로 보고 미리 하는 검사, 4.15). held는 이
+    작업의 키를 지금 작업이 쥐고 있는지다. 아니면 이미 대기 중인 같은 작업은 다시 넣지 않고 맨
+    앞으로만 옮긴다. wait_s를 주면 그만큼 뒤에 큐에 들어간다."""
     key = state_keys_pure.job(job.dedup_key)
+    queue = Queue(state_keys_pure.QUEUE_NAME, connection=redis)
     if not redis.set(key, "1", nx=not held, ex=state_keys_pure.JOB_TTL_SECONDS):
+        if front:
+            _to_front(queue, job)
         return
     intervals = list(state_keys_pure.RETRY_INTERVALS)
-    queue = Queue(state_keys_pure.QUEUE_NAME, connection=redis)
     options = {
         "retry": Retry(max=len(intervals), interval=intervals),
-        "job_timeout": state_keys_pure.JOB_TIMEOUT_SECONDS, "at_front": True,
+        "job_timeout": state_keys_pure.JOB_TIMEOUT_SECONDS, "at_front": front,
     }  # fmt: skip
     work = (state_keys_pure.WORKER_FUNCTION, job.model_dump_json())
     if wait_s:
