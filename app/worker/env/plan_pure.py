@@ -357,7 +357,8 @@ def judge_base_run(run: TestRun, *, has_test_step: bool) -> BaseVerdict:
     """묶음 하나를 base에서 돌린 결과로 그 묶음의 처방이 맞는지 정한다.
 
     통과하면 맞음. 테스트 단계가 없는 처방이 빌드를 마치면 맞음. 명령이 없거나(126·127), 시간
-    상한을 넘었거나, 결과 파일을 읽지 못했거나, 테스트 단계가 테스트 0개를 보고하면 처방이 틀림.
+    상한을 넘었거나, 결과 파일을 읽지 못했거나, 테스트 단계가 테스트 0개나
+    오류만 보고하면 처방이 틀림.
     그 밖의 빌드 실패와 테스트 실패는 코드 탓일 수도 있어 다음 회차의 모델이 고른다.
     """
     match run.status:
@@ -368,7 +369,9 @@ def judge_base_run(run: TestRun, *, has_test_step: bool) -> BaseVerdict:
         case "build_failed" | "failed":
             failing = failing_step(run)
             not_found = failing is not None and failing.exit_code in NOT_FOUND_EXITS
-            return "repair" if not_found else "choose"
+            r = run.report
+            only_errors = r is not None and r.errors and not (r.passed or r.failed)
+            return "repair" if not_found or only_errors else "choose"
         case "timeout" | "unrunnable" | "cancelled" | "no_env":
             return "repair"
         case _:
@@ -378,6 +381,16 @@ def judge_base_run(run: TestRun, *, has_test_step: bool) -> BaseVerdict:
 def failing_step(run: TestRun) -> StepRun | None:
     """처음 실패한 빌드 단계, 없으면 테스트 단계."""
     return next((s for s in run.build if s.exit_code != 0), None) or run.test
+
+
+def pr_failure_note(plan_id: int, missing: str, output: str) -> str:
+    """base에서는 통과한 처방이 PR의 코드에서 설치되지 않은 것 때문에 실패했다는 글."""
+    return (
+        f"저장한 처방 #{plan_id}으로 PR의 코드를 돌렸더니 설치되지 않은 것 때문에 실패했다. 이것이 "
+        "설치되도록 처방을 고친다. 바꿀 까닭이 없는 층은 글자 그대로 둔다. PR이 더한 파일은 작업 "
+        f"폴더(base)에 없을 수 있다.\n설치되지 않은 것: {missing}\n"
+        f"PR에서 실패한 출력의 끝:\n{output}"
+    )
 
 
 def problems_feedback(problems: Sequence[str]) -> str:

@@ -60,6 +60,7 @@ from app.worker.env.plan_pure import (
     is_fresh,
     judge_run,
     plan_reads,
+    pr_failure_note,
     problems_feedback,
     read_answer,
     reads_problems,
@@ -147,19 +148,23 @@ def plan_environment(
     names: docker_cli.Names = docker_cli.DEFAULT_NAMES,
     bake_and_run: "BakeAndRun | None" = None,
     cache: Path | None = None,
+    failure: tuple[str, str] | None = None,
+    max_rounds: int = MAX_ROUNDS,
 ) -> EnvPlan:
     """base_sha의 처방을 돌려준다. worktree는 그 저장소의 worktree(base의 side worktree를 여기서
     만든다), model은 `model.env`다. 저장한 처방이 그대로 쓸 만하면 모델을 부르지 않는다. 아니면
     가장 최근 처방을 새 base에서 먼저 돌려 보고, 설치 입력 말고 바뀐 것이 있으면 모델이 다시
     본다. builtin은 그 폴더를 파이프라인의 Python 실행 방법으로 돌리는 함수다(모델이 처방 대신 고를
     수 있다). bake_and_run은 처방을 굽고 돌리는 함수다(기본은 docker로). cache는 의존성 층을 굽는
-    동안 붙일 저장소의 캐시 폴더다.
+    동안 붙일 저장소의 캐시 폴더다. failure는 저장한 처방이 PR의 코드에서
+    실패했을 때의 (설치되지 않은 것, 실패한 출력)이다. 있으면 저장한 것을 그대로 쓰지 않고 모델이
+    max_rounds회 안에 고친다.
 
     docker나 네트워크가 실패하면 SandboxError, git이 실패하면 GitError를 올린다.
     """
     scope = EnvScope(budget.repo)
     saved = _saved(worktree, base_sha, store=store, repo_name=budget.repo, model=model)
-    if saved is not None:
+    if saved is not None and failure is None:
         budget.record_hit(scope, stage="env", tier="light", model=model)
         return saved
     run_recipe = bake_and_run or _docker_bake_and_run(limits, names, cache, builtin)
@@ -169,7 +174,15 @@ def plan_environment(
         if isinstance(denied, Denied):
             return EnvUnplanned("cap", denied.reason)
     start: _Start | None = None
-    if latest is not None:
+    if latest is not None and failure is not None:
+        note = pr_failure_note(latest.plan_id, *failure)
+        previous = Previous(latest.raw, note, may_choose_red=False)
+        start = _Start(previous, None, Round(0, "PR에서 설치되지 않은 것이 있음", note),
+                       latest.plan_id)  # fmt: skip
+        denied = budget.decide(scope, "light")
+        if isinstance(denied, Denied):
+            return EnvUnplanned("cap", denied.reason, (start.round,))
+    elif latest is not None:
         with repo.side_worktree(worktree, base_sha) as side:
             tried = _retry_latest(latest, side, base_sha, run_recipe, store=store,
                                   repo_name=budget.repo, model=model)  # fmt: skip
@@ -198,7 +211,8 @@ def plan_environment(
         read_code(side, command=bench.run, limits=commands) as ask,
     ):
         planner = _Planner(side, base_sha, ask, root, platform, store=store, budget=budget,
-                           model=model, run_recipe=run_recipe, start=start)  # fmt: skip
+                           model=model, run_recipe=run_recipe, start=start,
+                           max_rounds=max_rounds)  # fmt: skip
         planned = planner.run()
     if (
         isinstance(planned, EnvUnplanned) and planned.kind != "nothing_to_run"
@@ -394,12 +408,12 @@ class _Planner:
     def __init__(
         self, side: Path, base_sha: str, ask: AskModel, root: tuple[str, ...], platform: Platform,
         *, store: Store, budget: CallBudget, model: str, run_recipe: BakeAndRun,
-        start: _Start | None,
+        start: _Start | None, max_rounds: int = MAX_ROUNDS,
     ) -> None:  # fmt: skip
         self.side, self.base_sha, self.ask = side, base_sha, ask
         self.root, self.platform = root, platform
         self.store, self.budget, self.model = store, budget, model
-        self.run_recipe = run_recipe
+        self.run_recipe, self.max_rounds = run_recipe, max_rounds
         self.scope = EnvScope(budget.repo)
         self.answers: dict[str, tuple[Answer, Mapping[str, object]]] = {}
         self.rounds: list[Round] = [start.round] if start is not None else []
@@ -412,7 +426,9 @@ class _Planner:
 
     def run(self) -> EnvPlan:
         policy = LoopPolicy(
-            max_attempts=MAX_ROUNDS, may_call=self.budget.may_call(self.scope), heavy_after=None
+            max_attempts=self.max_rounds,
+            may_call=self.budget.may_call(self.scope),
+            heavy_after=None,
         )
         try:
             final = build_loop("plan_env", self.write, self.verify, policy).invoke({"task": {}})

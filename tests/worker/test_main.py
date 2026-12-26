@@ -11,7 +11,7 @@ from app.shared import config, state_keys_pure
 from app.shared.db_pure import Run
 from app.shared.job_pure import PRJob
 from app.shared.ops_alert_pure import TEXT
-from app.worker import main, preflight, retry, update
+from app.worker import flow_nodes, main, preflight, retry, update
 from app.worker.git.github import GitHubError
 from app.worker.lang.python import DependencyInstallError
 from app.worker.rules import doc_rules
@@ -199,15 +199,33 @@ def test_last_environment_retry_says_not_checked_and_releases_key(env) -> None:
     assert env["redis"].get(state_keys_pure.job(job.dedup_key)) is None
 
 
-def test_resolution_failure_is_unrunnable_at_once(env) -> None:
-    def no_package(*args, **kwargs):
-        raise DependencyInstallError("resolution", "key", "No matching distribution found for x")
+def _fails_until_replanned(env, kind: str) -> list[object]:
+    """환경을 다시 만들기 전에는 의존성 설치가 실패한다. 다시 만들 때 받은 까닭을 모은다."""
+    replanned: list[object] = []
+    planned = flow_nodes.plan_environment
 
-    use_runner(env, no_package)
-    assert main.handle(_payload(), env["deps"]) == "unrunnable"
-    body = bodies(env["gh"])[-1]
-    assert "⚠️ 테스트를 실행하지 못함: 의존성 설치 실패" in body
-    assert "규칙 문서가 없어 규칙을 확인하지 않음" in body  # 규칙 경로는 설치와 따로 돈다
+    def plan(*args, failure=None, **kwargs):
+        if failure is not None:
+            replanned.append(failure)
+        return planned(*args, **kwargs)
+
+    def install(*args, **kwargs):
+        if not replanned:
+            raise DependencyInstallError(kind, "key", "No matching distribution found for x")
+        return PASSED
+
+    use_runner(env, install)
+    env["monkeypatch"].setattr(flow_nodes, "plan_environment", plan)
+    env["monkeypatch"].setattr(flow_nodes.missing, "not_installed", lambda *a, **k: "x가 없음")
+    return replanned
+
+
+def test_resolution_failure_rebuilds_the_environment(env) -> None:
+    replanned = _fails_until_replanned(env, "resolution")
+    assert main.handle(_payload(), env["deps"]) == "passed"
+    ((why, output),) = replanned
+    assert why == "x가 없음" and "No matching distribution found for x" in output
+    assert "실행하지 못함" not in bodies(env["gh"])[-1]
 
 
 def test_tests_get_repo_memory_limit(env) -> None:
@@ -232,19 +250,17 @@ def test_commit_that_goes_stale_during_rule_reading_stops(env) -> None:
     assert main.handle(_payload(), env["deps"]) == "stale"
 
 
-@pytest.mark.parametrize(("attempt", "unrunnable"), [(1, False), (2, True)])
-def test_unknown_install_failure_uses_retry_count(env, attempt: int, unrunnable: bool) -> None:
-    def build_failure(*args, **kwargs):
-        raise DependencyInstallError("unknown", "key", "Failed building wheel")
-
-    use_runner(env, build_failure)
+@pytest.mark.parametrize(("attempt", "replans"), [(1, False), (2, True)])
+def test_unknown_install_failure_uses_retry_count(env, attempt: int, replans: bool) -> None:
+    replanned = _fails_until_replanned(env, "unknown")
     env["monkeypatch"].setattr(retry, "attempt", lambda: (attempt, False))
-    if unrunnable:
-        assert main.handle(_payload(), env["deps"]) == "unrunnable"
+    if replans:
+        assert main.handle(_payload(), env["deps"]) == "passed"
     else:
         with pytest.raises(DependencyInstallError):
             main.handle(_payload(), env["deps"])
         assert "환경 문제로 대기 중" in bodies(env["gh"])[-1]
+    assert bool(replanned) is replans
 
 
 def _checks(*failing: str):

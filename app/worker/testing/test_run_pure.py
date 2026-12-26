@@ -66,14 +66,6 @@ class TestReport:
     failed_tests: tuple[str, ...] = ()
 
 
-def nothing_ran(report: TestReport) -> str:
-    """테스트가 하나도 실행되지 않고 오류만 났으면 그 까닭(실행 불가), 아니면 빈 글. 테스트를 읽다가
-    난 오류(없는 패키지 등)는 코드가 틀렸다는 결과가 아니다."""
-    if not report.errors or report.passed or report.failed:
-        return ""
-    return f"실행된 테스트 없음, 테스트를 읽거나 준비하다 난 오류 {report.errors}개"
-
-
 @dataclass(frozen=True)
 class EnvUse:
     """환경 처방으로 돌렸을 때의 환경. 처방 본문은 env_plans에서 plan_id로 다시 읽는다.

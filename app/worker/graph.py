@@ -90,7 +90,9 @@ from app.worker.flow_state import (
 )
 from app.worker.git import repo
 from app.worker.lang import python
+from app.worker.lang.install_pure import install_failure_outcome
 from app.worker.model.model_backend import PipelineTool
+from app.worker.report import report
 from app.worker.rules import doc_rules, pr_check_pure
 from app.worker.rules.doc_rules_pure import Found
 from app.worker.sandbox import container, docker_cli, toolcache
@@ -270,7 +272,7 @@ def pr_build(ctx: FlowContext, job: PRJob, env: EnvRef | None) -> Built:
     없으면 빌드 단계가 없고 테스트만 돈다."""
     ready = _prepared(ctx, job, env) if env is not None else None
     if ctx.run_tests is not None or not isinstance(ready, PlannedRun):
-        return Built(TestRun(verdict="no_tests"), lambda: pr_tests(ctx, job, env=env))
+        return Built(TestRun(verdict="no_tests"), lambda: _installed(ctx, job, env))
     stack = ExitStack()
     ctx.stack.callback(stack.close)
     side, sha, since = stack.enter_context(_merged(ctx, job))
@@ -294,6 +296,19 @@ def pr_build(ctx: FlowContext, job: PRJob, env: EnvRef | None) -> Built:
         return Built(run, lambda: run, stack.close)
     chooser = _chooser(ctx, job, since)
     return Built(run, lambda: in_slot(lambda: opened[0].test(chooser)), stack.close)
+
+
+def _installed(ctx: FlowContext, job: PRJob, env: EnvRef | None) -> TestRun:
+    """처방의 빌드 단계가 없는 테스트. 의존성을 설치하지 못한 것은 환경의 실패로 돌려준다. 네트워크
+    탓일 수 있으면 그대로 올려 작업을 다시 시도하게 한다."""
+    try:
+        return pr_tests(ctx, job, env=env)
+    except python.DependencyInstallError as e:
+        if install_failure_outcome(e.kind, 2 if ctx.retrying else 1) == "environment":
+            raise
+        why = report.install_failure_reason(e.kind, e.packages)
+        step = StepRun("의존성 설치", None, output=str(e))
+        return TestRun(test=step, verdict="unrunnable", unrunnable_why=why)
 
 
 def _run_tests(
@@ -530,7 +545,10 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
         AUTHOR_CHECKERS, after_doc, {"next": DETECT, "done": PLAN_ENV, "stop": END}
     )
     graph.add_conditional_edges(DETECT, route, {"next": PLAN_ENV, "stop": END})
-    graph.add_conditional_edges(PLAN_ENV, route, {"next": JUDGE, "stop": END})
+    # 빌드·테스트가 설치되지 않은 것 때문에 실패해 돌아왔으면 다시 빌드로 간다
+    graph.add_conditional_edges(
+        PLAN_ENV, lambda s: flow_nodes.after_env(ctx, s), [JUDGE, BUILD, END]
+    )
     graph.add_conditional_edges(JUDGE, route, {"next": PR_CHECK, "stop": END})
     graph.add_conditional_edges(PR_CHECK, route, {"next": PR_DESCRIPTION, "stop": END})
     graph.add_conditional_edges(PR_DESCRIPTION, route, {"next": LINKED_ISSUES, "stop": END})
@@ -539,8 +557,8 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
     # 돌아가고, 고친 코드는 다시 빌드부터 지난다
     worked = (FIX_TESTS, DELIVER_TESTS, DELIVER_CONFLICT)
     after_work = lambda other: lambda s: flow_nodes.after_work(ctx, s, other)  # noqa: E731
-    graph.add_conditional_edges(BUILD, after_work(TEST), [TEST, *worked, END])
-    graph.add_conditional_edges(TEST, after_work(DECIDE), [DECIDE, *worked, END])
+    graph.add_conditional_edges(BUILD, after_work(TEST), [TEST, PLAN_ENV, *worked, END])
+    graph.add_conditional_edges(TEST, after_work(DECIDE), [DECIDE, PLAN_ENV, *worked, END])
     graph.add_conditional_edges(DECIDE, route, {"next": "comment", "stop": END})
     graph.add_conditional_edges("comment", next_fix, fix_targets)
     graph.add_conditional_edges(
@@ -585,7 +603,7 @@ def run_flow(
     코멘트까지 가지 못했으면 stopped가 들어 있다. 승인 대기로 멈추면 commented만 있다.
     """
     ends = list(STAGE_ENDS) if staged else None
-    ctx.together = staged
+    ctx.together, ctx.retrying = staged, retry
     with ctx.stack:
         saver = open_checkpointer(ctx.data_dir, ctx.stack)
         config = thread_config(job)

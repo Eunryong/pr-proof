@@ -17,7 +17,7 @@ EMPTY = b"<testsuites/>"
         (0, PASSED, "passed"),
         (8, FAILED, "failed"),
         (0, FAILED, "failed"),
-        (8, ERROR, "unrunnable"),  # 실행된 테스트 없이 오류만 났다
+        (8, ERROR, "failed"),  # 테스트를 읽다가 난 오류도 실패다
         (0, EMPTY, "no_tests"),
         (8, EMPTY, "no_tests"),
     ],

@@ -190,6 +190,10 @@ class FlowState(TypedDict, total=False):
     model_requested: bool
     # 환경 준비의 결과 (4.5). 본문은 env_plans에 있다
     env: EnvRef
+    # PR의 코드가 설치되지 않은 것 때문에 실패해 환경을 다시 만드는 중이면 (설치되지 않은 것, 실패한
+    # 출력). 다시 만들고 빌드하면 비운다
+    env_failure: tuple[str, str] | None
+    env_rounds: int  # 다시 만드는 데 쓴 회차
     test_run: TestRun
     commented: bool
     fix_skill: str  # 승인 대기에서 `/fix`가 고른 묶음
@@ -256,6 +260,8 @@ class FlowContext:
     author: Author | None = None
     # 검수와 같이 시작한 뒤 단계의 결과 (단계 이름 → 결과, `flow_nodes.start_ahead`)
     together: bool = False
+    # 실패한 작업을 RQ가 다시 시도하는 것인지
+    retrying: bool = False
     ahead: dict[str, Future[Any]] = field(default_factory=dict)
     quiet: bool = False  # 진행 글을 고치지 않는다
     # 앞 PR이 머지된 것으로 보고 미리 하는 검사. 충돌과 테스트만 고치고 수정안 PR은 만들지 않는다

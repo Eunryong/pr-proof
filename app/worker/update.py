@@ -32,7 +32,6 @@ from app.worker.git import lanes, repo
 from app.worker.git.github import PullRefs, ResultComment
 from app.worker.git.lanes import Divided
 from app.worker.git.lanes_pure import OpenPull
-from app.worker.lang.install_pure import install_failure_outcome
 from app.worker.lang.python import DependencyInstallError
 from app.worker.report import report
 from app.worker.rules.doc_rules_pure import Found
@@ -420,21 +419,7 @@ def run_admitted(
             result = graph.run_flow(
                 job, ctx, retry=attempt > 1, resume=resume, staged=deps.push_next is not None
             )
-    except DependencyInstallError as e:
-        if install_failure_outcome(e.kind, attempt) == "unrunnable":
-            body = report.render_install_failure(
-                job.head_sha, base=ctx.base, doc_rules=ctx.doc_rules, kind=e.kind,
-                packages=e.packages, pr=ctx.pr_checks, description=ctx.pr_description,
-                issues=ctx.linked_issues,
-            )  # fmt: skip
-            ctx.comment_id = github.upsert_comment(
-                job.repo, job.pr_number, body, ctx.comment_id, head_sha=job.head_sha
-            )
-            store.finish_run(run_id, "done", test_status="unrunnable", comment_id=ctx.comment_id)
-            return "unrunnable"
-        retry.environment_failure(job, ctx, run_id, final, e)
-        raise
-    except retry.EnvironmentFailure as e:
+    except (DependencyInstallError, *retry.EnvironmentFailure) as e:
         retry.environment_failure(job, ctx, run_id, final, e)
         raise
     except Exception as e:  # 파이프라인 버그, rq JobTimeoutException(작업 시간 초과)

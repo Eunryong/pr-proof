@@ -102,11 +102,10 @@ def test_each_test_status_has_one_line(run: TestRun, line: str) -> None:
     assert report.run_lines(run, 1.5) == [line]
 
 
-def test_nothing_ran_is_not_a_test_failure() -> None:
-    """모든 테스트 파일을 읽다가 오류가 난 것은 PR의 테스트가 실패한 것이 아니다."""
+def test_errors_while_loading_tests_are_failures() -> None:
     files = tuple(f"tests/test_{n}.py" for n in range(37))
-    (line,) = report.run_lines(pytest_run(2, TestReport(errors=37, failed_tests=files)))
-    assert line.startswith("⚠️ 테스트를 실행하지 못함: 실행된 테스트 없음") and "실패" not in line
+    lines = report.run_lines(pytest_run(2, TestReport(errors=37, failed_tests=files)))
+    assert lines[:2] == ["❌ 테스트 37개 실패", "- `tests/test_0.py`"]
 
 
 def test_failed_tests_are_named_up_to_the_limit() -> None:
@@ -294,12 +293,6 @@ def test_carried_result_and_config_problems() -> None:
     assert "수정안 #900을 머지한 커밋이라 그 검사의 결과를 옮겨 적음" in text
     assert "⚠️ 고친 위반 1건은 도구로 재검사하지 못함" in text
     assert "⚠️ 설정 문제\n- 설정이 깨짐" in text
-
-
-def test_install_failure_keeps_rules() -> None:
-    found = _found(_judged(1), violations=(_violation("R-1"),))
-    text = report.render_install_failure(HEAD, doc_rules=found)
-    assert "⚠️ 테스트를 실행하지 못함: 의존성 설치 실패" in text and "❌ 규칙 1개 위반" in text
 
 
 def test_waiting_comments_show_no_result() -> None:

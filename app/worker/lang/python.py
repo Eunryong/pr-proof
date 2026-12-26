@@ -80,7 +80,6 @@ from app.worker.testing.test_run_pure import (
     TestReport,
     TestRun,
     TestVerdict,
-    nothing_ran,
 )
 
 # ---- 런타임 ----
@@ -482,8 +481,7 @@ def _pytest_verdict(exit_code: int | None, report: TestReport | None) -> tuple[T
     if report is not None and exit_code == 0:
         return "passed", ""
     if report is not None and exit_code in PYTEST_FAILED:
-        why = nothing_ran(report)
-        return ("unrunnable", why) if why else ("failed", "")
+        return "failed", ""
     if exit_code in _PYTEST_UNRUNNABLE_WHY:
         return "unrunnable", _PYTEST_UNRUNNABLE_WHY[exit_code]
     if report is None:

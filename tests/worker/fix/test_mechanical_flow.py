@@ -16,7 +16,7 @@ import pytest
 
 from app.shared import state_keys_pure
 from app.shared.job_pure import PRJob
-from app.worker import main, retry
+from app.worker import flow_nodes, main, retry
 from app.worker.config import base_config
 from app.worker.config.repo_config_pure import PrDescriptionSettings
 from app.worker.core.checker_pure import CheckerKind, tool_codes
@@ -303,6 +303,8 @@ def test_failing_tests_block_the_fix(mech_env) -> None:
     _open(mech_env, {**BASE_FILES, **APPROVAL})  # 테스트 수정은 승인을 기다린다
     failed = pytest_run(1, TestReport(passed=8, failed=1, total=9))
     use_runner(mech_env, lambda *a, **k: failed)
+    # 환경 탓이 아니라는 답이 있다
+    mech_env["monkeypatch"].setattr(flow_nodes.missing, "not_installed", lambda *a, **k: "")
     assert _update(mech_env) == "failed"
     body = _comment(mech_env)
     assert "❌ 테스트 1개 실패" in body and "/fix tests" in body and "수정안" not in body

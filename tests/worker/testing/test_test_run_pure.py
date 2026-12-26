@@ -12,7 +12,6 @@ from app.worker.testing.test_run_pure import (
     TestReport,
     TestRun,
     combine_units,
-    nothing_ran,
 )
 
 SUMMARY: Final = TestReport(passed=1, total=1)
@@ -240,9 +239,3 @@ def test_units_take_the_worst_status_and_sum_their_tests() -> None:
     assert [s.name for s in run.steps] == ["a: t", "b: t"]
     assert combine_units((good, none)).status == "passed"
     assert combine_units((good,)) == replace(good, unit="")
-
-
-def test_errors_without_any_executed_test_mean_nothing_ran() -> None:
-    assert nothing_ran(TestReport(errors=28, total=28)).endswith("오류 28개")
-    assert nothing_ran(TestReport(errors=1, passed=1, total=2)) == ""
-    assert nothing_ran(TestReport()) == ""

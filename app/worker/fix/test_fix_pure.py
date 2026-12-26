@@ -20,8 +20,8 @@ STATE_TYPES: Final = (
     ("app.worker.fix.test_fix_pure", "TestTry"),
     ("app.worker.fix.test_fix_pure", "TestWork"),
 )
-# 코드를 고쳐 나아질 수 있는 상태. 나머지(환경 없음, 실행 불가)는 결과 코멘트가 까닭을 알린다
-FIXABLE: Final = frozenset({"failed", "build_failed", "timeout"})
+# 고치러 가는 상태. 환경을 정하지 못한 것(no_env)은 결과 코멘트가 까닭을 알린다
+FIXABLE: Final = frozenset({"failed", "build_failed", "timeout", "unrunnable"})
 TEST_FIX_POLICY: Final = ScopePolicy(modify_only=False, protect_tests=False, protect_github=True)
 _CAUSE: Final = "원인:"
 
@@ -152,11 +152,11 @@ def failed_names(run: TestRun, line: str) -> tuple[str, ...]:
 
 
 def failure_output(run: TestRun) -> str:
-    """통과하지 못한 묶음마다의 출력."""
+    """통과하지 못한 묶음마다의 출력. 결과를 내지 못했으면 그 까닭을 앞에 붙인다."""
     if not run.units:
-        return run.output
+        return "\n".join(t for t in (run.unrunnable_reason, run.output) if t)
     bad = [u for u in run.units if u.status not in ("passed", "no_tests")]
-    return "\n\n".join(f"[{u.unit}]\n{u.output}" for u in bad)
+    return "\n\n".join(f"[{u.unit}]\n{failure_output(u)}" for u in bad)
 
 
 def tests_lost(first: TestRun, now: TestRun) -> bool:

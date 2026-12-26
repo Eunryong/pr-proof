@@ -77,7 +77,7 @@ def test_failing_test_is_reported(job: str, worktree: Path) -> None:
 def test_collection_error_is_reported(job: str, worktree: Path) -> None:
     (worktree / "tests" / "test_broken.py").write_text("import no_such_module\n")
     run = python.run_tests(job, worktree)
-    assert run.status == "unrunnable" and run.report.errors >= 1
+    assert run.status == "failed" and run.report.errors >= 1
     assert "tests/test_broken.py" in run.report.failed_tests
 
 

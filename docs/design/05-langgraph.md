@@ -23,6 +23,9 @@ flowchart TD
     detect["detect<br/>도구·검사기 (샌드박스)"] --> plan_env["plan_env<br/>환경 처방 또는 Python 실행 방법 (모델이 정함)"]
     plan_env --> judge["judge<br/>모델 판단 (읽기, 샌드박스의 명령)"]
     judge --> build["build<br/>빌드 단계 전부 (샌드박스)"]
+    build -->|"설치되지 않은 것이 있음"| plan_env
+    test -->|"설치되지 않은 것이 있음"| plan_env
+    plan_env -->|"환경을 다시 만듦"| build
     build -->|"처음 검사"| test["test<br/>빌드한 컨테이너에서 테스트, 커버리지"]
     test -->|"처음 검사"| decide["decide<br/>수정 판단: 파이프라인 먼저, 나머지는 모델"]
     decide --> report["report<br/>결과 코멘트 갱신"]
