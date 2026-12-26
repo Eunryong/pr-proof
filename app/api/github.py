@@ -151,6 +151,10 @@ def list_feedback(repo: str, pr_number: int, runner: GhRunner = run_gh) -> list[
     return items
 
 
+def is_open(repo: str, pr_number: int, runner: GhRunner = run_gh) -> bool:
+    return runner(["api", f"repos/{repo}/pulls/{pr_number}", "--jq", ".state"]).strip() == "open"
+
+
 def list_open_prs(repo: str, runner: GhRunner = run_gh) -> list[OpenPR]:
     out = runner(
         ["pr", "list", "--repo", repo, "--state", "open", "--limit", "200", "--json", PR_FIELDS]

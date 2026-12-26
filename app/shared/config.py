@@ -40,6 +40,7 @@ class ConfigError(RuntimeError):
 
 class SyncConfig(BaseModel):
     interval_minutes: float = 5  # 0이면 동기화 루프를 띄우지 않는다
+    closed_check_seconds: float = 20  # 머지되거나 닫힌 PR을 확인하는 간격. 0이면 하지 않는다
     env_error_backoff_minutes: float = 30
     # .venv 설치(최대 15분) 동안은 생존 확인을 남기지 못하므로 그보다 길게 둔다
     heartbeat_timeout_minutes: float = 20

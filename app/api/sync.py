@@ -126,6 +126,34 @@ def run_once(
     return result
 
 
+def check_closed(
+    settings: PipelineConfig,
+    redis: Redis,
+    *,
+    list_prs: Callable[[str], list[github.OpenPR]] = github.list_open_prs,
+    is_open: Callable[[str, int], bool] = github.is_open,
+) -> list[tuple[str, int]]:
+    """지난번에 열려 있던 PR 중 머지되거나 닫힌 것을 찾아, 돌던 검사를 바로 멈추게 하고 닫힘 작업을
+    넣는다. 닫힘 작업이 다음 PR을 새 대상 브랜치에서 시작한다 (4.15). 목록에서 빠진 PR은 정말
+    닫혔는지 GitHub에서 한 번 더 본다."""
+    out = []
+    for repo in settings.repos:
+        key = state_keys_pure.open_prs(repo)
+        try:
+            now_open = {pr.number for pr in list_prs(repo)}
+            gone = sorted(set(json.loads(redis.get(key) or "[]")) - now_open)
+            closed = [n for n in gone if not is_open(repo, n)]
+        except github.GitHubReadError as e:
+            log.warning("닫힌 PR 확인: %s 조회 실패, 다음에 다시 한다: %s", repo, e)
+            continue
+        for number in closed:
+            redis.set(state_keys_pure.latest_head(repo, number), state_keys_pure.CLOSED_HEAD)
+            queue.enqueue(redis, PRJob(repo=repo, pr_number=number, kind="close", source="sync"))
+            out.append((repo, number))
+        redis.set(key, json.dumps(sorted(now_open | (set(gone) - set(closed)))))
+    return out
+
+
 def alert_lasting(previous: frozenset[Kind], current: frozenset[Kind], data_dir: Path) -> None:
     """동기화가 두 주기 연속으로 본 환경 오류만 알린다. 한 번의 네트워크 끊김은 다음 주기에 풀리고,
     워커의 재시도에 해당하는 것이 동기화에는 다음 주기뿐이다. 같은 종류는 30분에 한 번이다."""
