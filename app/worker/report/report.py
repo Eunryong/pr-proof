@@ -581,6 +581,12 @@ def render_progress(head_sha: str, step: str) -> str:
     return _comment(head_sha, [f"진행 중 ({step})"])
 
 
+def with_progress(result: str, step: str) -> str:
+    """결과 코멘트의 끝(커밋 줄 앞)에 지금 하는 일을 붙인다."""
+    body, mark, commit = result.rpartition("<sub>커밋 ")
+    return f"{body}진행 중 ({step})\n\n{mark}{commit}"
+
+
 def render_waiting(head_sha: str, first: int) -> str:
     """같은 갈래의 앞 PR을 기다린다 (4.15)."""
     return _comment(

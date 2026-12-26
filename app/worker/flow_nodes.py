@@ -469,6 +469,20 @@ def comment(ctx: FlowContext, state: FlowState) -> FlowState:
     return {"commented": True}
 
 
+def fixing(ctx: FlowContext, state: FlowState, step: str) -> None:
+    """수정 단계의 진행 글. 이미 쓴 검사 결과는 남기고 그 아래에 붙인다."""
+    job = state["job"]
+    if not state.get("commented"):
+        return progress(ctx, job, step)
+    if ctx.quiet:
+        return None
+    ctx.comment_id = ctx.github.upsert_comment(
+        job.repo, job.pr_number, report.with_progress(render(ctx, state), step), ctx.comment_id,
+        head_sha=job.head_sha,
+    )  # fmt: skip
+    return None
+
+
 def next_fix(ctx: FlowContext, state: FlowState) -> str:
     """코멘트 뒤: 바로 고칠 묶음이 있으면 그 수정, 승인을 기다릴 묶음이 있으면 대기."""
     if ctx.store.is_stale(state["job"]):
@@ -501,7 +515,7 @@ def fix_mechanical(ctx: FlowContext, state: FlowState, *, tests_for: TestsFn) ->
     job, found = state["job"], state["doc_rules"]
     picked = targets(state, MECHANICAL)
     fresh_worktree(ctx, job)
-    progress(ctx, job, "기계적 수정")
+    fixing(ctx, state, "기계적 수정")
     rt = doc_runtime(ctx, state)
     notes = model_fix.notes_for(found, picked, ctx.worktree)
     outcome = mechanical_fix.fix_violations(
@@ -630,7 +644,7 @@ def fix_tests(
     failed = test_fix_pure.failed_names(run, format_test_line(run))
     if why:
         return {"test_fix": TestFix("refused", failed, detail=why)}
-    progress(ctx, job, "실패한 테스트 수정")
+    fixing(ctx, state, "실패한 테스트 수정")
     rt = doc_runtime(ctx, state)
     with shell_for(job, env) as command:
         outcome = test_fix.fix_tests(
@@ -656,7 +670,7 @@ def deliver_tests(ctx: FlowContext, state: FlowState) -> FlowState:
     if not fix.ready:
         return {}
     fresh_worktree(ctx, job)
-    progress(ctx, job, "실패한 테스트를 고친 커밋")
+    fixing(ctx, state, "실패한 테스트를 고친 커밋")
     stored = model_fix.reapply(ctx.store, fix.attempt_id, ctx.worktree)
     if isinstance(stored, str):
         result = ProposalResult(reason=stored)
@@ -667,8 +681,10 @@ def deliver_tests(ctx: FlowContext, state: FlowState) -> FlowState:
     out: FlowState = {"proposals": {**state.get("proposals", {}), TESTS: result}}
     if result.commit:  # 나머지 검사는 올린 커밋에서 한다
         if not ctx.predicted:
-            progress(
-                ctx, job, f"실패한 테스트를 고친 커밋 {result.commit}을 올림. 그 커밋을 검사합니다"
+            fixing(
+                ctx,
+                state,
+                f"실패한 테스트를 고친 커밋 {result.commit}을 올림. 그 커밋을 검사합니다",
             )
         out["stopped"] = "pushed"
     return out
@@ -682,7 +698,7 @@ def deliver_mechanical(ctx: FlowContext, state: FlowState) -> FlowState:
         return {}
     job = state["job"]
     fresh_worktree(ctx, job)
-    progress(ctx, job, "수정안 PR (기계적 수정)")
+    fixing(ctx, state, "수정안 PR (기계적 수정)")
     stored = model_fix.reapply(ctx.store, fix.attempt_id, ctx.worktree)
     if isinstance(stored, str):
         result = ProposalResult(reason=stored)
@@ -701,7 +717,7 @@ def fix_model(
     job, found = state["job"], state["doc_rules"]
     picked = targets(state, MODEL)
     fresh_worktree(ctx, job)
-    progress(ctx, job, "모델 수정")
+    fixing(ctx, state, "모델 수정")
     rt = doc_runtime(ctx, state)
     env = state.get("env")
     budget = rt.budget.with_targets(open_targets(state["fix_decisions"].decisions))
@@ -753,7 +769,7 @@ def deliver_model(ctx: FlowContext, state: FlowState) -> FlowState:
         return {}
     job = state["job"]
     fresh_worktree(ctx, job)
-    progress(ctx, job, "수정안 PR (모델 수정)")
+    fixing(ctx, state, "수정안 PR (모델 수정)")
     stored = model_fix.reapply(ctx.store, fix.attempt_id, ctx.worktree)
     if isinstance(stored, str):
         result = ProposalResult(reason=stored)
