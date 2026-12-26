@@ -389,6 +389,11 @@ def conflict_lines(view: FixView | None) -> list[str]:
     if not fix.ready:
         files = ", ".join(inline_code(f, MAX_TEXT_CHARS) for f in fix.files[:MAX_LISTED])
         hint = f" ({_FIX_FAILED['budget']})" if fix.status == "budget" else ""
+        if fix.cause:
+            return [
+                f"{FAILED} 충돌은 풀었지만 빌드·테스트를 통과하지 못해 올리지 않음",
+                f"- 원인: {inline_code(fix.cause, MAX_TEXT_CHARS)}",
+            ]
         return [f"{FAILED} 충돌을 풀지 못함: {files}{hint}"]
     if proposal is None:
         return [f"{FAILED} 충돌 {view.targets}곳: 푸는 중"]

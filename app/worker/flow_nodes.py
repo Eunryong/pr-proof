@@ -44,6 +44,7 @@ from app.worker.flow_state import (
     BUILD,
     BUNDLES,
     CONFLICT,
+    DELIVER_CONFLICT,
     DELIVER_TESTS,
     FIX_COMMENT,
     FIX_CONFLICT,
@@ -363,7 +364,7 @@ def build(ctx: FlowContext, state: FlowState, *, build_for: BuildFn) -> FlowStat
         ctx.built = take_ahead(ctx, BUILD, lambda: build_for(ctx, job, state.get("env")))
         return {"stopped": "cancelled"} if ctx.built.run.cancelled else {}
     open_fix_code(ctx, state)
-    fixing(ctx, state, f"고친 코드 빌드 ({work.attempt}번째 수정)")
+    fixing(ctx, state, f"{_worked_on(work)} 빌드")
     ctx.built = build_for(ctx, job, state.get("env"))
     run = ctx.built.run
     if run.cancelled:
@@ -373,6 +374,10 @@ def build(ctx: FlowContext, state: FlowState, *, build_for: BuildFn) -> FlowStat
     if work.next != "test":
         _close_built(ctx)
     return _worked(ctx, state, work)
+
+
+def _worked_on(work: TestWork) -> str:
+    return f"고친 코드 ({work.attempt}번째 수정)" if work.attempt else "충돌을 푼 코드"
 
 
 def _close_built(ctx: FlowContext) -> None:
@@ -392,10 +397,29 @@ def _worked(ctx: FlowContext, state: FlowState, work: TestWork) -> FlowState:
     """한 단계를 지난 상태. 끝났으면 결과를 저장하고 고치던 코드를 지운다."""
     if work.next != "done":
         return {"test_work": work}
-    code = ctx.fix_code
-    fix = test_fix.save_attempt(ctx.store, state["job"], work.result(), code.worktree)
+    code, job = ctx.fix_code, state["job"]
+    if work.conflict:
+        fix = _checked_conflict(state["conflict_fix"], work)
+        saved = conflict.save_attempt(ctx.store, job, state["conflict"], fix, code.worktree)
+        out: FlowState = {"test_work": work, "conflict_fix": saved}
+    else:
+        tests = test_fix.save_attempt(ctx.store, job, work.result(), code.worktree)
+        out = {"test_work": work, "test_fix": tests}
     code.close()
-    return {"test_work": work, "test_fix": fix}
+    return out
+
+
+def _checked_conflict(fix: ConflictFix, work: TestWork) -> ConflictFix:
+    """빌드와 테스트로 확인한 충돌 해결. 통과하지 못했으면 올리지 않는다."""
+    result = work.result()
+    if work.status != "ready":
+        why = result.cause or work.detail
+        return replace(fix, status="failed", detail=f"빌드·테스트: {work.detail}", cause=why)
+    notes = [t for t in (fix.explanation, work.explanation) if t]
+    return replace(
+        fix, changed=work.files, explanation="\n\n".join(notes), tests=work.tests,
+        cause=result.cause, models=tuple(dict.fromkeys((*fix.models, *work.models))),
+    )  # fmt: skip
 
 
 def after_work(ctx: FlowContext, state: FlowState, otherwise: str) -> str:
@@ -405,7 +429,8 @@ def after_work(ctx: FlowContext, state: FlowState, otherwise: str) -> str:
     work = state.get("test_work")
     if work is None:
         return otherwise
-    return {"fix": FIX_TESTS, "build": BUILD, "test": TEST, "done": DELIVER_TESTS}[work.next]
+    deliver = DELIVER_CONFLICT if work.conflict else DELIVER_TESTS
+    return {"fix": FIX_TESTS, "build": BUILD, "test": TEST, "done": deliver}[work.next]
 
 
 def test(ctx: FlowContext, state: FlowState, *, build_for: BuildFn) -> FlowState:
@@ -415,7 +440,7 @@ def test(ctx: FlowContext, state: FlowState, *, build_for: BuildFn) -> FlowState
         progress(ctx, job, "테스트 실행")
     else:
         open_fix_code(ctx, state)
-        fixing(ctx, state, f"고친 코드 테스트 ({work.attempt}번째 수정)")
+        fixing(ctx, state, f"{_worked_on(work)} 테스트")
 
     def tested() -> TestRun:
         if ctx.built is None:  # 다른 프로세스가 이어 받았다
@@ -428,8 +453,11 @@ def test(ctx: FlowContext, state: FlowState, *, build_for: BuildFn) -> FlowState
         if run.cancelled:
             return {"stopped": "cancelled"}
         log.info("테스트 수정 %d회차 테스트: %s", work.attempt, run.status)
-        work = test_fix.after_test(job, work, state["test_run"], run, **_judging(ctx, state))
-        return _worked(ctx, state, work)
+        before = state.get("work_run") if work.conflict else state["test_run"]
+        first = work.conflict and not work.attempt
+        work = test_fix.after_test(job, work, before or TestRun(), run, **_judging(ctx, state))
+        out = _worked(ctx, state, work)
+        return {**out, "work_run": run} if first else out
     if run.cancelled:
         return {"test_run": run, "stopped": "cancelled"}
     out: FlowState = {"test_run": run}
@@ -641,14 +669,14 @@ def find_conflict(ctx: FlowContext, state: FlowState) -> FlowState:
 def fix_conflict(
     ctx: FlowContext, state: FlowState, *, shell_for: ShellFn, builtin: BuiltinFn
 ) -> FlowState:
-    """대상 브랜치와 충돌한 파일을 모델이 고친다 (4.12). 규칙과 테스트는 올린 커밋에서 본다."""
+    """대상 브랜치와 충돌한 파일을 모델이 고친다 (4.12). 푼 코드는 빌드와 테스트를 통과한 뒤에만
+    올리고, 규칙은 올린 커밋에서 본다."""
     job, found = state["job"], state["conflict"]
     fresh_worktree(ctx, job)
+    env = environment_for(ctx, state, builtin=builtin)
     if not found.files:  # 고칠 것 없이 합친 커밋만 올린다
-        with conflict.merged_worktree(ctx.worktree, job.head_sha, found.base_sha) as (merged, _):
-            ready = ConflictFix("ready", ())
-            return {"conflict_fix": conflict.save_attempt(ctx.store, job, found, ready, merged)}
-    env = state.get("env") or environment_for(ctx, state, builtin=builtin)
+        work = test_fix_pure.for_conflict(found.base_sha, "", ())
+        return {"conflict_fix": ConflictFix("ready", ()), "test_work": work, "env": env}
     progress(ctx, job, "충돌 해결")
     rt = doc_runtime(ctx, state)
     with conflict.merged_worktree(ctx.worktree, job.head_sha, found.base_sha) as (merged, sha):
@@ -666,8 +694,12 @@ def fix_conflict(
             )  # fmt: skip
         if outcome is None:
             return {"stopped": "cancelled"}
-        saved = conflict.save_attempt(ctx.store, job, found, outcome, merged)
-        return {"conflict_fix": saved, "env": env}
+        if not outcome.ready:
+            saved = conflict.save_attempt(ctx.store, job, found, outcome, merged)
+            return {"conflict_fix": saved, "env": env}
+        patch = repo.head_diff(merged)
+        work = test_fix_pure.for_conflict(found.base_sha, patch, outcome.changed)
+        return {"conflict_fix": outcome, "test_work": work, "env": env}
 
 
 def after_find(ctx: FlowContext, state: FlowState) -> str:
@@ -688,11 +720,11 @@ def after_conflict(ctx: FlowContext, state: FlowState) -> str:
 
 
 def deliver_conflict(ctx: FlowContext, state: FlowState) -> FlowState:
-    """확인을 통과한 충돌 해결만 원래 PR의 브랜치에 커밋으로 올린다 (4.12). 두 커밋을 새로
+    """빌드와 테스트를 통과한 충돌 해결만 원래 PR의 브랜치에 커밋으로 올린다 (4.12). 두 커밋을 새로
     합치고 저장한 패치를 적용해 파일 해시를 맞춰 본 뒤 올린다."""
     fix, found = state["conflict_fix"], state["conflict"]
     if not fix.ready:
-        return {}
+        return {"test_work": None}
     job = state["job"]
     fresh_worktree(ctx, job)
     progress(ctx, job, "충돌 해결 커밋")
@@ -704,7 +736,8 @@ def deliver_conflict(ctx: FlowContext, state: FlowState) -> FlowState:
             result = proposal.push_conflict_commit(
                 job, merged, ctx.github, found, fix, patch=stored.patch or ""
             )
-    out: FlowState = {"proposals": {**state.get("proposals", {}), CONFLICT: result}}
+    proposals = {**state.get("proposals", {}), CONFLICT: result}
+    out: FlowState = {"proposals": proposals, "test_work": None}
     if result.commit:  # 나머지 검사는 올린 커밋에서 한다
         if not ctx.predicted:
             progress(ctx, job, f"{merge_title(found)}: 커밋 {result.commit}. 그 커밋을 검사합니다")
@@ -716,11 +749,10 @@ def fix_tests(ctx: FlowContext, state: FlowState, *, shell_for: ShellFn) -> Flow
     """실패한 빌드·테스트의 원인을 모델이 찾아 한 회차 고친다 (4.13). 다음은 빌드 node이고, 거기나
     테스트 node에서 또 실패하면 여기로 돌아온다. 회차마다의 실패와 원인이 상태와 `test_fix_tries`에
     남는다."""
-    job, run, env = state["job"], state["test_run"], state.get("env")
-    work = state.get("test_work")
+    job, env, work = state["job"], state.get("env"), state.get("test_work")
     ensure_checkout(ctx, job)
     if work is None:
-        why = fix_unavailable(ctx.backend)
+        run, why = state["test_run"], fix_unavailable(ctx.backend)
         if ctx.github.pr_refs(job.repo, job.pr_number).head_repo != job.repo:
             why = "포크에서 온 PR이라 커밋을 올릴 수 없음"
         if why:
@@ -801,7 +833,7 @@ def open_fix_code(
             ctx.merged_on = (worktree, sha, base)
         ignored = scope.snapshot_ignored(worktree)
         if work is not None and work.patch:
-            repo.apply_patch(worktree, work.patch)
+            repo.apply_patch(worktree, work.patch.encode())
 
         def close() -> None:
             stack.close()

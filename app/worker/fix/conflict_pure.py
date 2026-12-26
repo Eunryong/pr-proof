@@ -72,6 +72,9 @@ class ConflictFix:
     reused: int = 0  # 앞서 푼 같은 충돌의 답을 쓴 곳의 수
     changed: tuple[str, ...] = ()  # 모델이 바꾼 파일. git이 합쳐 둔 그대로가 맞으면 비어 있다
     attempt_id: int | None = None
+    tests: int = 0  # 푼 코드에서 통과한 테스트 수
+    # 푼 코드의 빌드·테스트가 실패한 원인 (믿지 않는 글). 고쳐서 올렸거나, 끝내 고치지 못했다
+    cause: str = ""
 
     @property
     def ready(self) -> bool:

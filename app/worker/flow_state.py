@@ -127,9 +127,11 @@ STATE_KEYS: Final[Mapping[str, tuple[str, str]]] = {
 }
 # 작업을 다시 시도할 때 처음부터 하지 않고 이어 가는 node. 앞 node의 결과(검증한 패치)가 저장돼 있다
 RESUMABLE: Final = frozenset({DELIVER_CONFLICT, DELIVER_TESTS, DELIVER_MECHANICAL, DELIVER_MODEL})
-# 큐의 작업 하나가 여기까지 돌고 다음 작업에 넘긴다: 충돌, 환경 준비, 검수·테스트와 결과 코멘트,
-# 수정 묶음마다 하나 (5.6)
-STAGE_ENDS: Final = (DELIVER_CONFLICT, PLAN_ENV, "comment", FIX_COMMENT)
+# 큐의 작업 하나가 여기까지 돌고 다음 작업에 넘긴다: 충돌 풀기, 환경 준비, 검수·테스트와 결과
+# 코멘트, 실패를 고치는 회차마다 하나, 수정 묶음마다 하나 (5.6)
+STAGE_ENDS: Final = (
+    FIX_CONFLICT, DELIVER_CONFLICT, PLAN_ENV, "comment", FIX_TESTS, FIX_COMMENT,
+)  # fmt: skip
 TEST_SLOTS: Final = 2  # 이 컴퓨터에서 같이 도는 테스트 수
 SLOT_DIR: Final = "test-slots"
 TOOL_DIR: Final = "tools"  # 도구 캐시 (data_dir 아래, venvs와 같은 자리)
@@ -178,6 +180,8 @@ class FlowState(TypedDict, total=False):
     conflict_requested: bool
     # 고치는 중인 실패. 수정 → 빌드 → 테스트를 도는 동안만 있다 (4.13)
     test_work: TestWork | None
+    # 충돌을 푼 코드의 첫 테스트. 고친 뒤 테스트가 사라졌는지 견준다
+    work_run: TestRun | None
     test_fix: TestFix | None  # 실패한 테스트와 회차마다의 원인·결과 (4.13)
     tests_requested: bool
     mechanical_fix: MechanicalFix | None  # 기계적 수정 묶음의 결과. 수정안 PR은 proposals에

@@ -230,6 +230,23 @@ def _pipeline_tools(tools: TestFixTools) -> dict[str, PipelineTool]:
     return out
 
 
+def _found(
+    job: PRJob, work: TestWork, run: TestRun, *, store: Store, secrets: Sequence[str]
+) -> TestWork:
+    """충돌을 푼 코드가 처음 실패했다. 코드를 고쳐 나아질 실패면 고치러 보내고, 돌리지 못했으면
+    확인하지 못한 것이라 끝낸다."""
+    failed, output = _names(run), test_fix_pure.failure_output(run)
+    if run.status not in test_fix_pure.FIXABLE:
+        return replace(work, next="done", status="failed", detail=_clean(failed[0], secrets))
+    note = "대상 브랜치와의 충돌을 푼 코드다. 충돌을 풀며 빠지거나 겹친 줄이 원인일 수 있다"
+    work = replace(
+        work, first=failed, failed=failed, output=output, next="fix",
+        stage=test_fix_pure.stage_of(run), feedback=(note,),
+    )  # fmt: skip
+    _keep(store, job, work, 0, "", "", _FOUND, secrets)
+    return work
+
+
 def after_build(
     job: PRJob, work: TestWork, run: TestRun, *, store: Store, secrets: Sequence[str],
     max_attempts: int,
@@ -237,6 +254,8 @@ def after_build(
     """고친 코드의 빌드가 끝난 뒤: 통과하면 테스트로, 실패하면 그 오류를 들고 수정으로."""
     if run.status == "no_tests":
         return replace(work, next="test")
+    if not work.attempt:
+        return _found(job, work, run, store=store, secrets=secrets)
     return _again(job, work, f"아직 실패함: {', '.join(_names(run))}", run=run, store=store,
                   secrets=secrets, max_attempts=max_attempts)  # fmt: skip
 
@@ -246,6 +265,10 @@ def after_test(
     secrets: Sequence[str], max_attempts: int,
 ) -> TestWork:  # fmt: skip
     """고친 코드의 테스트가 끝난 뒤: 통과하면 끝내고, 실패하면 그 출력을 들고 수정으로."""
+    if not work.attempt:
+        if run.status not in ("passed", "no_tests"):
+            return _found(job, work, run, store=store, secrets=secrets)
+        return replace(work, next="done", status="ready", tests=run.passed_count)
     if run.status not in ("passed", "no_tests"):
         return _again(job, work, f"아직 실패함: {', '.join(_names(run))}", run=run, store=store,
                       secrets=secrets, max_attempts=max_attempts)  # fmt: skip

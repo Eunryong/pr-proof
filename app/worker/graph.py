@@ -3,7 +3,7 @@
     체크아웃 → 규칙 읽기 → 검사 방법 정하기 → 위반 찾기 → 환경 준비 → 모델 판단 → PR 단위 확인
         → PR 설명 확인 → 이슈 확인 → 빌드 → 테스트 → 수정 판단 → 코멘트
         ─┬─ (고칠 위반 없음) → 끝
-         ├─ (기본: 바로) 충돌 해결 → 수정안 PR ───┐
+         ├─ (기본: 바로) 충돌 해결 → 빌드 → 테스트 → 커밋 올리기
          ├─ (기본: 바로) 실패 수정 → 빌드 → 테스트 ─ (통과) → 커밋 올리기
          │                  └──────── 실패 ◀──┴───────┘
          ├─ (기본: 바로) 기계적 수정 → 수정안 PR ─┬→ 수정 코멘트 ─┬─ (남은 묶음 없음) → 끝
@@ -44,6 +44,7 @@ from app.worker.flow_state import (
     BUILD,
     BUNDLES,
     CHECKPOINT_DB,
+    CONFLICT,
     DECIDE,
     DELIVER_CONFLICT,
     DELIVER_MECHANICAL,
@@ -536,23 +537,25 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
     graph.add_conditional_edges(LINKED_ISSUES, route, {"next": BUILD, "stop": END})
     # 처음 검사는 빌드 → 테스트 → 수정 판단으로 간다. 고치는 중이면 실패한 자리에서 수정으로
     # 돌아가고, 고친 코드는 다시 빌드부터 지난다
+    worked = (FIX_TESTS, DELIVER_TESTS, DELIVER_CONFLICT)
     after_work = lambda other: lambda s: flow_nodes.after_work(ctx, s, other)  # noqa: E731
-    graph.add_conditional_edges(BUILD, after_work(TEST), [TEST, FIX_TESTS, DELIVER_TESTS, END])
-    graph.add_conditional_edges(TEST, after_work(DECIDE), [DECIDE, FIX_TESTS, DELIVER_TESTS, END])
+    graph.add_conditional_edges(BUILD, after_work(TEST), [TEST, *worked, END])
+    graph.add_conditional_edges(TEST, after_work(DECIDE), [DECIDE, *worked, END])
     graph.add_conditional_edges(DECIDE, route, {"next": "comment", "stop": END})
     graph.add_conditional_edges("comment", next_fix, fix_targets)
     graph.add_conditional_edges(
         AWAIT_FIX, flow_nodes.after_await, [FIX_CONFLICT, FIX_TESTS, FIX_MECHANICAL, FIX_MODEL, END]
     )
-    graph.add_conditional_edges(FIX_CONFLICT, route, {"next": DELIVER_CONFLICT, "stop": END})
+    # 충돌을 푼 코드도 빌드와 테스트를 지나고, 통과한 뒤에만 올린다
+    graph.add_conditional_edges(
+        FIX_CONFLICT, after_work(DELIVER_CONFLICT), [BUILD, DELIVER_CONFLICT, END]
+    )
     graph.add_conditional_edges(
         DELIVER_CONFLICT,
         lambda s: flow_nodes.after_conflict(ctx, s),
         [FIX_COMMENT, LOAD_RULES, END],
     )
-    graph.add_conditional_edges(
-        FIX_TESTS, after_work(DELIVER_TESTS), [BUILD, FIX_TESTS, DELIVER_TESTS, END]
-    )
+    graph.add_conditional_edges(FIX_TESTS, after_work(DELIVER_TESTS), [BUILD, *worked, END])
     graph.add_conditional_edges(DELIVER_TESTS, route, {"next": FIX_COMMENT, "stop": END})
     graph.add_conditional_edges(FIX_MECHANICAL, route, {"next": DELIVER_MECHANICAL, "stop": END})
     graph.add_conditional_edges(DELIVER_MECHANICAL, route, {"next": FIX_COMMENT, "stop": END})
@@ -713,7 +716,8 @@ def pending_fix(job: PRJob, ctx: FlowContext, saver: SqliteSaver, bundle: str) -
         return "rerun" if _rerun(snapshot.values, bundle, blocked=blocked) else None
     if FIX_NODES[bundle] in snapshot.next or DELIVER_NODES[bundle] in snapshot.next:
         return "interrupted_fix"
-    if bundle == TESTS and snapshot.next and snapshot.values.get("test_work"):
+    work = snapshot.values.get("test_work")
+    if snapshot.next and work and bundle == (CONFLICT if work.conflict else TESTS):
         return "interrupted_fix"  # 고친 코드를 빌드하거나 테스트하던 중이다
     if snapshot.next:
         return None

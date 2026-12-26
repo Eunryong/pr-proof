@@ -101,6 +101,7 @@ class TestWork:
     tests: int = 0
     status: TestFixStatus = "failed"  # next가 done일 때의 결과
     detail: str = ""
+    conflict: bool = False  # 충돌을 푼 코드를 올리기 전에 확인하는 중이다 (4.12)
 
     @property
     def attempt(self) -> int:
@@ -118,6 +119,13 @@ class TestWork:
             tests=self.tests, models=tuple(dict.fromkeys(self.models)),
             attempts=len(self.tries), base=self.base,
         )  # fmt: skip
+
+
+def for_conflict(base: str, patch: str, files: tuple[str, ...]) -> TestWork:
+    """충돌을 푼 코드를 올리기 전에 빌드와 테스트로 확인하는 상태."""
+    return TestWork(
+        base, (), (), "", "build", next="build", patch=patch, files=files, conflict=True
+    )
 
 
 def stage_of(run: TestRun) -> Stage:
@@ -185,8 +193,11 @@ def build_prompt(
     모델이 저장소에서 읽는다."""
     data = ["PR의 코드에서 실패한 것:", *(f"- {t}" for t in failed), "", "실패한 출력:", output]
     if feedback:
+        now = current or "(없음)"
+        if len(now) > max_chars // 2:
+            now = "(길어서 뺌. 작업 폴더의 파일에서 읽는다)"
         data += ["", "이전 회차가 확인을 통과하지 못한 이유:", *feedback]
-        data += ["", "이전 회차까지 바꾼 내용 (작업 폴더에 들어 있음):", current or "(없음)"]
+        data += ["", "이전 회차까지 바꾼 내용 (작업 폴더에 들어 있음):", now]
     if commands:
         data += ["", "프로그램이 빌드와 테스트에 차례로 돌리는 명령:", *commands]
     room = max_chars - sum(map(len, data))

@@ -512,13 +512,16 @@ def conflict_comment(conflict: Conflict, fix: ConflictFix, commit: str) -> str:
             f"✅ {inline_code(conflict.base_ref, 200)}를 합쳐 GitHub의 충돌 표시를 없앰: "
             f"커밋 {commit}\n\n- 내용이 충돌한 곳은 없어 고친 파일이 없음\n"
         )
-    files = ", ".join(inline_code(f, 200) for f in fix.files)
+    files = ", ".join(inline_code(f, 200) for f in fix.changed or fix.files)
     lines = [
         f"✅ {inline_code(conflict.base_ref, 200)}와의 충돌 {conflict.places}곳 해결: "
         f"커밋 {commit}",
         "",
         f"- 고친 파일: {files}",
+        f"- 올리기 전 빌드·테스트: ✅ 통과 (테스트 {fix.tests}개)",
     ]
+    if fix.cause:
+        lines.append(f"- 합친 뒤 깨진 것도 고침: {inline_code(fix.cause, 500)}")
     if fix.reused:
         lines.append(f"- 앞서 푼 같은 충돌의 답을 씀: {fix.reused}곳")
     if fix.explanation:
