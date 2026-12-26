@@ -24,6 +24,8 @@ STATE_TYPES: Final = (
 FIXABLE: Final = frozenset({"failed", "build_failed", "timeout", "unrunnable"})
 TEST_FIX_POLICY: Final = ScopePolicy(modify_only=False, protect_tests=False, protect_github=True)
 _CAUSE: Final = "원인:"
+# 오류 내용에 쓰는 글자 수. 한 번에 받는 자료가 가장 작은 모델 구현의 상한(6만 자)의 절반
+FAILURES_CHARS: Final = 30_000
 
 SYSTEM_PROMPT: Final = load(
     __file__,
@@ -152,9 +154,19 @@ def failed_names(run: TestRun, line: str) -> tuple[str, ...]:
 
 
 def failure_output(run: TestRun) -> str:
-    """통과하지 못한 묶음마다의 출력. 결과를 내지 못했으면 그 까닭을 앞에 붙인다."""
+    """통과하지 못한 묶음마다의 출력. 실패한 테스트의 오류 내용과, 결과를 내지 못했으면 그 까닭을
+    앞에 붙인다."""
     if not run.units:
-        return "\n".join(t for t in (run.unrunnable_reason, run.output) if t)
+        parts = [run.unrunnable_reason or ""]
+        room = FAILURES_CHARS
+        groups = run.report.failures if run.report is not None else ()
+        for n, text in enumerate(groups):
+            if len(text) > room:
+                parts.append(f"(그 밖의 오류 {len(groups) - n}가지는 길어서 뺌)")
+                break
+            parts.append(text)
+            room -= len(text)
+        return "\n\n".join(t for t in (*parts, run.output) if t)
     bad = [u for u in run.units if u.status not in ("passed", "no_tests")]
     return "\n\n".join(f"[{u.unit}]\n{failure_output(u)}" for u in bad)
 

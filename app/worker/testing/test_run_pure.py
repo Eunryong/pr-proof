@@ -4,7 +4,7 @@
 다른 종료 코드의 뜻은 여기에 두지 않는다.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final, Literal
@@ -54,7 +54,8 @@ class StepRun:
 
 @dataclass(frozen=True)
 class TestReport:
-    """테스트 결과 파일의 요약. failed_tests는 실패와 오류의 이름이다."""
+    """테스트 결과 파일의 요약. failed_tests는 실패와 오류의 이름이고, failures는 그 오류의 내용이다
+    (`group_failures`)."""
 
     __test__ = False  # 이름이 Test로 시작해도 pytest가 테스트 클래스로 모으지 않게
 
@@ -64,6 +65,19 @@ class TestReport:
     skipped: int = 0
     total: int = 0
     failed_tests: tuple[str, ...] = ()
+    failures: tuple[str, ...] = field(default=(), compare=False)
+
+
+def group_failures(found: Iterable[tuple[str, str]]) -> tuple[str, ...]:
+    """(테스트 이름, 오류의 글)을 같은 글끼리 묶은 것. 많은 테스트가 같은 까닭으로 실패한 것부터."""
+    names: dict[str, list[str]] = {}
+    for name, text in found:
+        if text.strip():
+            names.setdefault(text.strip(), []).append(name)
+    groups = sorted(names.items(), key=lambda kv: -len(kv[1]))
+    return tuple(
+        f"{n[0]}{f' (같은 오류 {len(n)}개)' if len(n) > 1 else ''}\n{text}" for text, n in groups
+    )
 
 
 @dataclass(frozen=True)
