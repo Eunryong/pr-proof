@@ -80,7 +80,7 @@ from app.worker.testing.test_run_pure import (
     TestReport,
     TestRun,
     TestVerdict,
-    nothing_ran,
+    group_failures,
 )
 
 # ---- 런타임 ----
@@ -447,6 +447,18 @@ def passed_ids(report: Path) -> set[str]:
         return set()
 
 
+def _failure_texts(data: dict) -> Iterator[tuple[str, str]]:
+    """실패한 테스트와 수집 오류의 (이름, 오류의 글)."""
+    for test in data.get("tests", []):
+        stages = [test.get(s) for s in ("setup", "call", "teardown")]
+        texts = [str(s["longrepr"]) for s in stages if isinstance(s, dict) and s.get("longrepr")]
+        if test.get("outcome") in ("failed", "error"):
+            yield test["nodeid"], "\n".join(texts)
+    for collector in data.get("collectors", []):
+        if collector.get("outcome") == "failed":
+            yield collector["nodeid"], str(collector.get("longrepr") or "")
+
+
 def report_of(data: dict) -> TestReport:
     """pytest-json-report의 내용을 요약한다."""
     summary = data.get("summary", {})
@@ -464,6 +476,7 @@ def report_of(data: dict) -> TestReport:
         skipped=summary.get("skipped", 0),
         total=summary.get("total", 0),
         failed_tests=tuple(failed_ids + collect_errors),
+        failures=group_failures(_failure_texts(data)),
     )
 
 
@@ -482,8 +495,7 @@ def _pytest_verdict(exit_code: int | None, report: TestReport | None) -> tuple[T
     if report is not None and exit_code == 0:
         return "passed", ""
     if report is not None and exit_code in PYTEST_FAILED:
-        why = nothing_ran(report)
-        return ("unrunnable", why) if why else ("failed", "")
+        return "failed", ""
     if exit_code in _PYTEST_UNRUNNABLE_WHY:
         return "unrunnable", _PYTEST_UNRUNNABLE_WHY[exit_code]
     if report is None:

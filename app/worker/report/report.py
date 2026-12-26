@@ -551,28 +551,6 @@ def render_result(
     )
 
 
-def render_install_failure(
-    head_sha: str,
-    *,
-    base: BaseConfig | None = None,
-    doc_rules: DocRules | None = None,
-    kind: InstallFailureKind = "unknown",
-    packages: Sequence[str] = (),
-    pr: PrChecks | None = None,
-    description: PrDescription | None = None,
-    issues: LinkedIssues | None = None,
-) -> str:
-    """의존성 설치 실패. 규칙 검사는 설치와 따로 돌므로 결과가 있으면 같이 보인다."""
-    return _comment(
-        head_sha,
-        [f"{UNKNOWN} 테스트를 실행하지 못함: {install_failure_reason(kind, packages)}"],
-        rule_lines(doc_rules, pr),
-        description_lines(description),
-        issue_lines(issues),
-        _config_lines(base),
-    )
-
-
 def install_failure_reason(kind: InstallFailureKind, packages: Sequence[str] = ()) -> str:
     if kind == "source_only" and packages:
         names = ", ".join(inline_code(p, 100) for p in packages[:MAX_LISTED])

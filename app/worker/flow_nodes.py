@@ -19,8 +19,9 @@ from langgraph.types import interrupt
 from app.shared.job_pure import PRJob
 from app.worker import records
 from app.worker.config.access_pure import is_trusted
-from app.worker.env import cache_dir, default_limits, use
-from app.worker.env.plan import plan_environment
+from app.worker.env import cache_dir, default_limits, missing, use
+from app.worker.env.plan import EnvPlan, EnvUnplanned, plan_environment
+from app.worker.env.plan_pure import MAX_ROUNDS
 from app.worker.env.recipe_pure import EnvRecipe
 from app.worker.env.use_pure import EnvPlanned, EnvRef
 from app.worker.fix import (
@@ -50,9 +51,11 @@ from app.worker.flow_state import (
     FIX_CONFLICT,
     FIX_NODES,
     FIX_TESTS,
+    JUDGE,
     LOAD_RULES,
     MECHANICAL,
     MODEL,
+    PLAN_ENV,
     STATE_KEYS,
     TEST,
     TESTS,
@@ -334,8 +337,50 @@ def plan_env(ctx: FlowContext, state: FlowState, *, builtin: BuiltinFn) -> FlowS
     """
     job = state["job"]
     ensure_checkout(ctx, job)
+    if failure := state.get("env_failure"):
+        fixing(ctx, state, "설치되지 않은 것이 있어 환경을 다시 만듦")
+        used = state.get("env_rounds", 0)
+        plan = _plan(ctx, state, builtin, failure=tuple(failure), max_rounds=MAX_ROUNDS - used)
+        if isinstance(plan, EnvUnplanned):  # 회차를 다 썼다. 지금 환경에서 코드를 고치러 간다
+            log.warning("환경을 다시 만들지 못함: %s", plan.reason)
+            return {"env_rounds": MAX_ROUNDS}
+        spent = sum(1 for r in plan.rounds if r.number)
+        return {"env": use.ref_of(plan), "env_rounds": used + spent}
     progress(ctx, job, "환경 준비")
     return {"env": environment_for(ctx, state, builtin=builtin)}
+
+
+def after_env(ctx: FlowContext, state: FlowState) -> str:
+    if route(ctx, state) == "stop":
+        return END
+    return BUILD if state.get("env_failure") else JUDGE
+
+
+def _not_installed(ctx: FlowContext, state: FlowState, run: TestRun) -> FlowState | None:
+    """실패가 설치되지 않은 패키지 탓이면 환경을 다시 만들러 가는 상태. 환경의 회차를 다 썼으면
+    None이다(코드를 고치러 간다). PR의 출력으로 설치할 것을 정하므로 믿는 작성자의 PR만이다(위협
+    T40)."""
+    env, used = state.get("env"), state.get("env_rounds", 0)
+    if (
+        run.status not in ("failed", "build_failed", "unrunnable") or run.memory_exceeded
+        or used >= MAX_ROUNDS or not is_trusted(ctx.author, ctx.base.access)
+        or not isinstance(env, EnvPlanned) or (found := use.stored(ctx.store, env.plan_id)) is None
+    ):  # fmt: skip
+        return None
+    job, rt, output = state["job"], doc_runtime(ctx, state), test_fix_pure.failure_output(run)
+    why = missing.not_installed(
+        found[0], output, ctx.fix_code.worktree if ctx.fix_code is not None else ctx.worktree,
+        head_sha=job.head_sha, store=rt.store, budget=rt.budget, model=rt.models.env,
+        read_code=rt.backend.reading,
+    )  # fmt: skip
+    if not why:
+        return None
+    if ctx.fix_code is not None:  # 모델의 명령 환경도 새 환경으로 다시 연다
+        ctx.fix_code.close()
+    out: FlowState = {"env_failure": (why, output)}
+    if (work := state.get("test_work")) is not None:
+        out["test_work"] = replace(work, next="build")
+    return out
 
 
 def environment_for(ctx: FlowContext, state: FlowState, *, builtin: BuiltinFn) -> EnvRef:
@@ -343,16 +388,23 @@ def environment_for(ctx: FlowContext, state: FlowState, *, builtin: BuiltinFn) -
     못했던 것(호출 상한 등)은 다시 정한다."""
     if isinstance(known := state.get("env"), EnvPlanned):
         return known
+    return use.ref_of(_plan(ctx, state, builtin))
+
+
+def _plan(
+    ctx: FlowContext, state: FlowState, builtin: BuiltinFn, *,
+    failure: tuple[str, str] | None = None, max_rounds: int = MAX_ROUNDS,
+) -> EnvPlan:  # fmt: skip
     job, rt = state["job"], doc_runtime(ctx, state)
     # 같은 저장소의 PR이 나란히 오면 하나만 정하고 나머지는 저장된 답을 쓴다
     turn = exclusive(ctx.data_dir / "locks" / f"env-{job.repo.replace('/', '__')}")
     with keep_alive(ctx), turn:
-        plan = plan_environment(
+        return plan_environment(
             ctx.worktree, job.base_sha, store=rt.store, budget=rt.budget, model=rt.models.env,
             read_code=rt.backend.reading, limits=default_limits(), builtin=builtin,
             names=ctx.sandbox_names, cache=cache_dir(ctx.data_dir, job.repo),
+            failure=failure, max_rounds=max_rounds,
         )  # fmt: skip
-    return use.ref_of(plan)
 
 
 def build(ctx: FlowContext, state: FlowState, *, build_for: BuildFn) -> FlowState:
@@ -362,18 +414,21 @@ def build(ctx: FlowContext, state: FlowState, *, build_for: BuildFn) -> FlowStat
     if work is None:
         progress(ctx, job, "빌드")
         ctx.built = take_ahead(ctx, BUILD, lambda: build_for(ctx, job, state.get("env")))
-        return {"stopped": "cancelled"} if ctx.built.run.cancelled else {}
+        return {"stopped": "cancelled"} if ctx.built.run.cancelled else {"env_failure": None}
     open_fix_code(ctx, state)
     fixing(ctx, state, f"{_worked_on(work)} 빌드")
     ctx.built = build_for(ctx, job, state.get("env"))
     run = ctx.built.run
     if run.cancelled:
         return {"stopped": "cancelled"}
+    if (again := _not_installed(ctx, state, run)) is not None:
+        _close_built(ctx)
+        return again
     work = test_fix.after_build(job, work, run, **_judging(ctx, state))
     log.info("테스트 수정 %d회차 빌드: %s", work.attempt, run.status)
     if work.next != "test":
         _close_built(ctx)
-    return _worked(ctx, state, work)
+    return {**_worked(ctx, state, work), "env_failure": None}
 
 
 def _worked_on(work: TestWork) -> str:
@@ -426,6 +481,8 @@ def after_work(ctx: FlowContext, state: FlowState, otherwise: str) -> str:
     """수정 → 빌드 → 테스트의 다음 자리. 고치는 중이 아니면 otherwise다."""
     if route(ctx, state) == "stop":
         return END
+    if state.get("env_failure"):
+        return PLAN_ENV
     work = state.get("test_work")
     if work is None:
         return otherwise
@@ -449,6 +506,8 @@ def test(ctx: FlowContext, state: FlowState, *, build_for: BuildFn) -> FlowState
 
     run = take_ahead(ctx, TEST, tested)
     _close_built(ctx)
+    if (again := _not_installed(ctx, state, run)) is not None:
+        return again
     if work is not None:
         if run.cancelled:
             return {"stopped": "cancelled"}
