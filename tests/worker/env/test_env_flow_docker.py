@@ -18,9 +18,10 @@ from app.shared.db_pure import EnvPlanEntry, ModelCall
 from app.shared.job_pure import PRJob
 from app.worker import flow_nodes, graph, update
 from app.worker.config.access_pure import Author
-from app.worker.env import use
+from app.worker.env import subset_pure, use
 from app.worker.env.install import Limits
 from app.worker.env.plan_pure import PROMPT_VERSION, BaseRun, base_run_to_json
+from app.worker.env.recipe_pure import validate_recipe
 from app.worker.env.use_pure import EnvPlanned
 from tests.sandbox_names import TEST_NAMES
 
@@ -81,6 +82,11 @@ def flow_env(doc_env, remote):  # noqa: F811
         repo="o/r", model="sonnet", prompt_version=PROMPT_VERSION, recipe_json=json.dumps(RECIPE),
         reads_json=json.dumps(reads), base_run_json=base_run_to_json(GREEN),
     ))  # fmt: skip
+    # 테스트를 고르는 방법도 저장해 둔다: 고르지 않고 전부 돌린다
+    doc_env["deps"].store.save_result(
+        subset_pure.key(validate_recipe(RECIPE), "sonnet"), stage="env", model="sonnet",
+        prompt_version=subset_pure.PROMPT_VERSION, result_json="{}",
+    )  # fmt: skip
     return doc_env
 
 
