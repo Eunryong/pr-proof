@@ -396,6 +396,19 @@ def read_blob(worktree: Path, sha: str) -> str:
     return _tree_git(worktree, "cat-file", "blob", sha)
 
 
+def binary_paths(worktree: Path, commit: str, paths: Sequence[str]) -> frozenset[str]:
+    """commit의 paths 중 git이 글이 아니라고 보는 파일 (그림 등)."""
+    if not paths:
+        return frozenset()
+    empty = _tree_git(worktree, "hash-object", "-t", "tree", "/dev/null").strip()
+    listed = _tree_git(
+        worktree, "diff", "--numstat", "-z", "--no-renames", "--no-textconv", empty, commit, "--",
+        *paths,
+    )  # fmt: skip
+    rows = (row.split("\t", 2) for row in listed.split("\0") if row)
+    return frozenset(path for added, _, path in rows if added == "-")
+
+
 def merge_base(worktree: Path, base_sha: str, head_sha: str) -> str:
     return _tree_git(worktree, "merge-base", base_sha, head_sha).strip()
 
@@ -619,7 +632,7 @@ def untrack(worktree: Path, path: str) -> None:
 
 def head_diff(worktree: Path) -> str:
     """체크아웃한 커밋과 worktree 사이의 diff. 수정안 자체다."""
-    return _tree_git(worktree, *_DIFF, "HEAD")
+    return _tree_git(worktree, *_DIFF, "--binary", "HEAD")
 
 
 # 사용자 전역 git 설정의 서명·훅이 파이프라인 커밋에 끼어들지 않게 한다

@@ -82,13 +82,21 @@ def find(worktree: Path, head_sha: str, base_ref: str) -> Conflict | None:
     why = conflict_pure.unsupported(merged)
     if why:
         return Conflict(base_ref, base_sha, merged.files, unsupported=why)
+    binary = {
+        f for commit in (merged.tree, head_sha, base_sha)
+        for f in repo.binary_paths(worktree, commit, merged.files)
+    }  # fmt: skip
+    texts_in = [f for f in merged.files if f not in binary]
     try:
-        texts = [_text_at(worktree, merged.tree, f) for f in merged.files]
+        texts = [_text_at(worktree, merged.tree, f) for f in texts_in]
     except UnicodeDecodeError:
         return Conflict(base_ref, base_sha, merged.files, unsupported="글로 읽을 수 없는 파일")
     places = sum(conflict_pure.count_places(t) for t in texts)
     notes = conflict_pure.other_conflicts(merged)
-    return Conflict(base_ref, base_sha, merged.files, places or len(notes), notes=notes)
+    if binary:
+        notes = (*notes, f"{conflict_pure.BINARY_NOTE}: {', '.join(sorted(binary))}")
+    return Conflict(base_ref, base_sha, merged.files, places or len(notes), notes=notes,
+                    binary=tuple(sorted(binary)))  # fmt: skip
 
 
 def _text_at(worktree: Path, commit: str, path: str) -> str:
@@ -111,7 +119,11 @@ def _sides(merged: Path, conflict: Conflict, head_sha: str) -> list[Side]:
         Side(
             label,
             repo.path_commits(merged, fork, sha, conflict.files, MAX_COMMITS),
-            "".join(repo.commit_diff(merged, fork, sha, f) for f in conflict.files),
+            "".join(
+                repo.commit_diff(merged, fork, sha, f)
+                for f in conflict.files
+                if f not in conflict.binary
+            ),
         )
         for label, sha in (("PR 쪽", head_sha), ("대상 브랜치 쪽", conflict.base_sha))
     ]
@@ -211,15 +223,16 @@ def resolve(
         )
     ignored_before = scope.snapshot_ignored(merged)
     sides = _sides(merged, conflict, head_sha)
+    written = [f for f in files if f not in conflict.binary]
     originals = {
-        f: [_text_at(merged, sha, f) for sha in (head_sha, conflict.base_sha)] for f in files
+        f: [_text_at(merged, sha, f) for sha in (head_sha, conflict.base_sha)] for f in written
     }
-    marked = {f: _read(merged, f) for f in files}
+    marked = {f: _read(merged, f) for f in written}
     done = done_fixes(store, budget.repo)
     explanation = ""
 
     def left() -> list[str]:
-        return [f for f in files if conflict_pure.leftover(_read(merged, f), originals[f])]
+        return [f for f in written if conflict_pure.leftover(_read(merged, f), originals[f])]
 
     def check_tool(args: Mapping[str, str]) -> str:
         remaining = left()
@@ -318,7 +331,7 @@ def resolve(
     )  # fmt: skip
     start: LoopState = {"task": {}}
     try:
-        reused = _reuse(store, budget.repo, merged, files)
+        reused = _reuse(store, budget.repo, merged, written)
         if reused:
             log.info("앞서 푼 같은 충돌의 답을 씀: %d곳 중 %d곳", conflict.places, reused)
         if reused and not left() and not conflict.notes:

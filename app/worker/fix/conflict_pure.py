@@ -51,6 +51,7 @@ class Conflict:
     places: int = 0  # 충돌한 곳의 수. 셀 수 없으면 0
     unsupported: str = ""
     notes: tuple[str, ...] = ()  # 내용이 아닌 충돌(한쪽이 지움, 이름 변경 등)의 종류와 파일
+    binary: tuple[str, ...] = ()  # 글이 아닌 파일(그림 등). 남길지 지울지만 정한다
 
 
 def merge_title(conflict: Conflict) -> str:
@@ -128,6 +129,9 @@ def other_conflicts(merged: MergedTree) -> tuple[str, ...]:
     return tuple(
         f"{kind}: {', '.join(paths)}" for kind, paths in merged.problems if kind != _TEXT_CONFLICT
     )
+
+
+BINARY_NOTE: Final = "글이 아닌 파일 (지금 있는 것을 남기거나 delete_file로 지운다)"
 
 
 def count_places(text: str) -> int:
