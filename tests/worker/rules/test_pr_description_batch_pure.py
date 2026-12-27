@@ -43,7 +43,7 @@ def test_batch_instructions_are_the_single_call_text_plus_what_differs() -> None
     assert CHANGES_RULE in BATCH_SYSTEM and "{{" not in BATCH_SYSTEM
     assert "missing은 답하지 않는다" in BATCH_SYSTEM and "missing만 답한다" in MISSING_SYSTEM
     kinds = BATCH_SCHEMA["properties"]["mismatches"]["items"]["properties"]["kind"]
-    assert kinds == {"enum": ["unrelated", "different"]}
+    assert kinds == {"enum": ["matched", "unrelated", "different"]}
     assert BATCH_SCHEMA["required"] == ["mismatches", "changes"]
     assert BATCH_VERSION != PROMPT_VERSION
 

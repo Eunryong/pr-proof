@@ -356,7 +356,7 @@ PLAN_SCHEMA: Final[Mapping[str, object]] = {
     "additionalProperties": False,
     "required": ["method", "fact", "condition", "pattern", "when_changed", "examples", "reason"],
     "properties": {
-        "method": {"enum": ["pattern", "model", "none"]},
+        "method": {"enum": ["pattern", "model", "code", "none"]},
         "fact": {"enum": list(get_args(PrFact))},
         "condition": {"enum": list(get_args(Condition))},
         "pattern": {"type": "string"},
@@ -436,7 +436,7 @@ class PlanExample(BaseModel):
 
 class PlanAnswer(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    method: Literal["pattern", "model", "none"]
+    method: Literal["pattern", "model", "code", "none"]
     fact: PrFact
     condition: Condition = "must_match"
     pattern: str = ""
@@ -454,7 +454,7 @@ def parse_plan(data: Mapping[str, object]) -> PlanAnswer:
 class PlanDraft:
     """답 하나를 읽은 것. problems가 있으면 시험하지 않고 다시 묻는다."""
 
-    method: Literal["pattern", "model", "none"]
+    method: Literal["pattern", "model", "code", "none"]
     decl: PrPattern
     examples: tuple[PrExample, ...]
     reason: str
@@ -469,8 +469,8 @@ def read_plan(answer: PlanAnswer, rule: Rule) -> PlanDraft:
         answer.fact, answer.condition, "" if judged else answer.pattern, answer.when_changed
     )
     reason = " ".join(answer.reason.split())[:MAX_WHY_CHARS]
-    if answer.method == "none":
-        return PlanDraft("none", decl, (), reason, ())
+    if answer.method in ("code", "none"):
+        return PlanDraft(answer.method, decl, (), reason, ())
     problems: list[str] = []
     problem = validate_pattern(decl, judged=judged)
     if problem:
@@ -520,9 +520,10 @@ class PrPlan:
 
     method가 model이면 route가 그 까닭이다: model_said(계획 모델이 글의 뜻을 읽어야 한다고 답함),
     examples(패턴이 예시 확인을 두 번 통과하지 못함). none이면 reason이 확인하지 못하는 이유다.
+    code면 바뀐 코드를 읽어야 하는 규칙이라 코드의 모델 판단(4.5)으로 넘긴다.
     """
 
-    method: Literal["pattern", "model", "none"]
+    method: Literal["pattern", "model", "code", "none"]
     decl: PrPattern | None = None
     examples: tuple[PrExample, ...] = ()
     reason: str = ""
@@ -550,7 +551,7 @@ def plan_from_json(text: str) -> PrPlan:
     if raw is not None:
         decl = PrPattern(raw["fact"], raw["condition"], raw["pattern"], raw["when_changed"])
         problem = validate_pattern(decl, judged=data["method"] == "model")
-        if data["method"] != "none" and problem:
+        if data["method"] in ("pattern", "model") and problem:
             raise ValueError(problem)
     examples = tuple(
         PrExample(value, tuple(paths), bool(violates), by)
@@ -749,7 +750,7 @@ def violations_from_json(rule: Rule, shown: Shown, text: str) -> JudgeVerified:
 # --- 결과 ---
 
 PrUnchecked = Literal[
-    "plan_none", "cap", "model_failed", "tool_unavailable", "run_failed", "no_facts"
+    "plan_none", "code", "cap", "model_failed", "tool_unavailable", "run_failed", "no_facts"
 ]
 PrGap = Literal["cap", "model_failed"]
 
@@ -799,6 +800,12 @@ class PrChecks:
     skipped_pipeline: int = 0
     note: str = ""  # 사실을 읽지 못한 이유 (그때는 모든 규칙이 unchecked)
     usage: PrUsage = field(default_factory=PrUsage)
+
+
+def for_code(checks: PrChecks) -> tuple[PrChecks, dict[str, str]]:
+    """바뀐 코드를 읽어야 하는 규칙을 뺀 결과와, 뺀 {규칙 id: 까닭}."""
+    moved = {r.rule.id: r.reason for r in checks.results if r.kind == "code"}
+    return replace(checks, results=tuple(r for r in checks.results if r.kind != "code")), moved
 
 
 def judge_left(checks: object) -> bool:

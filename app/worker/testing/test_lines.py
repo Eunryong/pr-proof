@@ -80,7 +80,7 @@ def status_lines(runs: Sequence[LineRun], violations: Sequence[Violation]) -> li
         for _, file, lines, why in mine:
             part = f"{inline_code(file, 200)} 줄 {_numbers(lines)}"
             if why:
-                part += f" (모델이 적은 까닭: {inline_code(why, MAX_WHY_CHARS)})"
+                part += f" (모델이 적은 이유: {inline_code(why, MAX_WHY_CHARS)})"
             parts.append(part)
         count = sum(len(g[2]) for g in mine)
         out.append(f"- {LINE_LABEL[status]} ({count}건): {' · '.join(parts)}")

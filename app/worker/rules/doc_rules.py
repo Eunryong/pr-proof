@@ -10,7 +10,7 @@
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -367,6 +367,29 @@ def judge(
     return replace(
         found, outcomes=tuple(judged(o) for o in found.outcomes),
         violations=known + result.violations, judge=result.usage,
+    )  # fmt: skip
+
+
+def judge_moved(
+    found: Found,
+    moved: Mapping[str, str],
+    worktree: Path,
+    changes_diff: bytes,
+    rt: Runtime,
+    *,
+    is_stale: Callable[[], bool] = lambda: False,
+) -> Found:
+    """PR 단위 확인이 넘긴 규칙(moved: {규칙 id: 까닭})만 바뀐 코드에서 모델이 판단한다. 이미 판단한
+    다른 규칙은 그대로 둔다."""
+    outcomes = tuple(
+        RuleJudged(o.rule, moved[o.rule.id], "none") for o in found.outcomes if o.rule.id in moved
+    )
+    done = judge(replace(found, outcomes=outcomes, violations=(), judge=None), worktree,
+                 changes_diff, rt, is_stale=is_stale)  # fmt: skip
+    judged = {o.rule.id: o for o in done.outcomes}
+    return replace(
+        found, outcomes=tuple(judged.get(o.rule.id, o) for o in found.outcomes),
+        violations=found.violations + done.violations, judge=found.judge or done.judge,
     )  # fmt: skip
 
 
