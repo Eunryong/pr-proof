@@ -1,5 +1,6 @@
 """PR 설명 확인 (docs/DESIGN.md 4.5 끝 "PR 설명과 diff 견주기"): PR이 글로 말한 것(제목, 본문,
-커밋 메시지)과 실제로 바뀐 것(diff)을 모델이 견주어 어긋난 곳만 답한다. 여기서는 판단만 한다:
+커밋 메시지)과 실제로 바뀐 것(diff)을 모델이 견주어, 말한 변경마다 코드에 있는지와
+어긋난 곳을 답한다. 여기서는 판단만 한다:
 설명이 비었는지, diff 보이기, 프롬프트, 답의 결정적 확인, 저장 키, 결과. 읽고 부르고 저장하는 것은
 app/worker/rules/pr_description.py가 한다.
 
@@ -17,7 +18,7 @@ import ast
 import codecs
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Final, Literal
 
@@ -69,7 +70,7 @@ _FILLER: Final = frozenset({
     "draft", "todo", "asdf", "수정", "변경", "업데이트", "작업", "임시", "테스트",
 })  # fmt: skip
 
-Kind = Literal["unrelated", "missing", "different"]
+Kind = Literal["matched", "unrelated", "missing", "different"]
 Side = Literal["new", "old", ""]
 
 
@@ -352,14 +353,25 @@ ANSWER_SCHEMA: Final[Mapping[str, object]] = {
             "items": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["kind", "claim", "file", "side", "line", "code", "summary", "same_as"],
+                "required": [
+                    "kind",
+                    "claim",
+                    "file",
+                    "side",
+                    "line",
+                    "code",
+                    "files",
+                    "summary",
+                    "same_as",
+                ],
                 "properties": {
-                    "kind": {"enum": ["unrelated", "missing", "different"]},
+                    "kind": {"enum": ["matched", "unrelated", "missing", "different"]},
                     "claim": {"type": "string"},
                     "file": {"type": "string"},
                     "side": {"enum": ["new", "old", ""]},
                     "line": {"type": "integer"},
                     "code": {"type": "string"},
+                    "files": {"type": "array", "items": {"type": "string"}},
                     "summary": {"type": "string"},
                     "same_as": {"type": "integer"},
                 },
@@ -538,16 +550,17 @@ def _path(path: str) -> str:
 
 
 def earlier_text_of(e: "Earlier") -> str:
-    """EARLIER 블록의 글: 지난 어긋남(번호), PR 글이 바뀌었는지, 그 뒤 바뀐 파일."""
+    """EARLIER 블록의 글: 지난 답(번호. matched는 말한 대로 바뀐 것), PR 글이 바뀌었는지, 그 뒤
+    바뀐 파일."""
     lines = [f"같은 PR의 앞 커밋 {e.sha[:12] or '(알 수 없음)'}에서 견준 결과다."]
     if e.items:
-        lines.append("지난 어긋남:")
+        lines.append("지난 결과(matched는 말한 대로 바뀐 것, 나머지는 어긋남):")
         for n, m in enumerate(e.items, start=1):
             where = f" ({m.file}:{m.line}, {m.side}: {m.code})" if m.file else ""
             claim = f" PR 글: {m.claim}" if m.claim else ""
             lines.append(f"{n}. {m.kind}{where}{claim} — {m.summary}")
     else:
-        lines.append("지난 어긋남: 없음")
+        lines.append("지난 결과: 없음")
     lines.append(f"PR 글(제목, 본문, 커밋 메시지): {'바뀜' if e.text_changed else '그대로'}")
     lines += changed_files_lines(e.changed)
     return "\n".join(lines)
@@ -579,6 +592,7 @@ class AnswerItem(BaseModel):
     side: Side = ""
     line: int = 0
     code: str = ""
+    files: list[str] = []
     summary: str = ""
     same_as: int = 0  # 지난 견주기 결과의 어긋남 번호(1부터). 새 어긋남이면 0
 
@@ -595,9 +609,9 @@ def parse_answer(data: Mapping[str, object]) -> tuple[AnswerItem, ...]:
 
 @dataclass(frozen=True)
 class Mismatch:
-    """결정적 확인을 지난 어긋남 하나. claim은 PR 글의 인용(missing, different),
-    file·side·line·code는 바뀐 줄(unrelated, different)이다. summary는 모델이 쓴 글이라 코멘트에서
-    코드 스팬 안에만 넣는다."""
+    """결정적 확인을 지난 답 하나: 어긋남이거나, 말한 대로 바뀐 것(matched). claim은 PR 글의
+    인용(unrelated 말고 모두), file·side·line·code는 바뀐 줄(missing 말고 모두)이다.
+    summary는 모델이 쓴 글이라 코멘트에서 코드 스팬 안에만 넣는다."""
 
     kind: Kind
     summary: str
@@ -606,6 +620,7 @@ class Mismatch:
     side: Side = ""
     line: int = 0
     code: str = ""
+    files: tuple[str, ...] = ()  # matched: 이 변경을 이루는 바뀐 파일
 
 
 @dataclass(frozen=True)
@@ -624,7 +639,8 @@ class Earlier:
 class Verified:
     kept: tuple[Mismatch, ...]
     dropped: tuple[str, ...]  # 버린 답의 이유
-    same: int = 0  # 지난 어긋남과 같다고 답해 지난 설명 글을 쓴 수
+    matched: tuple[Mismatch, ...] = ()  # PR 글이 말한 대로 바뀐 것
+    same: int = 0  # 지난 답과 같다고 답해 지난 설명 글을 쓴 수
 
 
 def verify(
@@ -633,22 +649,27 @@ def verify(
     changed: Mapping[tuple[str, str, int], str],
     pipeline: Mapping[str, frozenset[tuple[str, str]]],
     earlier: Sequence[Mismatch] = (),
+    paths: Collection[str] = (),
 ) -> Verified:
     """답마다 결정적으로 확인한다. 맞지 않는 답은 버리고 그 이유를 센다.
 
     earlier는 지난 견주기의 어긋남이다. same_as가 그중 하나(같은 종류)를 가리키면 확인을 지난 뒤
     설명 글(summary)을 지난 글로 바꾼다. 인용과 줄은 이번 답의 것을 그대로 확인한다.
 
-    - claim(missing, different): 비지 않고 한 줄이며 PR 글(제목, 본문, 보인 커밋 메시지)에 그대로
+    paths는 바뀐 파일의 경로다. matched의 files에는 이 안의 것만 남긴다.
+
+    - claim(unrelated 말고 모두): 비지 않고 한 줄이며 PR 글(제목, 본문, 보인 커밋 메시지)에 그대로
       있다.
-    - 코드(unrelated, different): (file, side, line)이 diff의 바뀐 줄이고 code가 그 줄의 내용과
+    - 코드(missing 말고 모두): (file, side, line)이 diff의 바뀐 줄이고 code가 그 줄의 내용과
       같다(앞뒤 공백은 보지 않는다). 빈 줄은 근거가 되지 않는다. missing은 코드 쪽 근거가 없는 것이
-      정상이라 보지 않고 비운다.
+      정상이라 보지 않고 비운다. matched는 바뀐 줄이 없는 변경(이름만 바꾼 파일 등)이면 줄 없이
+      바뀐 파일만 가리켜도 된다.
     - unrelated가 파이프라인 수정안이 바꾼 줄(같은 파일, 같은 표시, 같은 내용)을 가리키면 버린다.
     - summary가 비면 버린다. 같은 곳의 두 번째 답은 버리지 않고 건너뛴다. MAX_ITEMS개까지 남긴다.
     """
     texts = described.texts()
     kept: list[Mismatch] = []
+    matched: list[Mismatch] = []
     dropped: list[str] = []
     seen: set[tuple[object, ...]] = set()
     same = 0
@@ -672,6 +693,8 @@ def verify(
         file, side, line, code = item.file.strip(), item.side, item.line, item.code.strip()
         if item.kind == "missing":
             file, side, line, code = "", "", 0, ""
+        elif item.kind == "matched" and not code and not line and file in paths:
+            side = ""
         else:
             text = changed.get((file, side, line))
             if text is None:
@@ -684,15 +707,28 @@ def verify(
             if item.kind == "unrelated" and (mark, code) in pipeline.get(file, frozenset()):
                 dropped.append(f"파이프라인 수정안이 바꾼 줄: {file}:{line}")
                 continue
-        key = (item.kind, claim) if item.kind == "missing" else (item.kind, file, side, line)
+        by_claim = item.kind in ("matched", "missing")
+        key = (item.kind, claim) if by_claim else (item.kind, file, side, line)
         if key in seen:
             continue
         seen.add(key)
+        if item.kind == "matched":
+            touched = dict.fromkeys([file, *(f for f in item.files if f in paths)])
+            matched.append(Mismatch("matched", summary, claim[:MAX_CLAIM_CHARS], file, side, line,
+                                    code, tuple(touched)))  # fmt: skip
+            same += prior is not None
+            continue
         if len(kept) < MAX_ITEMS:
             kept.append(Mismatch(item.kind, summary, claim[:MAX_CLAIM_CHARS], file, side, line,
                                  code))  # fmt: skip
             same += prior is not None
-    return Verified(tuple(kept), tuple(dropped), same)
+    return Verified(tuple(kept), tuple(dropped), settled(matched, kept), same)
+
+
+def settled(matched: Sequence[Mismatch], problems: Sequence[Mismatch]) -> tuple[Mismatch, ...]:
+    """말한 대로 바뀐 것. 같은 인용이 어긋남으로도 답해졌으면 어긋남만 남긴다."""
+    wrong = {m.claim for m in problems if m.claim}
+    return tuple(m for m in matched if m.claim not in wrong)
 
 
 def items_to_json(items: Sequence[Mismatch], reads: Mapping[str, str]) -> str:
@@ -700,7 +736,7 @@ def items_to_json(items: Sequence[Mismatch], reads: Mapping[str, str]) -> str:
     return json.dumps({
         "mismatches": [
             {"kind": m.kind, "claim": m.claim, "file": m.file, "side": m.side, "line": m.line,
-             "code": m.code, "summary": m.summary}
+             "code": m.code, "files": list(m.files), "summary": m.summary}
             for m in items
         ],
         "reads": dict(reads),
@@ -737,8 +773,8 @@ def earlier_from_json(text: str, described: Described) -> Earlier:
     data = json.loads(text)
     items = tuple(
         Mismatch(i.kind, " ".join(i.summary.split())[:MAX_SUMMARY_CHARS], i.claim[:MAX_CLAIM_CHARS],
-                 i.file[:MAX_PATH_CHARS], i.side, i.line, i.code[:MAX_PATH_CHARS])
-        for i in parse_answer({"mismatches": data.get("mismatches", [])})[:MAX_ITEMS]
+                 i.file[:MAX_PATH_CHARS], i.side, i.line, i.code[:MAX_PATH_CHARS], tuple(i.files))
+        for i in parse_answer({"mismatches": data.get("mismatches", [])})
     )  # fmt: skip
     sha = data.get("sha")
     return Earlier(items, sha if isinstance(sha, str) else "",
@@ -803,6 +839,14 @@ class PrDescription:
     usage: DescriptionUsage = field(default_factory=DescriptionUsage)
     batches: int = 0  # diff를 나눈 묶음 수. 호출 하나로 견줬으면 0
     left: tuple[str, ...] = ()  # 바뀐 내용을 보지 못한 파일
+    matched: tuple[Mismatch, ...] = ()  # PR 글이 말한 대로 바뀐 것
+    paths: tuple[str, ...] = ()  # 바뀐 파일
+
+    @property
+    def unlinked(self) -> tuple[str, ...]:
+        """PR 글이 말한 어느 변경과도, 어긋난 곳과도 이어지지 않은 바뀐 파일."""
+        linked = {f for m in (*self.matched, *self.items) for f in (m.file, *m.files)}
+        return tuple(p for p in self.paths if p not in linked)
 
     @property
     def diff_cut(self) -> bool:

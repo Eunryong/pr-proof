@@ -2,7 +2,7 @@
 보인다.
 
 코멘트만 읽고 테스트를 제대로 했는지, 어느 규칙이 빠졌는지 알 수 있게 적는다. 맨 위에 결론 한 줄,
-그 아래에 확인마다 무엇을 보았는지다: 돌린 테스트 파일과 테스트 이름, 실행되지 않은 테스트와 까닭,
+그 아래에 확인마다 무엇을 보았는지다: 돌린 테스트 파일과 테스트 이름, PR 설명의 항목마다 확인한 곳,
 어긴 규칙·확인하지 못한 규칙·지킨 규칙의 원문. ✅는 성공, ❌는 실패, ⚠️는 확인하지 못함이다. 모델
 호출 수와 토큰은 싣지 않는다. 그것은 SQLite의 기록(`ai_calls`)에 있다.
 
@@ -169,12 +169,15 @@ def _unit_lines(run: TestRun, memory_gb: float) -> list[str]:
 
 
 def _files(run: TestRun) -> list[TestFile]:
-    """돌린 테스트 파일. 봐야 할 것부터: 실패, 모두 건너뜀, 이 PR이 바꾼 테스트, 일부 건너뜀."""
+    """테스트가 돈 파일. 봐야 할 것부터: 실패, 이 PR이 바꾼 테스트. 모두 건너뛴 파일은 넣지
+    않는다."""
     changed = _changed_tests(run)
-    files = [f for u in (run.units or (run,)) if u.report is not None for f in u.report.files]
-    return sorted(files, key=lambda f: (
-        not f.failed, not f.skipped or bool(f.passed), f.path not in changed, not f.skipped, f.path
-    ))  # fmt: skip
+    files = [f for f in _all_files(run) if f.passed or f.failed]
+    return sorted(files, key=lambda f: (not f.failed, f.path not in changed, f.path))
+
+
+def _all_files(run: TestRun) -> list[TestFile]:
+    return [f for u in (run.units or (run,)) if u.report is not None for f in u.report.files]
 
 
 def _changed_tests(run: TestRun) -> set[str]:
@@ -182,19 +185,25 @@ def _changed_tests(run: TestRun) -> set[str]:
 
 
 def skipped_lines(run: TestRun) -> list[str]:
-    """실행되지 않은 테스트와 그 까닭. 통과로 읽히지 않게 따로 적는다."""
+    """건너뛴 테스트와 그 이유. 돌린 테스트가 있으면 접어서 끝에 싣고, 하나도 돌지 않았으면 확인하지
+    못한 것이다."""
     count = run.report.skipped if run.report is not None else 0
     if not count:
         return []
     groups: dict[tuple[str, str], int] = {}
-    for f in _files(run):
+    for f in _all_files(run):
         for _, why in f.skipped:
             groups[f.path, why] = groups.get((f.path, why), 0) + 1
-    items = [
+    items = _listed([
         f"{inline_code(path, 200)} {n}개{f': {inline_code(why, MAX_TEXT_CHARS)}' if why else ''}"
         for (path, why), n in sorted(groups.items(), key=lambda kv: -kv[1])
-    ]
-    return [f"{UNKNOWN} 테스트 {count}개는 건너뛰어 실행되지 않음", *_listed(items)]
+    ])  # fmt: skip
+    title = f"건너뛴 테스트 {count}개"
+    if run.status == "passed" and not run.passed_count:
+        return [f"{UNKNOWN} 돌린 테스트가 없음: {title}", *items]
+    if not items:
+        return [title]
+    return [f"<details><summary>{title}</summary>", "", *items, "", "</details>"]
 
 
 def scope_lines(run: TestRun) -> list[str]:
@@ -231,12 +240,10 @@ def file_lines(run: TestRun) -> list[str]:
 
 
 def _file_row(f: TestFile, changed: set[str]) -> str:
-    counts = [(f.failed, "실패"), (f.passed, "통과"), (f.skipped, "건너뜀")]
-    mark = FAILED if f.failed else OK if f.passed else UNKNOWN
+    counts = [(f.failed, "실패"), (f.passed, "통과")]
+    mark = FAILED if f.failed else OK
     result = ", ".join(f"{len(names)}개 {word}" for names, word in counts if names)
-    names = [
-        n or "파일을 불러오지 못함" for n in (*f.failed, *f.passed, *(n for n, _ in f.skipped))
-    ]
+    names = [n or "파일을 불러오지 못함" for n in (*f.failed, *f.passed)]
     more = [f"외 {len(names) - 2}개"] if len(names) > 2 else []
     shown = "<br>".join([*(_cell(n, MAX_NAME_CHARS) for n in names[:2]), *more])
     mine = "<br>이 PR이 바꾼 테스트" if f.path in changed else ""
@@ -254,15 +261,14 @@ def folded_lines(run: TestRun, room: int) -> list[str]:
     files, changed = _files(run), _changed_tests(run)
     rest = [(_file_row(f, changed),) for f in files[MAX_LISTED:]]
     names = [_name_lines(f) for f in files]
-    total = sum(len(f.passed) + len(f.failed) + len(f.skipped) for f in files)
+    total = sum(len(f.passed) + len(f.failed) for f in files)
     table = _folded(f"나머지 테스트 파일 {len(rest)}개", _FILE_TABLE, rest, room)
     room -= sum(len(line) + 1 for line in table)
     return table + _folded(f"돌린 테스트 이름 {total}개 모두 보기", (), names, room)
 
 
 def _name_lines(f: TestFile) -> tuple[str, ...]:
-    marked = [*((FAILED, n) for n in f.failed), *((UNKNOWN, n) for n, _ in f.skipped),
-              *((OK, n) for n in f.passed)]  # fmt: skip
+    marked = [*((FAILED, n) for n in f.failed), *((OK, n) for n in f.passed)]
     return (f"**{inline_code(f.path, 200)}**", "",
             *(f"- {mark} {inline_code(n or '파일을 불러오지 못함')}" for mark, n in marked),
             "")  # fmt: skip
@@ -405,7 +411,7 @@ def _found_lines(found: Found, pr: PrChecks | None) -> list[str]:
     if missed:
         lines.append(f"{UNKNOWN} 규칙 {len(missed)}개를 확인하지 못함 (직접 확인해 주세요)")
         for rule, why in missed[:MAX_RULES]:
-            lines += [f"- {rule}", f"  - 까닭: {why}"]
+            lines += [f"- {rule}", f"  - {why}"]
         if len(missed) > MAX_RULES:
             lines.append(f"- 외 {len(missed) - MAX_RULES}개")
         if capped:
@@ -504,16 +510,40 @@ def description_lines(d: PrDescription | None) -> list[str]:
     if d.status == "empty":
         return [f"{UNKNOWN} PR 설명이 비어 있음"]
     if d.status == "unchecked":
-        return [f"{UNKNOWN} PR 설명을 확인하지 못함: {_GAP.get(d.gap, '까닭을 모름')}"]
+        return [f"{UNKNOWN} PR 설명을 확인하지 못함: {_GAP.get(d.gap, '이유를 모름')}"]
     unseen = _unseen(d.files, d.shown)
+    checked = _matched_lines(d)
     if not d.items:
-        seen = f" (바뀐 파일 {d.files}개를 모두 견줌)" if d.files and not unseen else ""
-        return [f"{OK} PR 설명에 적힌 내용과 실제 변경이 같음{seen}", *unseen]
+        if not checked:
+            return [f"{UNKNOWN} PR 설명에서 코드와 견준 항목이 없음", *unseen]
+        return [f"{OK} PR 설명에 적힌 {len(d.matched)}가지가 코드에 그대로 있음", *checked, *unseen]
     items = []
     for m in d.items:
         where = f" ({inline_code(f'{m.file}:{m.line}', 200)})" if m.file else ""
         items.append(f"{_MISMATCH[m.kind]}: {inline_code(m.summary, MAX_TEXT_CHARS)}{where}")
-    return [f"{FAILED} PR 설명과 다른 곳 {len(d.items)}건", *_listed(items), *unseen]
+    return [f"{FAILED} PR 설명과 다른 곳 {len(d.items)}건", *_listed(items), *checked, *unseen]
+
+
+def _matched_lines(d: PrDescription) -> list[str]:
+    """설명에 적힌 변경마다 코드에서 확인한 것과 그 자리, 설명과 이어지지 않은 바뀐 파일."""
+    if not d.matched:
+        return []
+    lines = ["", "| 설명에 적힌 내용 | 코드에서 확인한 것 | 바뀐 파일 |", "| --- | --- | --- |"]
+    for m in d.matched[:MAX_RULES]:
+        where = f"{m.file}:{m.line}" if m.line else m.file
+        others = [f for f in m.files if f != m.file]
+        files = [_cell(where, 200), *(_cell(f, 200) for f in others[:MAX_LISTED])]
+        if len(others) > MAX_LISTED:
+            files.append(f"외 {len(others) - MAX_LISTED}개")
+        lines.append(f"| {_cell(m.claim, MAX_TEXT_CHARS)} | {_cell(m.summary, MAX_TEXT_CHARS)} "
+                     f"| {'<br>'.join(files)} |")  # fmt: skip
+    lines.append("")
+    if len(d.matched) > MAX_RULES:
+        lines.append(f"외 {len(d.matched) - MAX_RULES}가지")
+    if d.unlinked:
+        names = _listed([inline_code(p, 200) for p in d.unlinked])
+        lines += [f"설명의 어느 항목과도 이어지지 않은 바뀐 파일 {len(d.unlinked)}개", *names]
+    return lines
 
 
 def issue_lines(d: LinkedIssues | None) -> list[str]:
@@ -521,7 +551,7 @@ def issue_lines(d: LinkedIssues | None) -> list[str]:
     if d is None or d.status == "none":
         return []
     if d.status == "unchecked":
-        return [f"{UNKNOWN} 연결된 이슈를 확인하지 못함: {_GAP.get(d.gap, '까닭을 모름')}"]
+        return [f"{UNKNOWN} 연결된 이슈를 확인하지 못함: {_GAP.get(d.gap, '이유를 모름')}"]
     names, unseen = ", ".join(f"#{n}" for n in d.issues), _unseen(d.files, d.shown)
     if not d.missing:
         return [f"{OK} 이슈 {names} 해결", *unseen]
@@ -742,8 +772,8 @@ def render_result(
             head_sha,
             _verdict(checks),
             carried_lines(carried),
-            _section("테스트", ran, skipped, environment, test_fix, scope_lines(run),
-                     file_lines(run), folded),
+            _section("테스트", ran, environment, test_fix, scope_lines(run), file_lines(run),
+                     folded, skipped),
             _section("규칙", rules),
             _section(_names({"PR 설명": said, "이슈": issue}), said, issue),
             _section(_names({"충돌": conflict, "수정안": proposals}), conflict, proposals),

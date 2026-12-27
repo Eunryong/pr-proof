@@ -72,18 +72,26 @@ def _found(*outcomes: object, violations: tuple[Violation, ...] = (), **fields: 
     return Found(tuple(outcomes), violations, 0, USAGE, **fields)  # type: ignore[arg-type]
 
 
+MATCHED: Final = Mismatch("matched", "TIMEOUT이 30에서 5가 됨", "타임아웃을 줄인다", "app/a.py",
+                          "new", 2, "TIMEOUT = 5", ("app/a.py",))  # fmt: skip
+
+
 def test_clean_result_names_what_was_checked() -> None:
     """확인 방법과 까닭, 호출 수, 토큰은 어디에도 없다."""
     text = render_result(
         PASSED, HEAD, base=_base(), doc_rules=_found(*(_judged(n) for n in range(2))),
-        description=PrDescription("checked"), issues=LinkedIssues("none"),
+        description=PrDescription("checked", matched=(MATCHED,), paths=("app/a.py", "b.md")),
+        issues=LinkedIssues("none"),
     )  # fmt: skip
     assert text == (
         "### pr-proof\n\n**✅ 모두 통과했습니다: 테스트, 규칙, PR 설명**\n\n"
         "#### 테스트\n\n✅ 테스트 9개 통과\n\n"
         "#### 규칙\n\n✅ 규칙 2개 통과\n"
         "- `규칙 0` (`README.md`의 `가드레일`)\n- `규칙 1` (`README.md`의 `가드레일`)\n\n"
-        "#### PR 설명\n\n✅ PR 설명에 적힌 내용과 실제 변경이 같음\n\n"
+        "#### PR 설명\n\n✅ PR 설명에 적힌 1가지가 코드에 그대로 있음\n\n"
+        "| 설명에 적힌 내용 | 코드에서 확인한 것 | 바뀐 파일 |\n| --- | --- | --- |\n"
+        "| `타임아웃을 줄인다` | `TIMEOUT이 30에서 5가 됨` | `app/a.py:2` |\n\n"
+        "설명의 어느 항목과도 이어지지 않은 바뀐 파일 1개\n- `b.md`\n\n"
         "<sub>커밋 `aaaaaaa`</sub>\n"
     )
 
@@ -203,9 +211,9 @@ def test_unchecked_rules_are_never_counted_as_passed() -> None:
     lines = report.rule_lines(found)
     assert lines[:3] == [
         "⚠️ 규칙 6개를 확인하지 못함 (직접 확인해 주세요)", f"- `규칙 2`{AT}",
-        "  - 까닭: 모델 호출 상한",
+        "  - 모델 호출 상한",
     ]  # fmt: skip
-    assert "  - 까닭: 모델이 판단하지 못함: `호출처가 없음`" in lines
+    assert "  - 모델이 판단하지 못함: `호출처가 없음`" in lines
     assert lines[-3:] == [report.RERUN_HINT, "✅ 규칙 1개 통과", f"- `규칙 1`{AT}"]
 
 

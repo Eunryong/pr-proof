@@ -35,6 +35,7 @@ from app.worker.rules.pr_description_pure import (
     Mismatch,
     boundary_tag,
     earlier_text_of,
+    settled,
     tail_blocks,
     text_blocks,
 )
@@ -54,7 +55,10 @@ BATCH_SCHEMA: Final[Mapping[str, object]] = {
             "type": "array",
             "items": {
                 **_ITEM,
-                "properties": {**_ITEM["properties"], "kind": {"enum": ["unrelated", "different"]}},
+                "properties": {
+                    **_ITEM["properties"],
+                    "kind": {"enum": ["matched", "unrelated", "different"]},
+                },
             },
         },
         "changes": CHANGES_SCHEMA,
@@ -64,7 +68,7 @@ MISSING_SCHEMA: Final = ANSWER_SCHEMA
 
 
 def earlier_for_batch(earlier: Earlier | None, batch: Batch) -> Earlier | None:
-    """지난 견주기 결과 중 이 묶음의 파일을 가리킨 어긋남만. 번호는 이 묶음 안에서 다시 매긴다."""
+    """지난 견주기 결과 중 이 묶음의 파일을 가리킨 답만. 번호는 이 묶음 안에서 다시 매긴다."""
     if earlier is None:
         return None
     mine = tuple(m for m in earlier.items if m.kind != "missing" and m.file in batch.paths)
@@ -132,6 +136,18 @@ def merge(groups: Sequence[Sequence[Mismatch]]) -> tuple[Mismatch, ...]:
             seen.add(key)
             out.append(m)
     return tuple(out[:MAX_ITEMS])
+
+
+def merge_matched(
+    groups: Sequence[Sequence[Mismatch]], problems: Sequence[Mismatch]
+) -> tuple[Mismatch, ...]:
+    """호출마다 확인한 "말한 대로 바뀐 것"을 한 목록으로. 같은 인용은 하나로 합치고 바뀐 파일을
+    모은다. 어긋남으로도 답해진 인용은 뺀다."""
+    out: dict[str, Mismatch] = {}
+    for m in (m for group in groups for m in group):
+        first = out.get(m.claim, m)
+        out[m.claim] = replace(first, files=tuple(dict.fromkeys([*first.files, *m.files])))
+    return settled(tuple(out.values()), problems)
 
 
 _FRAME_PARTS: Final = Split((Batch("파일: f.py", ("f.py",)), Batch("파일: g.py", ("g.py",))), (), 2)

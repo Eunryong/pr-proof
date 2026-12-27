@@ -13,6 +13,9 @@
 3. 확인 (`check`): 패턴과 바뀐 파일 조건은 샌드박스에서 맞추고, 모델 판단은 도구 없이 부른다
    (PR 상한). 판단의 답은 결정적으로 확인하고 (규칙, 사실의 해시)로 저장한다.
 
+바뀐 코드를 읽어야 하는 규칙(계획의 `code`)은 여기서 보지 않고 코드의 모델 판단으로 넘긴다
+(`flow_nodes.pr_check_rules`).
+
 결과(`PrChecks`)는 알리기만 한다. 수정 판단과 수정 작성은 이 값을 받지 않는다 (4-13).
 """
 
@@ -238,9 +241,9 @@ def _plan(rule: Rule, tools: Tools, run: _Run) -> PrPlan | _NoPlan:
             return _NoPlan("model_failed", failure)
         if draft is None:
             continue
-        if draft.method == "none":
-            return _save(key, PrPlan("none", reason=draft.reason or "PR 사실로 확인할 수 없음",
-                                     model=model_id), tools)  # fmt: skip
+        if draft.method in ("code", "none"):
+            why = draft.reason or "PR 사실로 확인할 수 없음"
+            return _save(key, PrPlan(draft.method, reason=why, model=model_id), tools)
         if draft.problems:
             feedback = list(draft.problems)
             continue
@@ -308,6 +311,8 @@ def _check_rule(
     is_stale: Callable[[], bool],
 ) -> tuple[PrRuleResult, tuple[PrViolation, ...]]:  # fmt: skip
     base = PrRuleResult(rule, "checked", plan.method, plan.decl, plan.route, plan.reason)
+    if plan.method == "code":
+        return PrRuleResult(rule, "unchecked", reason=plan.reason, kind="code"), ()
     if plan.method == "none" or plan.decl is None:
         return PrRuleResult(rule, "unchecked", "none", reason=plan.reason, kind="plan_none",
                             detail=plan.reason), ()  # fmt: skip

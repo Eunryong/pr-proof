@@ -19,7 +19,7 @@ from app.worker.fix.fix_pure import MechanicalFix
 from app.worker.fix.model_fix_pure import ModelFix
 from app.worker.rules import linked_issues_pure, pr_check_pure, pr_description_pure
 from app.worker.rules.doc_rules_pure import Found, RuleJudged
-from app.worker.rules.pr_description_pure import PrDescription
+from app.worker.rules.pr_description_pure import Mismatch, PrDescription
 from app.worker.testing.test_run_pure import TestRun
 
 # 규칙 수정안의 묶음. 코멘트 수정안(feedback)은 규칙 검사의 결과를 고친 것이 아니라 넣지 않는다
@@ -232,8 +232,8 @@ def carried_description(description: PrDescription, patch: str) -> PrDescription
     """검증한 커밋의 PR 설명 확인을 머지 커밋에 옮긴다. 더한 줄(head 쪽)을 가리킨 어긋남은 패치로 줄
     번호를 옮기고, 지운 줄은 base의 번호라 그대로 둔다. 패치가 그 줄을 바꿨으면 까닭을 돌려준다
     (처음부터 검사한다)."""
-    moved = []
-    for m in description.items:
+    moved: list[Mismatch] = []
+    for m in (*description.items, *description.matched):
         if m.side != "new" or not m.file:
             moved.append(m)
             continue
@@ -241,4 +241,8 @@ def carried_description(description: PrDescription, patch: str) -> PrDescription
         if line is None:
             return f"수정안이 PR 설명 확인이 가리킨 줄을 바꿈 ({m.file}:{m.line})"
         moved.append(replace(m, line=line))
-    return replace(description, items=tuple(moved))
+    return replace(
+        description,
+        items=tuple(m for m in moved if m.kind != "matched"),
+        matched=tuple(m for m in moved if m.kind == "matched"),
+    )

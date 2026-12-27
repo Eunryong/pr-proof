@@ -1,5 +1,6 @@
 """PR 설명 확인 (docs/DESIGN.md 4.5 끝 "PR 설명과 diff 견주기"): PR이 글로 말한 것과 실제로 바뀐
-것이 맞는지 모델이 견주고, 어긋난 곳을 결과 코멘트에 알린다. 고치지 않는다.
+것이 맞는지 모델이 견주고, 말한 변경마다 확인한 곳과 어긋난 곳을 결과 코멘트에 알린다. 고치지
+않는다.
 
 그래프의 `pr_description` node가 PR 단위 확인 다음, 테스트 전에 부른다(규칙이 없어도 돈다).
 가드레일(8.6)이 들인 작업에서만 이 node까지 오고, 그때만 PR 글을 읽는다.
@@ -46,6 +47,7 @@ from app.worker.rules.pr_description_batch_pure import (
     earlier_for_batch,
     earlier_missing,
     merge,
+    merge_matched,
     only_kinds,
 )
 from app.worker.rules.pr_description_pure import (
@@ -157,6 +159,7 @@ def check(
             "checked", files=parts.files, shown=parts.files - len(parts.left),
             text_cut=described.cut, batches=len(parts.batches), left=parts.left,
         )  # fmt: skip
+    base = replace(base, paths=tuple(f.path for f in files))
     changed, by_pipeline = changed_lines(files), pipeline_lines(pipeline)
     key = description_key(described, changes_diff, shown_pipeline, tools.model,
                           "" if parts.single else BATCH_VERSION)  # fmt: skip
@@ -171,11 +174,12 @@ def check(
             except ValueError as e:
                 log.warning("저장한 PR 설명 확인의 답을 읽지 못해 다시 물음: %s", e)
             else:
-                verified = verify(saved, described, changed, by_pipeline)
+                verified = verify(saved, described, changed, by_pipeline, paths=base.paths)
                 tools.budget.record_hit(PrScope(), stage=STAGE, tier="light", model=tools.model)
-                _remember(tools.store, pointer, verified.kept, head, described, tools.model)
+                answers = (*verified.kept, *verified.matched)
+                _remember(tools.store, pointer, answers, head, described, tools.model)
                 usage = DescriptionUsage(cached=1, dropped=len(verified.dropped))
-                return _with(base, items=verified.kept, usage=usage)
+                return _with(base, items=verified.kept, matched=verified.matched, usage=usage)
         if is_stale():
             return _with(base, status="unchecked", gap="cap", detail=STALE)
         if not parts.single:
@@ -227,17 +231,19 @@ def check(
             log.warning("PR 설명 확인 실패: %s", failure)
             return _with(base, status="unchecked", gap="model_failed", detail=failure or "",
                          usage=usage)  # fmt: skip
-        verified = verify(items, described, changed, by_pipeline, earlier.items if earlier else ())
+        verified = verify(items, described, changed, by_pipeline,
+                          earlier.items if earlier else (), base.paths)  # fmt: skip
         for reason in verified.dropped:
             log.info("PR 설명 확인의 답을 버림: %s", reason)
         if earlier is not None:
             log.info("PR 설명 확인: 지난 결과를 주고 다시 견줌, 지난 어긋남 %d건 중 유지 %d건",
                      len(earlier.items), verified.same)  # fmt: skip
+        answers = (*verified.kept, *verified.matched)
         tools.store.save_result(key, stage=STAGE, model=model_id, prompt_version=PROMPT_VERSION,
-                                result_json=items_to_json(verified.kept, reads))  # fmt: skip
-        _remember(tools.store, pointer, verified.kept, head, described, model_id)
+                                result_json=items_to_json(answers, reads))  # fmt: skip
+        _remember(tools.store, pointer, answers, head, described, model_id)
         usage = replace(usage, dropped=len(verified.dropped), kept_earlier=verified.same)
-        return _with(base, items=verified.kept, usage=usage)
+        return _with(base, items=verified.kept, matched=verified.matched, usage=usage)
 
 
 def _check_batches(
@@ -271,6 +277,7 @@ def _check_batches(
     )  # fmt: skip
     changes: list[tuple[str, ...] | None] = [None] * len(parts.batches)
     groups: list[tuple[Mismatch, ...]] = []
+    matched_groups: list[tuple[Mismatch, ...]] = []
     reads: dict[str, str] = {}
     dropped = same = 0
     for i, (call, answer) in enumerate(zip(calls, answers, strict=False)):
@@ -293,10 +300,11 @@ def _check_batches(
         if failure is not None:
             continue
         priors = scoped[i].items if scoped[i] is not None else ()
-        verified = verify(items, described, changed, by_pipeline, priors)
+        verified = verify(items, described, changed, by_pipeline, priors, base.paths)
         for reason in verified.dropped:
             log.info("PR 설명 확인의 답을 버림: %s", reason)
         groups.append(verified.kept)
+        matched_groups.append(verified.matched)
         dropped, same = dropped + len(verified.dropped), same + verified.same
         changes[i] = summary
         save_digest(tools.store, parts.batches[i], summary, tools.model, answer.model_id)
@@ -330,19 +338,21 @@ def _check_batches(
         log.warning("PR 설명 확인 실패: %s", failure)
         return _with(base, status="unchecked", gap="model_failed", detail=failure, usage=usage)
     priors = missing_earlier.items if missing_earlier is not None else ()
-    verified = verify(items, described, changed, by_pipeline, priors)
+    verified = verify(items, described, changed, by_pipeline, priors, base.paths)
     for reason in verified.dropped:
         log.info("PR 설명 확인의 답을 버림: %s", reason)
     kept = merge([*groups, verified.kept])
+    matched = merge_matched(matched_groups, kept)
     left = unseen_paths(parts, changes)
     model_id = answer.model_id or tools.model
     if left == parts.left:  # 나눈 묶음을 모두 봤다
         tools.store.save_result(key, stage=STAGE, model=model_id, prompt_version=BATCH_VERSION,
-                                result_json=items_to_json(kept, reads))  # fmt: skip
-    _remember(tools.store, pointer, kept, head, described, model_id)
+                                result_json=items_to_json((*kept, *matched), reads))  # fmt: skip
+    _remember(tools.store, pointer, (*kept, *matched), head, described, model_id)
     usage = replace(usage, dropped=dropped + len(verified.dropped),
                     kept_earlier=same + verified.same)  # fmt: skip
-    return _with(base, items=kept, usage=usage, left=left, shown=parts.files - len(left))
+    return _with(base, items=kept, matched=matched, usage=usage, left=left,
+                 shown=parts.files - len(left))  # fmt: skip
 
 
 def _usage(

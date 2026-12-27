@@ -84,6 +84,7 @@ from app.worker.rules import (
     linked_issues,
     linked_issues_pure,
     pr_check,
+    pr_check_pure,
     pr_description,
     pr_description_pure,
     run_check,
@@ -222,6 +223,10 @@ def judge_rules(ctx: FlowContext, state: FlowState, *, shell_for: ShellFn) -> Fl
                 result, ctx.worktree, ctx.changes_diff, doc_runtime(ctx, state),
                 is_stale=lambda: ctx.store.is_stale(job), command=command,
             )  # fmt: skip
+    return _judged(ctx, job, result)
+
+
+def _judged(ctx: FlowContext, job: PRJob, result: Found) -> FlowState:
     result = records.mark_rejected(ctx.store, job, result)
     merged_fix = any(
         p.state == "merged" and p.merge_commit == job.head_sha
@@ -256,8 +261,14 @@ def pr_check_rules(ctx: FlowContext, state: FlowState) -> FlowState:
     result = pr_check.check(
         rules_, facts, tools, known=known, is_stale=lambda: ctx.store.is_stale(job)
     )
+    result, moved = pr_check_pure.for_code(result)
     ctx.pr_checks = result
-    return {"pr_checks": result}
+    if not moved:
+        return {"pr_checks": result}
+    found = doc_rules.judge_moved(
+        found, moved, ctx.worktree, ctx.changes_diff, rt, is_stale=lambda: ctx.store.is_stale(job)
+    )
+    return {"pr_checks": result, **_judged(ctx, job, found)}
 
 
 def describe_pr(ctx: FlowContext, state: FlowState) -> FlowState:
