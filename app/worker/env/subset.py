@@ -19,7 +19,14 @@ from app.worker.sandbox.safe_read import read_regular_file
 from app.worker.store.budget import CallBudget
 from app.worker.store.call_budget_pure import CALL_BUDGET_USD, Denied, EnvScope
 from app.worker.store.state import Store
-from app.worker.testing.test_run_pure import StepRun, TestReport, TestRun, TestScope
+from app.worker.testing.test_run_pure import (
+    StepRun,
+    TestReport,
+    TestRun,
+    TestScope,
+    files_from_json,
+    files_to_json,
+)
 
 MAX_TEXT_BYTES: Final = 1024 * 1024  # 이보다 큰 파일은 글로 읽지 않는다
 
@@ -121,11 +128,13 @@ def run_chosen(
             continue
         unit = picked.narrowed(m.command)
         count = picked.total if picked.files is None else len(picked.files)
-        scope = TestScope(count, picked.total)
+        mine = tuple(p for p in changed if p in blobs and subset_pure.matches(p, m.test_files))
+        scope = TestScope(count, picked.total, names=picked.files or (), changed=mine)
         reads = {p for f in picked.files or () for p in repo_map_pure.reach(edges, f)}
         reads |= {p for p in files if subset_pure.inside(p, m.paths)}
         key = subset_pure.content_key(plan_id, unit, reads, blobs)
-        if (known := c.store.tested_unit(key)) is not None:
+        known = c.store.tested_unit(key)
+        if known is not None and known.files_json is not None:
             log.info("테스트 고르기 %s: 읽는 파일이 모두 같아 빌드만 하고 지난 통과를 씀", name)
             passed = _known(known, name, replace(scope, reused=True))
             out.append(replace(passed, build=done.build))
@@ -136,7 +145,7 @@ def run_chosen(
             log.warning(
                 "고른 테스트가 결과를 내지 못해 %s을 전부 돌림: %s", name, run.output[-300:]
             )
-            run, scope = whole(picked.unit), TestScope(picked.total, picked.total)
+            run, scope = whole(picked.unit), replace(scope, files=picked.total, names=())
         elif run.status in ("passed", "no_tests"):
             _keep(c, key, run)
         out.append(replace(run, unit=name, scope=scope))
@@ -150,13 +159,17 @@ def _keep(c: Chooser, key: str, run: TestRun) -> None:
     c.store.save_tested_unit(TestedUnit(
         key=key, repo=c.budget.repo, pr_number=c.budget.pr_number, head_sha=c.budget.head_sha,
         verdict=run.status, passed=r.passed, skipped=r.skipped, total=r.total,
+        files_json=files_to_json(r.files),
     ))  # fmt: skip
 
 
 def _known(row: TestedUnit, name: str, scope: TestScope) -> TestRun:
     if row.verdict == "no_tests":
         return TestRun(verdict="no_tests", unit=name, scope=scope)
-    report = TestReport(passed=row.passed, skipped=row.skipped, total=row.total)
+    report = TestReport(
+        passed=row.passed, skipped=row.skipped, total=row.total,
+        files=files_from_json(row.files_json or "[]"),
+    )  # fmt: skip
     return TestRun(
         test=StepRun("지난 결과", 0), verdict="passed", report=report, unit=name, scope=scope
     )

@@ -38,7 +38,7 @@ import tomllib
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Final
 
@@ -77,6 +77,7 @@ from app.worker.testing.generated_tests_pure import Suite, parse_contexts, parse
 from app.worker.testing.test_run_pure import (
     KILLED_EXIT,
     StepRun,
+    TestFile,
     TestReport,
     TestRun,
     TestVerdict,
@@ -459,6 +460,33 @@ def _failure_texts(data: dict) -> Iterator[tuple[str, str]]:
             yield collector["nodeid"], str(collector.get("longrepr") or "")
 
 
+def _files(data: dict) -> tuple[TestFile, ...]:
+    """테스트를 파일마다 모은 것. 불러오지 못한 파일은 이름이 없는 실패다."""
+    rows = [(t["nodeid"], t.get("outcome"), t) for t in data.get("tests", [])]
+    rows += [(c["nodeid"], "failed", c) for c in data.get("collectors", [])
+             if c.get("outcome") == "failed"]  # fmt: skip
+    files: dict[str, TestFile] = {}
+    for nodeid, outcome, row in rows:
+        path, _, name = nodeid.partition("::")
+        f = files.setdefault(path, TestFile(path))
+        if outcome in ("failed", "error"):
+            files[path] = replace(f, failed=(*f.failed, name))
+        elif outcome == "skipped":
+            files[path] = replace(f, skipped=(*f.skipped, (name, _skip_reason(row))))
+        elif outcome == "passed":
+            files[path] = replace(f, passed=(*f.passed, name))
+    return tuple(files.values())
+
+
+def _skip_reason(test: dict) -> str:
+    """건너뛴 까닭. pytest는 "(파일, 줄, 'Skipped: 까닭')"으로 적는다."""
+    for stage in ("setup", "call"):
+        text = str((test.get(stage) or {}).get("longrepr") or "")
+        if "Skipped: " in text:
+            return text.split("Skipped: ", 1)[1].rstrip(")").rstrip("'\"")
+    return ""
+
+
 def report_of(data: dict) -> TestReport:
     """pytest-json-report의 내용을 요약한다."""
     summary = data.get("summary", {})
@@ -477,6 +505,7 @@ def report_of(data: dict) -> TestReport:
         total=summary.get("total", 0),
         failed_tests=tuple(failed_ids + collect_errors),
         failures=group_failures(_failure_texts(data)),
+        files=_files(data),
     )
 
 

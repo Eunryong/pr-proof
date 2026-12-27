@@ -340,6 +340,8 @@ class TestedUnit(SQLModel, table=True):
     passed: int = 0
     skipped: int = 0
     total: int = 0
+    # 파일마다의 테스트 이름 (`test_run_pure.files_to_json`). 없는 옛 행은 쓰지 않고 새로 돌린다
+    files_json: str | None = None
     created_at: datetime
 
 

@@ -4,6 +4,7 @@
 다른 종료 코드의 뜻은 여기에 두지 않는다.
 """
 
+import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -31,6 +32,7 @@ NO_PROFILE_WHY: Final = (
 STATE_TYPES: Final = (
     ("app.worker.testing.test_run_pure", "StepRun"),
     ("app.worker.testing.test_run_pure", "TestReport"),
+    ("app.worker.testing.test_run_pure", "TestFile"),
     ("app.worker.testing.test_run_pure", "TestRun"),
     ("app.worker.testing.test_run_pure", "EnvUse"),
     ("app.worker.testing.test_run_pure", "TestScope"),
@@ -53,6 +55,19 @@ class StepRun:
 
 
 @dataclass(frozen=True)
+class TestFile:
+    """테스트 파일 하나에서 돈 테스트의 이름. path는 저장소 기준 경로이고, 결과 파일로 어느 파일인지
+    알 수 없으면 그 테스트가 속한 묶음의 이름이다. skipped는 (이름, 건너뛴 까닭)이다."""
+
+    __test__ = False
+
+    path: str
+    passed: tuple[str, ...] = ()
+    failed: tuple[str, ...] = ()  # 실패와 오류
+    skipped: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
 class TestReport:
     """테스트 결과 파일의 요약. failed_tests는 실패와 오류의 이름이고, failures는 그 오류의 내용이다
     (`group_failures`)."""
@@ -66,6 +81,18 @@ class TestReport:
     total: int = 0
     failed_tests: tuple[str, ...] = ()
     failures: tuple[str, ...] = field(default=(), compare=False)
+    files: tuple[TestFile, ...] = field(default=(), compare=False, repr=False)
+
+
+def files_to_json(files: Iterable[TestFile]) -> str:
+    return json.dumps([[f.path, f.passed, f.failed, f.skipped] for f in files], ensure_ascii=False)
+
+
+def files_from_json(text: str) -> tuple[TestFile, ...]:
+    return tuple(
+        TestFile(path, tuple(passed), tuple(failed), tuple((n, why) for n, why in skipped))
+        for path, passed, failed, skipped in json.loads(text)
+    )
 
 
 def group_failures(found: Iterable[tuple[str, str]]) -> tuple[str, ...]:
@@ -97,13 +124,16 @@ class EnvUse:
 @dataclass(frozen=True)
 class TestScope:
     """바뀐 파일에 닿는 테스트만 골라 돌렸을 때의 테스트 파일 수 (4.14). reused면 읽는 파일이 모두
-    같은 지난 통과를 다시 쓴 것이다."""
+    같은 지난 통과를 다시 쓴 것이다. names는 골라 돌린 파일이고, 전부 돌렸으면 비어 있다.
+    changed는 이 PR이 바꾼 테스트 파일이다."""
 
     __test__ = False
 
     files: int
     total: int
     reused: bool = False
+    names: tuple[str, ...] = ()
+    changed: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

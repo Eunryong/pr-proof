@@ -180,7 +180,7 @@ def test_ruff_settings_become_a_rule_set_and_fixable_violations_go_to_a_fix_pr(m
     body = _comment(mech_env)
     assert "✅ 테스트 9개 통과\n" in body
     assert (
-        "❌ 규칙 1개 위반\n- `ruff.toml의 설정대로 ruff를 통과한다`\n"
+        "❌ 규칙 1개 위반\n- `ruff.toml의 설정대로 ruff를 통과한다` (`ruff.toml`)\n"
         "  - `a.py:1` `` `sys` imported but unused ``\n"
         "  - `a.py:3` `` Ambiguous variable name: `l` ``\n"
     ) in body, body

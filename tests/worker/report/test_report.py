@@ -42,6 +42,7 @@ HEAD: Final = "a" * 40
 USAGE: Final = CallUsage(3, 50, 20, ("claude-sonnet-5-6",), 22092, 4585)
 REF: Final = CheckerRef(key="k", id="c" * 64, kind="ruff", cached=True)
 PASSED: Final = pytest_run(0, TestReport(passed=9, total=9))
+AT: Final = " (`README.md`의 `가드레일`)"  # 규칙이 적힌 곳
 WHY: Final = "어떤 값이 API 키인지는 뜻을 읽어야 안다"
 
 
@@ -71,14 +72,18 @@ def _found(*outcomes: object, violations: tuple[Violation, ...] = (), **fields: 
     return Found(tuple(outcomes), violations, 0, USAGE, **fields)  # type: ignore[arg-type]
 
 
-def test_clean_result_is_one_line_per_check() -> None:
-    """통과한 규칙의 목록, 확인 방법과 까닭, 호출 수, 토큰은 어디에도 없다."""
+def test_clean_result_names_what_was_checked() -> None:
+    """확인 방법과 까닭, 호출 수, 토큰은 어디에도 없다."""
     text = render_result(
-        PASSED, HEAD, base=_base(), doc_rules=_found(*(_judged(n) for n in range(10))),
+        PASSED, HEAD, base=_base(), doc_rules=_found(*(_judged(n) for n in range(2))),
         description=PrDescription("checked"), issues=LinkedIssues("none"),
     )  # fmt: skip
     assert text == (
-        "### pr-proof\n\n✅ 테스트 9개 통과\n\n✅ 규칙 10개 통과\n\n✅ PR 설명과 변경이 일치\n\n"
+        "### pr-proof\n\n**✅ 모두 통과했습니다: 테스트, 규칙, PR 설명**\n\n"
+        "#### 테스트\n\n✅ 테스트 9개 통과\n\n"
+        "#### 규칙\n\n✅ 규칙 2개 통과\n"
+        "- `규칙 0` (`README.md`의 `가드레일`)\n- `규칙 1` (`README.md`의 `가드레일`)\n\n"
+        "#### PR 설명\n\n✅ PR 설명에 적힌 내용과 실제 변경이 같음\n\n"
         "<sub>커밋 `aaaaaaa`</sub>\n"
     )
 
@@ -87,7 +92,7 @@ def test_clean_result_is_one_line_per_check() -> None:
     ("run", "line"),
     [
         (pytest_run(0, TestReport(passed=747, skipped=14, total=761)),
-         "✅ 테스트 747개 통과 (14개 건너뜀)"),
+         "✅ 테스트 747개 통과"),
         (pytest_run(5, TestReport()), "⚠️ 실행된 테스트가 없음"),
         (pytest_run(124, None, timed_out=True), "⚠️ 테스트를 끝내지 못함: 시간 초과"),
         (pytest_run(None, None, cancelled=True), "새 커밋이 올라와 중단함"),
@@ -158,8 +163,10 @@ def test_broken_rules_show_the_rule_and_the_places() -> None:
         violations=(_violation("R-1", 3), _violation("R-1", 9)),
     )  # fmt: skip
     assert report.rule_lines(found) == [
-        "❌ 규칙 1개 위반", "- `규칙 1`", "  - `orders/a.py:3`", "  - `orders/a.py:9`",
-        "✅ 규칙 1개 통과",
+        "❌ 규칙 1개 위반", f"- `규칙 1`{AT}", "  - `orders/a.py:3`", "  - `orders/a.py:9`",
+        "✅ 규칙 1개 통과", f"- `규칙 2`{AT}",
+        "<details><summary>이 PR의 변경과 관계없는 규칙 1개</summary>", "", f"- `규칙 3`{AT}", "",
+        "</details>",
     ]  # fmt: skip
 
 
@@ -182,20 +189,24 @@ def test_violation_the_model_dismissed_is_not_counted() -> None:
     d = FixDecision(v.id, "skip", "model", reason="not_a_violation", why="예외")
     decided = Decided((d,), 1, 0, 10, 10)
     assert report.rule_lines(_found(_judged(1), violations=(v,)), None, decided) == [
-        "✅ 규칙 1개 통과"
-    ]
+        "✅ 규칙 1개 통과", f"- `규칙 1`{AT}"
+    ]  # fmt: skip
 
 
 def test_unchecked_rules_are_never_counted_as_passed() -> None:
     found = _found(
         _judged(1), _judged(2, left=17, left_kind="cap"), _judged(3, left=2, left_kind="cap"),
-        _judged(4, undecided=1), RuleUnchecked(_rule(5), "model_failed", ""),
+        _judged(4, undecided=1, undecided_why="호출처가 없음"),
+        RuleUnchecked(_rule(5), "model_failed", ""),
         RuleUnchecked(_rule(6), "run", ""), RuleUnchecked(_rule(7), "pr", ""),
     )  # fmt: skip
-    passed, missing = report.rule_lines(found)
-    assert passed == "✅ 규칙 1개 통과"
-    assert missing.startswith("⚠️ 규칙 6개를 확인하지 못함: 모델 호출 상한 1개, 일부만 확인함 1개")
-    assert missing.endswith(report.RERUN_HINT)
+    lines = report.rule_lines(found)
+    assert lines[:3] == [
+        "⚠️ 규칙 6개를 확인하지 못함 (직접 확인해 주세요)", f"- `규칙 2`{AT}",
+        "  - 까닭: 모델 호출 상한",
+    ]  # fmt: skip
+    assert "  - 까닭: 모델이 판단하지 못함: `호출처가 없음`" in lines
+    assert lines[-3:] == [report.RERUN_HINT, "✅ 규칙 1개 통과", f"- `규칙 1`{AT}"]
 
 
 def test_run_and_pr_rules_count_in_the_same_line() -> None:
@@ -206,8 +217,10 @@ def test_run_and_pr_rules_count_in_the_same_line() -> None:
         runs=(RunJudged("R-1", "kept", "", ""), RunJudged("R-2", "broken", "실패가 있음", "")),
     )
     assert report.rule_lines(found, pr) == [
-        "❌ 규칙 2개 위반", "- `규칙 2`", "  - `실패가 있음`", "- `규칙 3`",
-        "  - 커밋 `bbbbbbb` `wip`", "✅ 규칙 1개 통과",
+        "❌ 규칙 2개 위반", f"- `규칙 2`{AT}", "  - `실패가 있음`", f"- `규칙 3`{AT}",
+        "  - 커밋 `bbbbbbb` `wip`", "✅ 규칙 1개 통과", f"- `규칙 1`{AT}",
+        "<details><summary>이 PR의 변경과 관계없는 규칙 1개</summary>", "", f"- `규칙 4`{AT}", "",
+        "</details>",
     ]  # fmt: skip
 
 
@@ -217,12 +230,12 @@ def test_results_without_rules() -> None:
     assert report.rule_lines(NotRun("x")) == ["⚠️ 규칙을 확인하지 못함: `x`"]
     unread = NoRuleDocs(unread=(UnreadDoc("A.md", "too big"),))
     assert report.rule_lines(unread) == ["⚠️ 규칙 문서를 읽지 못함", "- `A.md`"]
-    assert report.rule_lines(_found(_judged(1, pairs=0))) == ["✅ 이 PR에 해당하는 규칙 없음"]
+    assert report.rule_lines(_found(_judged(1, pairs=0)))[0] == "✅ 이 PR에 해당하는 규칙 없음"
 
 
 def test_pr_that_removes_a_rule_says_so() -> None:
     source = DocsSource(("README.md",), "head", removed=(RuleChange("R-9", "print 금지"),))
-    assert report.rule_lines(_found(_judged(1), source=source))[1:] == [
+    assert report.rule_lines(_found(_judged(1), source=source))[2:] == [
         "⚠️ 이 PR이 규칙 문서를 바꿈 (바꾼 뒤의 규칙으로 확인함, 없어지는 규칙 1개)",
         "- `print 금지`",
     ]

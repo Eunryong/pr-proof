@@ -18,6 +18,7 @@ from app.worker.env import install_pure
 from app.worker.env.install import Layers, Limits
 from app.worker.env.recipe_pure import OUT_DIR, EnvRecipe, Step, TestStep, Unit
 from app.worker.env.run_pure import judge_test
+from app.worker.git import repo
 from app.worker.sandbox import container, docker_cli
 from app.worker.sandbox.container import ExecResult, run_in_sandbox
 from app.worker.sandbox.docker_cli import SandboxError
@@ -64,7 +65,10 @@ class Environment:
         _clear_out_dir(self.worktree, report)
         ran = self._step(step, is_stale)
         data = None if report is None else _read_report(self.worktree, report)
-        verdict, why, summary = judge_test(step.report, ran.exit_code, data, step.report_path)
+        files = () if data is None else _repo_files(self.worktree)
+        verdict, why, summary = judge_test(
+            step.report, ran.exit_code, data, step.report_path, files
+        )
         return replace(
             built,
             test=ran,
@@ -181,6 +185,14 @@ def _clear_out_dir(worktree: Path, report: Path | None) -> None:
         shutil.rmtree(report)
     elif report is not None:
         report.unlink(missing_ok=True)
+
+
+def _repo_files(worktree: Path) -> tuple[str, ...]:
+    """저장소의 파일. 수동 명령에 준 폴더가 git 저장소가 아니면 비어 있다."""
+    try:
+        return tuple(repo.tree_blobs(worktree, "HEAD"))
+    except repo.GitError:
+        return ()
 
 
 def _read_report(worktree: Path, report: Path) -> bytes | None:

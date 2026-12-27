@@ -1,5 +1,6 @@
 """처방의 테스트 단계 결과를 판정한다. 결과 파일 읽기는 호출하는 쪽이 한다."""
 
+from collections.abc import Sequence
 from typing import assert_never
 
 from app.worker.env.recipe_pure import TestReportKind
@@ -8,7 +9,11 @@ from app.worker.testing.test_run_pure import TestReport, TestVerdict
 
 
 def judge_test(
-    kind: TestReportKind, exit_code: int | None, junit: bytes | None, report_path: str
+    kind: TestReportKind,
+    exit_code: int | None,
+    junit: bytes | None,
+    report_path: str,
+    files: Sequence[str] = (),
 ) -> tuple[TestVerdict, str, TestReport | None]:
     """테스트 단계의 판정, 실행 불가의 까닭, 결과 요약.
 
@@ -16,6 +21,7 @@ def judge_test(
     실패·오류가 하나라도 있으면 failed, 모두 통과하고 0으로 끝나면 passed다. 모두 통과했는데 0이
     아닌 값으로 끝나면 결과를 믿을 수 없어 실행 불가다.
     exit: 종료 코드만 본다.
+    files는 저장소의 파일이다. 결과 파일에 경로가 없는 테스트가 어느 파일의 것인지 찾는 데 쓴다.
     """
     match kind:
         case "exit":
@@ -28,7 +34,7 @@ def judge_test(
                     f"결과 파일 {report_path}을 읽지 못함 (종료 코드 {exit_code})",
                     None,
                 )
-            report = summarize(cases)
+            report = summarize(cases, files)
             if not cases:
                 return "no_tests", "", report
             if report.failed or report.errors:

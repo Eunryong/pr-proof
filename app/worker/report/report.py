@@ -1,9 +1,10 @@
 """결과를 PR 코멘트용 마크다운으로 바꾼다 (docs/DESIGN.md 4.9). 판정을 새로 내지 않고 모델 값만
 보인다.
 
-코멘트에는 무엇이 성공했고 무엇이 실패했는지만 적는다: 확인마다 한 줄(✅ 성공, ❌ 실패, ⚠️ 확인하지
-못함)과, 실패했으면 그 아래에 어디인지. 통과한 규칙의 목록, 확인한 방법과 까닭, 모델 호출 수와
-토큰은 싣지 않는다. 그것은 SQLite의 기록(`ai_calls`, `checkers`, `violations`)에 있다.
+코멘트만 읽고 테스트를 제대로 했는지, 어느 규칙이 빠졌는지 알 수 있게 적는다. 맨 위에 결론 한 줄,
+그 아래에 확인마다 무엇을 보았는지다: 돌린 테스트 파일과 테스트 이름, 실행되지 않은 테스트와 까닭,
+어긴 규칙·확인하지 못한 규칙·지킨 규칙의 원문. ✅는 성공, ❌는 실패, ⚠️는 확인하지 못함이다. 모델
+호출 수와 토큰은 싣지 않는다. 그것은 SQLite의 기록(`ai_calls`)에 있다.
 
 규칙의 인용, 파일 경로, 테스트 이름, 도구의 메시지, 모델이 쓴 글은 모두 믿지 않는 글이라 코드
 스팬이나 코드 울타리 안에만 넣는다 (app/worker/core/markdown_pure.py).
@@ -16,6 +17,7 @@ from typing import Final, Literal
 from app.worker.config.base_config import BaseConfig
 from app.worker.core.bundle_pure import CONFLICT_BUNDLE, TESTS_BUNDLE
 from app.worker.core.markdown_pure import code_fence, inline_code
+from app.worker.core.rule_pure import Rule
 from app.worker.core.violation_pure import Violation
 from app.worker.env.plan_pure import BaseRun
 from app.worker.env.use_pure import EnvView, ignored_inputs_note
@@ -44,7 +46,7 @@ from app.worker.rules.pr_check_pure import WHERE_LABEL, PrChecks, PrViolation
 from app.worker.rules.pr_description_pure import PrDescription
 from app.worker.rules.rule_docs_source_pure import DocsSource
 from app.worker.sandbox.docker_cli import MEMORY_LIMIT_GB
-from app.worker.testing.test_run_pure import TestRun
+from app.worker.testing.test_run_pure import TestFile, TestRun
 
 HEADER: Final = "### pr-proof"
 OK: Final = "✅"
@@ -55,6 +57,9 @@ MAX_LISTED: Final = 10
 MAX_RULES: Final = 30
 MAX_TEXT_CHARS: Final = 300
 MAX_PATCH_CHARS: Final = 6000
+MAX_NAME_CHARS: Final = 100  # 표의 칸에 보이는 테스트 이름
+# GitHub 코멘트 상한 65,536자에서 앞에 붙는 숨은 표시와 진행 중 줄의 자리를 뺀 것
+MAX_COMMENT_CHARS: Final = 65_000
 _COMMITTED: Final = (CONFLICT_BUNDLE, TESTS_BUNDLE)  # 수정안 PR 없이 커밋으로 올리는 묶음
 NO_RULES: Final = (
     "규칙 문서가 없어 규칙을 확인하지 않음 (`CONTRIBUTING.md`나 `README.md`에 적으면 확인합니다)"
@@ -68,7 +73,7 @@ _GAP: Final[Mapping[str, str]] = {
     "tool_unavailable": "도구 준비 실패",
     "run_failed": "검사기 실행 실패",
     "no_checker": "검사기가 없음",
-    "plan_none": "확인 방법을 정하지 못함",
+    "plan_none": "자동으로 확인할 방법을 찾지 못함",
     "no_facts": "PR 글을 읽지 못함",
     "no_diff": "바뀐 내용이 없음",
     "undecided": "모델이 판단하지 못함",
@@ -118,7 +123,7 @@ def _listed(items: Sequence[str], limit: int = MAX_LISTED) -> list[str]:
 
 
 def run_lines(run: TestRun, memory_gb: float = MEMORY_LIMIT_GB) -> list[str]:
-    """테스트의 결과. 모두 통과했으면 한 줄이고, 아니면 통과하지 못한 묶음마다 한 줄이다."""
+    """테스트의 결과. 모두 통과했으면 합친 수이고, 아니면 통과하지 못한 묶음마다 한 줄이다."""
     if run.status == "passed" or not run.units:
         return _unit_lines(run, memory_gb)
     lines: list[str] = []
@@ -128,23 +133,12 @@ def run_lines(run: TestRun, memory_gb: float = MEMORY_LIMIT_GB) -> list[str]:
     return lines
 
 
-def _scope(run: TestRun) -> str:
-    """관련 테스트만 골라 돌려 모두 통과했을 때, 그 파일의 수. 전체 수는 실패로 읽혀 적지 않는다."""
-    scopes = [s for u in (*run.units, run) if (s := u.scope) is not None]
-    files = sum(s.files for s in scopes)
-    if files == sum(s.total for s in scopes) and not any(s.reused for s in scopes):
-        return ""
-    reused = ", 바뀌지 않은 것은 지난 결과" if any(s.reused for s in scopes) else ""
-    return f" · 관련 테스트 파일 {files}/{files}{reused}"
-
-
 def _unit_lines(run: TestRun, memory_gb: float) -> list[str]:
     report, name = run.report, f"{inline_code(run.unit, 100)} " if run.unit else ""
     match run.status:
         case "passed":
             count = f" {run.passed_count}개" if report is not None else ""
-            skipped = f" ({report.skipped}개 건너뜀)" if report and report.skipped else ""
-            lines = [f"{OK} {name}테스트{count} 통과{skipped}{_scope(run)}"]
+            lines = [f"{OK} {name}테스트{count} 통과"] if report is None or run.passed_count else []
             if run.flaky:
                 lines.append(f"{UNKNOWN} 다시 돌려야 통과한 테스트 {len(run.flaky)}개")
                 lines += _listed([inline_code(t, MAX_TEXT_CHARS) for t in run.flaky])
@@ -159,8 +153,7 @@ def _unit_lines(run: TestRun, memory_gb: float) -> list[str]:
             steps = ", ".join(inline_code(s.name, 100) for s in run.failed_builds)
             return [f"{FAILED} {name}빌드 실패{f': {steps}' if steps else ''}"]
         case "no_tests" if run.units and all(u.scope for u in run.units):
-            built = [u for u in run.units if u.build]
-            return [f"{OK} 바뀐 파일에 닿는 테스트 없음{', 빌드 통과' if built else ''}"]
+            return [f"{OK} 바뀐 파일에 닿는 테스트 없음"]
         case "no_tests":
             return [f"{UNKNOWN} 실행된 테스트가 없음"]
         case "timeout":
@@ -173,6 +166,128 @@ def _unit_lines(run: TestRun, memory_gb: float) -> list[str]:
             return [f"{UNKNOWN} {name}테스트를 실행하지 못함: {why}"]
         case "no_env":
             return [f"{UNKNOWN} 테스트를 실행하지 못함: {run.unplanned}"]
+
+
+def _files(run: TestRun) -> list[TestFile]:
+    """돌린 테스트 파일. 봐야 할 것부터: 실패, 모두 건너뜀, 이 PR이 바꾼 테스트, 일부 건너뜀."""
+    changed = _changed_tests(run)
+    files = [f for u in (run.units or (run,)) if u.report is not None for f in u.report.files]
+    return sorted(files, key=lambda f: (
+        not f.failed, not f.skipped or bool(f.passed), f.path not in changed, not f.skipped, f.path
+    ))  # fmt: skip
+
+
+def _changed_tests(run: TestRun) -> set[str]:
+    return {p for u in (run.units or (run,)) if u.scope is not None for p in u.scope.changed}
+
+
+def skipped_lines(run: TestRun) -> list[str]:
+    """실행되지 않은 테스트와 그 까닭. 통과로 읽히지 않게 따로 적는다."""
+    count = run.report.skipped if run.report is not None else 0
+    if not count:
+        return []
+    groups: dict[tuple[str, str], int] = {}
+    for f in _files(run):
+        for _, why in f.skipped:
+            groups[f.path, why] = groups.get((f.path, why), 0) + 1
+    items = [
+        f"{inline_code(path, 200)} {n}개{f': {inline_code(why, MAX_TEXT_CHARS)}' if why else ''}"
+        for (path, why), n in sorted(groups.items(), key=lambda kv: -kv[1])
+    ]
+    return [f"{UNKNOWN} 테스트 {count}개는 건너뛰어 실행되지 않음", *_listed(items)]
+
+
+def scope_lines(run: TestRun) -> list[str]:
+    """무엇을 돌렸는지: 빌드 단계, 고른 테스트 파일, 앞선 실행의 결과를 다시 썼는지."""
+    lines = []
+    if run.build and run.status in ("passed", "failed", "no_tests") and not run.failed_builds:
+        steps = ", ".join(inline_code(s.name, 100) for s in run.build)
+        lines.append(f"{OK} 빌드 통과: {steps}")
+    units = run.units or (run,)
+    scopes = [u.scope for u in units if u.scope is not None]
+    files = sum(s.files for s in scopes)
+    if not files:
+        return lines
+    if files == sum(s.total for s in scopes):
+        lines.append(f"테스트 파일 {files}개를 모두 돌렸습니다.")
+    else:
+        lines.append(f"이 PR이 바꾼 코드와 이어진 테스트 파일 {files}개를 골라 돌렸습니다. "
+                     "이어지지 않은 테스트는 돌리지 않았습니다.")  # fmt: skip
+    if any(s.reused for s in scopes):
+        lines[-1] += " 테스트가 읽는 파일이 그대로인 것은 앞서 통과한 결과를 썼습니다."
+    named = [n for u in units if u.scope and not (u.report and u.report.files)
+             for n in u.scope.names]  # fmt: skip
+    return lines + _listed([inline_code(n, 200) for n in named])
+
+
+_FILE_TABLE: Final = ("| 결과 | 테스트 파일 | 확인한 내용 |", "| --- | --- | --- |")
+
+
+def file_lines(run: TestRun) -> list[str]:
+    """테스트 파일마다 결과와 테스트 이름 몇 개. 나머지 파일은 `folded_lines`가 접어 싣는다."""
+    changed = _changed_tests(run)
+    rows = [_file_row(f, changed) for f in _files(run)[:MAX_LISTED]]
+    return ["", *_FILE_TABLE, *rows] if rows else []
+
+
+def _file_row(f: TestFile, changed: set[str]) -> str:
+    counts = [(f.failed, "실패"), (f.passed, "통과"), (f.skipped, "건너뜀")]
+    mark = FAILED if f.failed else OK if f.passed else UNKNOWN
+    result = ", ".join(f"{len(names)}개 {word}" for names, word in counts if names)
+    names = [
+        n or "파일을 불러오지 못함" for n in (*f.failed, *f.passed, *(n for n, _ in f.skipped))
+    ]
+    more = [f"외 {len(names) - 2}개"] if len(names) > 2 else []
+    shown = "<br>".join([*(_cell(n, MAX_NAME_CHARS) for n in names[:2]), *more])
+    mine = "<br>이 PR이 바꾼 테스트" if f.path in changed else ""
+    return f"| {mark} {result} | {_cell(f.path, 200)}{mine} | {shown} |"
+
+
+def _cell(text: str, limit: int) -> str:
+    """표의 칸에 넣는 코드 스팬. 세로줄은 코드 스팬 안에서도 칸을 나눠 막는다."""
+    return inline_code(text, limit).replace("|", "\\|")
+
+
+def folded_lines(run: TestRun, room: int) -> list[str]:
+    """표에 다 싣지 못한 파일과, 돌린 테스트의 이름 전부. 접어 싣고, room자를 넘는 것은 수만
+    적는다."""
+    files, changed = _files(run), _changed_tests(run)
+    rest = [(_file_row(f, changed),) for f in files[MAX_LISTED:]]
+    names = [_name_lines(f) for f in files]
+    total = sum(len(f.passed) + len(f.failed) + len(f.skipped) for f in files)
+    table = _folded(f"나머지 테스트 파일 {len(rest)}개", _FILE_TABLE, rest, room)
+    room -= sum(len(line) + 1 for line in table)
+    return table + _folded(f"돌린 테스트 이름 {total}개 모두 보기", (), names, room)
+
+
+def _name_lines(f: TestFile) -> tuple[str, ...]:
+    marked = [*((FAILED, n) for n in f.failed), *((UNKNOWN, n) for n, _ in f.skipped),
+              *((OK, n) for n in f.passed)]  # fmt: skip
+    return (f"**{inline_code(f.path, 200)}**", "",
+            *(f"- {mark} {inline_code(n or '파일을 불러오지 못함')}" for mark, n in marked),
+            "")  # fmt: skip
+
+
+def _folded(
+    title: str, head: Sequence[str], blocks: Sequence[Sequence[str]], room: int
+) -> list[str]:
+    """접는 블록. room자 안에 드는 앞의 blocks만 싣고 나머지는 파일 수로 적는다."""
+    if not blocks:
+        return []
+    lines = [f"<details><summary>{title}</summary>", "", *head]
+    room -= sum(len(line) + 1 for line in lines) + 100  # 닫는 줄과 남은 수의 자리
+    kept = 0
+    for block in blocks:
+        room -= sum(len(line) + 1 for line in block)
+        if room < 0:
+            break
+        lines += block
+        kept += 1
+    if not kept:
+        return []
+    if kept < len(blocks):
+        lines += ["", f"파일 {len(blocks) - kept}개는 코멘트의 글자 수 상한을 넘어 싣지 않음"]
+    return [*lines, "", "</details>"]
 
 
 def base_is_red(base: BaseRun) -> bool:
@@ -237,7 +352,7 @@ def _gap_of(outcome: RuleOutcome, found: Found, pr: PrChecks | None) -> str | No
 def rule_lines(
     result: DocRules | None, pr: PrChecks | None = None, decisions: Decided | None = None
 ) -> list[str]:
-    """규칙의 결과: 어긴 규칙과 그 자리, 통과한 규칙 수, 확인하지 못한 규칙 수."""
+    """규칙의 결과: 어긴 규칙과 그 자리, 확인하지 못한 규칙과 까닭, 통과한 규칙."""
     if result is None:
         return []
     lines = _source_lines(result.source)
@@ -258,40 +373,79 @@ def rule_lines(
 
 def _found_lines(found: Found, pr: PrChecks | None) -> list[str]:
     places = _broken_places(found, pr)
-    gaps: dict[str, int] = {}
-    passed = applied = 0
+    rules = {o.rule.id: o.rule for o in found.outcomes}
+    passed: list[str] = []
+    unrelated: list[str] = []
+    missed: list[tuple[str, str]] = []
+    capped = False
     for outcome in found.outcomes:
-        gap = _gap_of(outcome, found, pr)
+        gap, rule = _gap_of(outcome, found, pr), _rule_line(outcome.rule)
         if gap == "none":
+            unrelated.append(rule)
+        elif outcome.rule.id in places:
             continue
-        applied += 1
-        if outcome.rule.id in places:
-            continue
-        if gap is None:
-            passed += 1
+        elif gap is None:
+            passed.append(rule)
         else:
-            gaps[gap] = gaps.get(gap, 0) + 1
+            said = _gap_detail(outcome, found, pr)
+            why = _GAP.get(gap, "이전 검사의 결과")
+            missed.append(
+                (rule, f"{why}{f': {inline_code(said, MAX_TEXT_CHARS)}' if said else ''}")
+            )
+            capped = capped or gap == "cap"
     lines: list[str] = []
     if places:
         lines.append(f"{FAILED} 규칙 {len(places)}개 위반")
-        for text, where in list(places.values())[:MAX_RULES]:
-            lines.append(f"- {inline_code(text, MAX_TEXT_CHARS)}")
+        for rule_id, (text, where) in list(places.items())[:MAX_RULES]:
+            rule = rules.get(rule_id)
+            lines.append(f"- {_rule_line(rule) if rule else inline_code(text, MAX_TEXT_CHARS)}")
             lines += [f"  {line}" for line in _listed(where)]
         if len(places) > MAX_RULES:
             lines.append(f"- 외 {len(places) - MAX_RULES}개")
+    if missed:
+        lines.append(f"{UNKNOWN} 규칙 {len(missed)}개를 확인하지 못함 (직접 확인해 주세요)")
+        for rule, why in missed[:MAX_RULES]:
+            lines += [f"- {rule}", f"  - 까닭: {why}"]
+        if len(missed) > MAX_RULES:
+            lines.append(f"- 외 {len(missed) - MAX_RULES}개")
+        if capped:
+            lines.append(RERUN_HINT)
     if passed:
-        lines.append(f"{OK} 규칙 {passed}개 통과")
-    if gaps:
-        why = ", ".join(f"{_GAP.get(k, '이전 검사의 결과')} {n}개" for k, n in gaps.items())
-        hint = f". {RERUN_HINT}" if "cap" in gaps else ""
-        lines.append(f"{UNKNOWN} 규칙 {sum(gaps.values())}개를 확인하지 못함: {why}{hint}")
-    if not applied and not places:
+        lines += [f"{OK} 규칙 {len(passed)}개 통과", *_listed(passed, MAX_RULES)]
+    if len(unrelated) == len(found.outcomes):
         lines.append(f"{OK} 이 PR에 해당하는 규칙 없음")
+    if unrelated:
+        lines += [f"<details><summary>이 PR의 변경과 관계없는 규칙 {len(unrelated)}개</summary>",
+                  "", *_listed(unrelated, MAX_RULES), "", "</details>"]  # fmt: skip
     if found.sections:
         lines.append(f"{UNKNOWN} 규칙 문서가 커서 관련 절 {len(found.sections)}개만 읽음")
     if found.note:
         lines.append(f"{UNKNOWN} 규칙 문서를 읽지 못해 도구 설정의 규칙만 확인함")
     return lines
+
+
+def _rule_line(rule: Rule) -> str:
+    """규칙의 원문과 적힌 곳."""
+    where = inline_code(rule.source.file, 200)
+    if rule.source.section:
+        where += f"의 {inline_code(rule.source.section, 100)}"
+    return f"{inline_code(rule.text, MAX_TEXT_CHARS)} ({where})"
+
+
+def _gap_detail(outcome: RuleOutcome, found: Found, pr: PrChecks | None) -> str:
+    """확인하지 못한 까닭으로 모델이 쓴 글. 호출이나 도구의 실패는 종류만으로 충분해 비운다."""
+    match outcome:
+        case RuleJudged():
+            return outcome.undecided_why if outcome.undecided else ""
+        case RuleUnchecked(kind="run"):
+            for run in found.runs:
+                if run.rule_id == outcome.rule.id and run.verdict == "undecided":
+                    return run.why
+        case RuleUnchecked(kind="pr"):
+            for r in pr.results if pr is not None else ():
+                if r.rule.id == outcome.rule.id:
+                    return r.partial or (r.reason if r.kind == "plan_none" else "")
+    return ""
 
 
 def _broken_places(found: Found, pr: PrChecks | None) -> dict[str, tuple[str, list[str]]]:
@@ -353,7 +507,8 @@ def description_lines(d: PrDescription | None) -> list[str]:
         return [f"{UNKNOWN} PR 설명을 확인하지 못함: {_GAP.get(d.gap, '까닭을 모름')}"]
     unseen = _unseen(d.files, d.shown)
     if not d.items:
-        return [f"{OK} PR 설명과 변경이 일치", *unseen]
+        seen = f" (바뀐 파일 {d.files}개를 모두 견줌)" if d.files and not unseen else ""
+        return [f"{OK} PR 설명에 적힌 내용과 실제 변경이 같음{seen}", *unseen]
     items = []
     for m in d.items:
         where = f" ({inline_code(f'{m.file}:{m.line}', 200)})" if m.file else ""
@@ -496,12 +651,42 @@ def _spaced(lines: Sequence[str]) -> list[str]:
     out: list[str] = []
     fenced = False
     for line in lines:
-        if out and out[-1] and not fenced and not line.startswith(("- ", "  - ", "```")):
+        if (
+            line
+            and out
+            and out[-1]
+            and not fenced
+            and not line.startswith(("- ", "  - ", "| ", "```"))
+        ):
             out.append("")
         fenced = fenced or line.startswith("<details>")
         fenced = fenced and line != "</details>"
         out.append(line)
     return out
+
+
+def _section(title: str, *parts: Sequence[str]) -> list[str]:
+    lines = [line for part in parts for line in part]
+    return [f"#### {title}", *lines] if lines else []
+
+
+def _names(parts: Mapping[str, Sequence[str]]) -> str:
+    return ", ".join(name for name, lines in parts.items() if lines)
+
+
+def _verdict(checks: Mapping[str, Sequence[str]]) -> list[str]:
+    """맨 위의 결론 한 줄. 확인마다의 줄에 붙은 표시로만 정한다."""
+
+    def having(mark: str) -> str:
+        return ", ".join(n for n, lines in checks.items() if any(x.startswith(mark) for x in lines))
+
+    bad, unsure, good = having(FAILED), having(UNKNOWN), having(OK)
+    if bad:
+        also = [f"{UNKNOWN} 확인하지 못한 것도 있습니다: {unsure}"] if unsure else []
+        return [f"**{FAILED} 고칠 것이 있습니다: {bad}**", *also]
+    if unsure:
+        return [f"**{UNKNOWN} 찾은 문제는 없지만 확인하지 못한 것이 있습니다: {unsure}**"]
+    return [f"**{OK} 모두 통과했습니다: {good}**"] if good else []
 
 
 def _config_lines(base: BaseConfig | None) -> list[str]:
@@ -537,18 +722,35 @@ def render_result(
     env: EnvView | None = None,
 ) -> str:
     """결과 코멘트. fixes는 묶음마다 수정했으면 그 결과, 아니면 상태(대기, 진행 중 등)다."""
-    return _comment(
-        head_sha,
-        carried_lines(carried),
-        [*run_lines(run, base.memory_gb if base else MEMORY_LIMIT_GB), *env_lines(env)],
-        test_fix_lines((fixes or {}).get(TESTS_BUNDLE)),
-        rule_lines(doc_rules, pr, decisions),
-        description_lines(description),
-        issue_lines(issues),
-        conflict_lines((fixes or {}).get(CONFLICT_BUNDLE)),
-        fix_lines({b: v for b, v in (fixes or {}).items() if b not in _COMMITTED}),
-        _config_lines(base),
-    )
+    views = fixes or {}
+    ran = run_lines(run, base.memory_gb if base else MEMORY_LIMIT_GB)
+    skipped = skipped_lines(run)
+    test_fix, conflict = test_fix_lines(views.get(TESTS_BUNDLE)), conflict_lines(
+        views.get(CONFLICT_BUNDLE))  # fmt: skip
+    environment, rules = env_lines(env), rule_lines(doc_rules, pr, decisions)
+    said, issue = description_lines(description), issue_lines(issues)
+    proposals = fix_lines({b: v for b, v in views.items() if b not in _COMMITTED})
+    fixed = any(line.startswith(OK) for line in test_fix)
+    checks = {
+        "테스트": test_fix if fixed else [*ran, *skipped, *environment, *test_fix],
+        "규칙": rules, "PR 설명": said, "이슈": issue, "충돌": conflict,
+        "설정": _config_lines(base),
+    }  # fmt: skip
+
+    def body(folded: Sequence[str]) -> str:
+        return _comment(
+            head_sha,
+            _verdict(checks),
+            carried_lines(carried),
+            _section("테스트", ran, skipped, environment, test_fix, scope_lines(run),
+                     file_lines(run), folded),
+            _section("규칙", rules),
+            _section(_names({"PR 설명": said, "이슈": issue}), said, issue),
+            _section(_names({"충돌": conflict, "수정안": proposals}), conflict, proposals),
+            _section("설정", checks["설정"]),
+        )  # fmt: skip
+
+    return body(folded_lines(run, MAX_COMMENT_CHARS - len(body(()))))
 
 
 def install_failure_reason(kind: InstallFailureKind, packages: Sequence[str] = ()) -> str:
