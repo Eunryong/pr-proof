@@ -122,10 +122,13 @@ PR을 열면 결과 코멘트 하나가 달린다. 맨 위에 결론 한 줄이 
 >
 > ✅ 테스트 6개 통과
 >
-> | 결과 | 테스트 파일 | 확인한 내용 |
-> | --- | --- | --- |
-> | ✅ 4개 통과 | `tests/test_orders.py`<br>이 PR이 바꾼 테스트 | `test_total`<br>`test_discount`<br>외 2개 |
-> | ✅ 2개 통과 | `tests/test_shipping.py` | `test_free_shipping`<br>`test_island_fee` |
+> - ✅ `tests/test_orders.py` 4개 통과 (이 PR이 바꾼 테스트)
+>   - `test_total`
+>   - `test_discount`
+>   - 외 2개
+> - ✅ `tests/test_shipping.py` 2개 통과
+>   - `test_free_shipping`
+>   - `test_island_fee`
 >
 > #### 규칙
 >
@@ -210,15 +213,17 @@ def test_handle_order_runs_without_error() -> None:
 
 ### PR 설명 확인
 
-PR의 제목·본문·커밋 메시지와 실제 변경을 모델이 비교한다. 설명에 적힌 변경마다 코드에서 확인한 것과 바뀐 파일을 표로 적고, 다른 부분과 설명에 없는 파일을 따로 적는다. 알리기만 한다.
+PR의 제목·본문·커밋 메시지와 실제 변경을 모델이 비교한다. 설명에 적힌 변경마다 코드에서 확인한 것과 바뀐 파일을 적고, 다른 부분과 설명과 관련 없는 파일을 따로 적는다. 알리기만 한다.
 
 ```
 ❌ PR 설명과 다른 곳 1건
 - PR과 관련 없는 수정: `config.py에서 기본 타임아웃을 30초에서 5초로 줄였습니다. 설명에는 파서 수정만 적혀 있습니다.` (`config.py:1`)
 
-| 설명에 적힌 내용 | 코드에서 확인한 것 | 바뀐 파일 |
-| --- | --- | --- |
-| `빈 줄을 건너뛴다` | `parse()가 strip()한 뒤 빈 줄이면 continue로 건너뜁니다.` | `parser.py:8`<br>`tests/test_parser.py` |
+- ✅ `빈 줄을 건너뛴다`
+  - 코드에서 확인한 것: `parse()가 strip()한 뒤 빈 줄이면 continue로 건너뜁니다.`
+  - 바뀐 파일
+    - `parser.py:8`
+    - `tests/test_parser.py`
 ```
 
 포맷 정리나 import 순서처럼 동작이 바뀌지 않는 변경은 적지 않는다. PR 본문만 수정했을 때는 자동으로 다시 보지 않으며, `/recheck`를 달면 다시 비교한다. `.pipeline.yaml`의 `pr_description.enabled: false`로 끈다.

@@ -88,10 +88,10 @@ def test_clean_result_names_what_was_checked() -> None:
         "#### 테스트\n\n✅ 테스트 9개 통과\n\n"
         "#### 규칙\n\n✅ 규칙 2개 통과\n"
         "- `규칙 0` (`README.md`의 `가드레일`)\n- `규칙 1` (`README.md`의 `가드레일`)\n\n"
-        "#### PR 설명\n\n✅ PR 설명에 적힌 1가지가 코드에 그대로 있음\n\n"
-        "| 설명에 적힌 내용 | 코드에서 확인한 것 | 바뀐 파일 |\n| --- | --- | --- |\n"
-        "| `타임아웃을 줄인다` | `TIMEOUT이 30에서 5가 됨` | `app/a.py:2` |\n\n"
-        "설명의 어느 항목과도 이어지지 않은 바뀐 파일 1개\n- `b.md`\n\n"
+        "#### PR 설명\n\n✅ PR 설명에 적힌 1가지가 코드에 그대로 있음\n"
+        "- ✅ `타임아웃을 줄인다`\n  - 코드에서 확인한 것: `TIMEOUT이 30에서 5가 됨`\n"
+        "  - 바뀐 파일\n    - `app/a.py:2`\n\n"
+        "PR 설명과 관련 없는 바뀐 파일 1개\n- `b.md`\n\n"
         "<sub>커밋 `aaaaaaa`</sub>\n"
     )
 
@@ -173,7 +173,7 @@ def test_broken_rules_show_the_rule_and_the_places() -> None:
     assert report.rule_lines(found) == [
         "❌ 규칙 1개 위반", f"- `규칙 1`{AT}", "  - `orders/a.py:3`", "  - `orders/a.py:9`",
         "✅ 규칙 1개 통과", f"- `규칙 2`{AT}",
-        "<details><summary>이 PR의 변경과 관계없는 규칙 1개</summary>", "", f"- `규칙 3`{AT}", "",
+        "<details><summary>이 PR과 관련 없는 규칙 1개</summary>", "", f"- `규칙 3`{AT}", "",
         "</details>",
     ]  # fmt: skip
 
@@ -227,7 +227,7 @@ def test_run_and_pr_rules_count_in_the_same_line() -> None:
     assert report.rule_lines(found, pr) == [
         "❌ 규칙 2개 위반", f"- `규칙 2`{AT}", "  - `실패가 있음`", f"- `규칙 3`{AT}",
         "  - 커밋 `bbbbbbb` `wip`", "✅ 규칙 1개 통과", f"- `규칙 1`{AT}",
-        "<details><summary>이 PR의 변경과 관계없는 규칙 1개</summary>", "", f"- `규칙 4`{AT}", "",
+        "<details><summary>이 PR과 관련 없는 규칙 1개</summary>", "", f"- `규칙 4`{AT}", "",
         "</details>",
     ]  # fmt: skip
 
@@ -238,7 +238,7 @@ def test_results_without_rules() -> None:
     assert report.rule_lines(NotRun("x")) == ["⚠️ 규칙을 확인하지 못함: `x`"]
     unread = NoRuleDocs(unread=(UnreadDoc("A.md", "too big"),))
     assert report.rule_lines(unread) == ["⚠️ 규칙 문서를 읽지 못함", "- `A.md`"]
-    assert report.rule_lines(_found(_judged(1, pairs=0)))[0] == "✅ 이 PR에 해당하는 규칙 없음"
+    assert report.rule_lines(_found(_judged(1, pairs=0)))[0] == "✅ 이 PR과 관련 있는 규칙 없음"
 
 
 def test_pr_that_removes_a_rule_says_so() -> None:
