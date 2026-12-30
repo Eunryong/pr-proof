@@ -34,7 +34,7 @@
 | `docker/sandbox/Dockerfile` | 바뀜 (3단계, 2026-11-20) | ruff와 Python을 빼고 언어와 무관한 최소 이미지(`debian:bookworm-slim`에 curl과 인증서)로 |
 | `sandbox/pytest_runner.py`, `ruff_runner.py`, `venv.py`, `worker/coverage.py`(위반 줄의 커버리지 읽기) | 옮김 (3단계, 2026-11-20) | Python 프로필 `worker/lang/python.py`로 (7.7). ruff의 `check`·`rule_exists`는 `ruff_check`·`ruff_rule_exists`로 이름만 바꿨다. `.venv`는 도구 캐시의 런타임으로 만들고 캐시 키에 이미지의 Python 버전 대신 런타임 버전이 든다 |
 | `sandbox/docker_cli.py`, `toolcache.py` | 바뀜 (3단계, 2026-11-20) | `TOOL_IMAGE`(`python:3.11-slim`)를 없애고 모든 컨테이너가 샌드박스 이미지 하나를 쓴다. 도구 캐시에 Python 런타임(폴더째 푸는 도구)과 curl로 받는 받기 컨테이너 |
-| `docker-compose.yml` | 그대로 | Redis만. 벡터 저장소는 Chroma 임베디드라 컨테이너를 더하지 않는다 |
+| `docker-compose.yml` | 바뀜 (2026-12-30, pr-proof#200) | Redis만. Docker와 같이 다시 켜지고, 서버를 띄우는 명령이 먼저 띄운다(`app/setup/services.py`). 벡터 저장소는 Chroma 임베디드라 컨테이너를 더하지 않는다 |
 | `models/rule.py`, `checker.py`, `decision.py`, `explain.py`, `record.py`, `cache_key.py` | 새로 | 7절 |
 | `worker/rules.py` | 새로 | 규칙 읽기 (4.3) |
 | `worker/methods.py`, `worker/tools.py` | 새로 → 다른 이름으로 | 검사 방법 정하기는 `worker/checkers.py`(도구 선택과 검사기 작성), 도구 목록과 ruff 설정·버전 읽기는 `models/tools.py`, 도구 선택의 결정적 부분은 `models/tool_choice.py`, 기계적 수정은 `worker/mechanical_fix.py` (3단계) |

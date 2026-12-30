@@ -625,7 +625,6 @@ npx . start
 git clone https://github.com/Eunryong/pr-proof && cd pr-proof
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e '.[dev]'          # 과거 기록 검색까지 쓰려면 '.[dev,rag]'
-docker compose up -d             # Redis
 cp .env.example .env             # API_PORT(기본 8765) 같은 로컬 실행 설정. 비밀값은 넣지 않는다
 gh auth login                    # 코멘트와 수정안 PR을 이 계정으로 단다. 대상 repo에 쓰기 권한이 필요하다
 claude                           # 처음 한 번 /login
@@ -650,7 +649,7 @@ openssl rand -hex 32 > ~/.config/pipeline/webhook_secret && chmod 600 ~/.config/
 실행:
 
 ```
-scripts/start.sh                 # api(웹훅 + 동기화)와 worker
+scripts/start.sh                 # Redis를 띄운 뒤 api(웹훅 + 동기화)와 worker
 ```
 
 </details>

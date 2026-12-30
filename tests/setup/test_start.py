@@ -42,7 +42,8 @@ def _start(box, *, node="/opt/node/bin/node", smee_js="/pkg/smee.js", command=No
     try:
         code = start.start(
             node, smee_js, directory=box["config"], environ=environ, venv_bin=box["venv"],
-            exec_=lambda path, args, env: calls.append((path, args, dict(env))), out=lines.append,
+            exec_=lambda path, args, env: calls.append((path, args, dict(env))),
+            prepare=lambda url, env: None, out=lines.append,
         )  # fmt: skip
     finally:
         os.chdir(cwd)

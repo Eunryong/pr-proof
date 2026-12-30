@@ -2,7 +2,8 @@
 
 세 프로그램은 honcho 하나가 띄운다(`scripts/start.sh`와 같다). 하나가 끝나면 honcho가 나머지를 모두
 내린다. launchd로 띄웠으면 launchd가 통째로 다시 띄운다(docs/OPERATIONS.md). smee-client는 연결이
-끊기면 스스로 다시 붙고, 그사이 놓친 소식은 동기화가 메운다.
+끊기면 스스로 다시 붙고, 그사이 놓친 소식은 동기화가 메운다. 띄우기 전에 Docker를 기다리고 Redis를
+띄우고, 서버만 쓰는 Docker 설정을 만든다(`app/setup/services.py`).
 
 Procfile은 패키지의 것(api, worker)에 smee 줄을 더해 실행 환경 폴더에 만든다. 하위 프로세스에는
 `scripts/start.sh`처럼 최소 환경만 넘긴다. node는 입구(bin/pr-proof.js)가 넘긴 그 node를 쓴다
@@ -17,7 +18,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Final
 
-from app.setup import files
+from app.setup import files, services
 from app.shared import config
 
 # launchd는 /usr/bin:/bin만 준다. gh·claude·docker가 보통 있는 곳 (scripts/start.sh와 같다)
@@ -61,6 +62,12 @@ def missing_tools(path: str) -> list[str]:
     return [tool for tool in TOOLS if shutil.which(tool, path=path) is None]
 
 
+def _prepare(redis_url: str, env: Mapping[str, str]) -> None:
+    """honcho에 넘길 환경(PATH)으로 docker를 찾아 Docker를 기다리고 Redis를 띄운다."""
+    services.prepare(redis_url, docker_ok=lambda: services.docker_ok(env),
+                     compose_up=lambda: services.compose_up(env))  # fmt: skip
+
+
 def start(
     node: str | None,
     smee_js: str | None,
@@ -69,6 +76,7 @@ def start(
     environ: Mapping[str, str] | None = None,
     venv_bin: Path | None = None,
     exec_: Exec = os.execve,
+    prepare: Callable[[str, Mapping[str, str]], object] | None = None,
     out: Callable[[str], object] = print,
 ) -> int:
     """honcho로 바꿔 탄다(exec). 돌아오면 띄우지 못한 것이다."""
@@ -104,8 +112,12 @@ def start(
     procfile = runtime / "Procfile"
     procfile.write_text(procfile_text(node, smee_js, smee_url))
     procfile.chmod(0o600)  # smee 주소가 들어 있다
+    env |= services.docker_config_env(Path(env["HOME"]), runtime)
     port = files.read_port(directory)
     out(f"pr-proof 시작: api(포트 {port}), worker" + (", smee에서 받아 오기" if smee_url else ""))
+    redis_url = services.redis_url(directory)
+    if redis_url is not None:
+        (prepare or _prepare)(redis_url, env)
     os.chdir(files.PACKAGE_ROOT)  # api와 worker는 패키지 폴더에서 돈다 (scripts/start.sh와 같다)
     args = [str(honcho), "start", "-f", str(procfile), "-d", str(files.PACKAGE_ROOT),
             "-e", str(directory / files.RUN_ENV_FILE)]  # fmt: skip
