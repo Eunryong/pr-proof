@@ -185,7 +185,7 @@ def test_rules_case(case_path: Path, eval_repo: Path, deps_for, tmp_path: Path) 
     assert not set(found) & set(expect.get("not_flagged", ())), section
     assert ("❌ 규칙" in section) == bool(expect["violations"]), section
     if not expect["violations"]:
-        assert "✅ 규칙" in section or "해당하는 규칙 없음" in section, section
+        assert "✅ 규칙" in section or "관련 있는 규칙 없음" in section, section
     check_values(expect, final_values(deps, remote))
     for text in expect.get("contains", ()):
         assert text in section, (text, section)

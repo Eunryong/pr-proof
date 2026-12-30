@@ -57,7 +57,6 @@ MAX_LISTED: Final = 10
 MAX_RULES: Final = 30
 MAX_TEXT_CHARS: Final = 300
 MAX_PATCH_CHARS: Final = 6000
-MAX_NAME_CHARS: Final = 100  # 표의 칸에 보이는 테스트 이름
 # GitHub 코멘트 상한 65,536자에서 앞에 붙는 숨은 표시와 진행 중 줄의 자리를 뺀 것
 MAX_COMMENT_CHARS: Final = 65_000
 _COMMITTED: Final = (CONFLICT_BUNDLE, TESTS_BUNDLE)  # 수정안 PR 없이 커밋으로 올리는 묶음
@@ -220,8 +219,8 @@ def scope_lines(run: TestRun) -> list[str]:
     if files == sum(s.total for s in scopes):
         lines.append(f"테스트 파일 {files}개를 모두 돌렸습니다.")
     else:
-        lines.append(f"이 PR이 바꾼 코드와 이어진 테스트 파일 {files}개를 골라 돌렸습니다. "
-                     "이어지지 않은 테스트는 돌리지 않았습니다.")  # fmt: skip
+        lines.append(f"이 PR이 바꾼 코드와 관련 있는 테스트 파일 {files}개를 돌렸습니다. "
+                     "관련 없는 테스트는 돌리지 않았습니다.")  # fmt: skip
     if any(s.reused for s in scopes):
         lines[-1] += " 테스트가 읽는 파일이 그대로인 것은 앞서 통과한 결과를 썼습니다."
     named = [n for u in units if u.scope and not (u.report and u.report.files)
@@ -229,42 +228,34 @@ def scope_lines(run: TestRun) -> list[str]:
     return lines + _listed([inline_code(n, 200) for n in named])
 
 
-_FILE_TABLE: Final = ("| 결과 | 테스트 파일 | 확인한 내용 |", "| --- | --- | --- |")
-
-
 def file_lines(run: TestRun) -> list[str]:
     """테스트 파일마다 결과와 테스트 이름 몇 개. 나머지 파일은 `folded_lines`가 접어 싣는다."""
     changed = _changed_tests(run)
-    rows = [_file_row(f, changed) for f in _files(run)[:MAX_LISTED]]
-    return ["", *_FILE_TABLE, *rows] if rows else []
+    return [line for f in _files(run)[:MAX_LISTED] for line in _file_block(f, changed)]
 
 
-def _file_row(f: TestFile, changed: set[str]) -> str:
+def _file_block(f: TestFile, changed: set[str]) -> list[str]:
+    """파일 한 줄과 그 아래 테스트 이름. 표로 두지 않는다: 긴 경로와 이름은 칸 안에서 줄이 바뀌지
+    않아 다른 칸이 한 글자 폭으로 눌린다."""
     counts = [(f.failed, "실패"), (f.passed, "통과")]
     mark = FAILED if f.failed else OK
     result = ", ".join(f"{len(names)}개 {word}" for names, word in counts if names)
-    names = [n or "파일을 불러오지 못함" for n in (*f.failed, *f.passed)]
-    more = [f"외 {len(names) - 2}개"] if len(names) > 2 else []
-    shown = "<br>".join([*(_cell(n, MAX_NAME_CHARS) for n in names[:2]), *more])
-    mine = "<br>이 PR이 바꾼 테스트" if f.path in changed else ""
-    return f"| {mark} {result} | {_cell(f.path, 200)}{mine} | {shown} |"
-
-
-def _cell(text: str, limit: int) -> str:
-    """표의 칸에 넣는 코드 스팬. 세로줄은 코드 스팬 안에서도 칸을 나눠 막는다."""
-    return inline_code(text, limit).replace("|", "\\|")
+    mine = " (이 PR이 바꾼 테스트)" if f.path in changed else ""
+    names = [inline_code(n or "파일을 불러오지 못함") for n in (*f.failed, *f.passed)]
+    return [f"- {mark} {inline_code(f.path, 200)} {result}{mine}",
+            *(f"  {line}" for line in _listed(names, 2))]  # fmt: skip
 
 
 def folded_lines(run: TestRun, room: int) -> list[str]:
-    """표에 다 싣지 못한 파일과, 돌린 테스트의 이름 전부. 접어 싣고, room자를 넘는 것은 수만
+    """목록에 다 싣지 못한 파일과, 돌린 테스트의 이름 전부. 접어 싣고, room자를 넘는 것은 수만
     적는다."""
     files, changed = _files(run), _changed_tests(run)
-    rest = [(_file_row(f, changed),) for f in files[MAX_LISTED:]]
+    rest = [_file_block(f, changed) for f in files[MAX_LISTED:]]
     names = [_name_lines(f) for f in files]
     total = sum(len(f.passed) + len(f.failed) for f in files)
-    table = _folded(f"나머지 테스트 파일 {len(rest)}개", _FILE_TABLE, rest, room)
-    room -= sum(len(line) + 1 for line in table)
-    return table + _folded(f"돌린 테스트 이름 {total}개 모두 보기", (), names, room)
+    others = _folded(f"나머지 테스트 파일 {len(rest)}개", rest, room)
+    room -= sum(len(line) + 1 for line in others)
+    return others + _folded(f"돌린 테스트 이름 {total}개 모두 보기", names, room)
 
 
 def _name_lines(f: TestFile) -> tuple[str, ...]:
@@ -274,13 +265,11 @@ def _name_lines(f: TestFile) -> tuple[str, ...]:
             "")  # fmt: skip
 
 
-def _folded(
-    title: str, head: Sequence[str], blocks: Sequence[Sequence[str]], room: int
-) -> list[str]:
+def _folded(title: str, blocks: Sequence[Sequence[str]], room: int) -> list[str]:
     """접는 블록. room자 안에 드는 앞의 blocks만 싣고 나머지는 파일 수로 적는다."""
     if not blocks:
         return []
-    lines = [f"<details><summary>{title}</summary>", "", *head]
+    lines = [f"<details><summary>{title}</summary>", ""]
     room -= sum(len(line) + 1 for line in lines) + 100  # 닫는 줄과 남은 수의 자리
     kept = 0
     for block in blocks:
@@ -419,9 +408,9 @@ def _found_lines(found: Found, pr: PrChecks | None) -> list[str]:
     if passed:
         lines += [f"{OK} 규칙 {len(passed)}개 통과", *_listed(passed, MAX_RULES)]
     if len(unrelated) == len(found.outcomes):
-        lines.append(f"{OK} 이 PR에 해당하는 규칙 없음")
+        lines.append(f"{OK} 이 PR과 관련 있는 규칙 없음")
     if unrelated:
-        lines += [f"<details><summary>이 PR의 변경과 관계없는 규칙 {len(unrelated)}개</summary>",
+        lines += [f"<details><summary>이 PR과 관련 없는 규칙 {len(unrelated)}개</summary>",
                   "", *_listed(unrelated, MAX_RULES), "", "</details>"]  # fmt: skip
     if found.sections:
         lines.append(f"{UNKNOWN} 규칙 문서가 커서 관련 절 {len(found.sections)}개만 읽음")
@@ -515,7 +504,7 @@ def description_lines(d: PrDescription | None) -> list[str]:
     checked = _matched_lines(d)
     if not d.items:
         if not checked:
-            return [f"{UNKNOWN} PR 설명에서 코드와 견준 항목이 없음", *unseen]
+            return [f"{UNKNOWN} PR 설명에서 코드와 비교한 항목이 없음", *unseen]
         return [f"{OK} PR 설명에 적힌 {len(d.matched)}가지가 코드에 그대로 있음", *checked, *unseen]
     items = []
     for m in d.items:
@@ -525,24 +514,24 @@ def description_lines(d: PrDescription | None) -> list[str]:
 
 
 def _matched_lines(d: PrDescription) -> list[str]:
-    """설명에 적힌 변경마다 코드에서 확인한 것과 그 자리, 설명과 이어지지 않은 바뀐 파일."""
+    """설명에 적힌 변경마다 코드에서 확인한 것과 그 자리, 설명과 관련 없는 바뀐 파일."""
     if not d.matched:
         return []
-    lines = ["", "| 설명에 적힌 내용 | 코드에서 확인한 것 | 바뀐 파일 |", "| --- | --- | --- |"]
+    lines = []
     for m in d.matched[:MAX_RULES]:
         where = f"{m.file}:{m.line}" if m.line else m.file
-        others = [f for f in m.files if f != m.file]
-        files = [_cell(where, 200), *(_cell(f, 200) for f in others[:MAX_LISTED])]
-        if len(others) > MAX_LISTED:
-            files.append(f"외 {len(others) - MAX_LISTED}개")
-        lines.append(f"| {_cell(m.claim, MAX_TEXT_CHARS)} | {_cell(m.summary, MAX_TEXT_CHARS)} "
-                     f"| {'<br>'.join(files)} |")  # fmt: skip
-    lines.append("")
+        files = [inline_code(p, 200) for p in (where, *(f for f in m.files if f != m.file))]
+        lines += [
+            f"- {OK} {inline_code(m.claim, MAX_TEXT_CHARS)}",
+            f"  - 코드에서 확인한 것: {inline_code(m.summary, MAX_TEXT_CHARS)}",
+            "  - 바뀐 파일",
+            *(f"    {line}" for line in _listed(files)),
+        ]
     if len(d.matched) > MAX_RULES:
-        lines.append(f"외 {len(d.matched) - MAX_RULES}가지")
-    if d.unlinked:
-        names = _listed([inline_code(p, 200) for p in d.unlinked])
-        lines += [f"설명의 어느 항목과도 이어지지 않은 바뀐 파일 {len(d.unlinked)}개", *names]
+        lines.append(f"- 외 {len(d.matched) - MAX_RULES}가지")
+    if d.unrelated_files:
+        names = _listed([inline_code(p, 200) for p in d.unrelated_files])
+        lines += [f"PR 설명과 관련 없는 바뀐 파일 {len(d.unrelated_files)}개", *names]
     return lines
 
 
@@ -681,13 +670,7 @@ def _spaced(lines: Sequence[str]) -> list[str]:
     out: list[str] = []
     fenced = False
     for line in lines:
-        if (
-            line
-            and out
-            and out[-1]
-            and not fenced
-            and not line.startswith(("- ", "  - ", "| ", "```"))
-        ):
+        if line and out and out[-1] and not fenced and not line.lstrip().startswith(("- ", "```")):
             out.append("")
         fenced = fenced or line.startswith("<details>")
         fenced = fenced and line != "</details>"

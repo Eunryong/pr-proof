@@ -843,10 +843,10 @@ class PrDescription:
     paths: tuple[str, ...] = ()  # 바뀐 파일
 
     @property
-    def unlinked(self) -> tuple[str, ...]:
-        """PR 글이 말한 어느 변경과도, 어긋난 곳과도 이어지지 않은 바뀐 파일."""
-        linked = {f for m in (*self.matched, *self.items) for f in (m.file, *m.files)}
-        return tuple(p for p in self.paths if p not in linked)
+    def unrelated_files(self) -> tuple[str, ...]:
+        """PR 글과 관련 없는 바뀐 파일. 어긋난 곳으로 알린 파일과 내용을 보지 못한 파일은 뺀다."""
+        known = {f for m in (*self.matched, *self.items) for f in (m.file, *m.files)}
+        return tuple(p for p in self.paths if p not in known and p not in self.left)
 
     @property
     def diff_cut(self) -> bool:
