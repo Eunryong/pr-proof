@@ -10,9 +10,9 @@ import logging
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
-from app.worker.model.model_backend import ReadCode, StructuredResult
+from app.worker.model.model_backend import AIErrorKind, ReadCode, StructuredResult
 from app.worker.rules.diff_batches_pure import (
     DIGEST_SCHEMA,
     DIGEST_SYSTEM,
@@ -25,7 +25,7 @@ from app.worker.rules.diff_batches_pure import (
     digest_prompt,
     parse_changes,
 )
-from app.worker.rules.pr_description_pure import CALL_BUDGET_USD, MAX_TOOL_USES
+from app.worker.rules.pr_description_pure import CALL_BUDGET_USD, tool_uses_for
 from app.worker.store.budget import CallBudget
 from app.worker.store.call_budget_pure import Denied, PrScope, Stage
 from app.worker.store.state import Store
@@ -77,6 +77,11 @@ def finish_call(
     )  # fmt: skip
 
 
+def failed_gap(answer: StructuredResult) -> Literal["read_limit", "model_failed"]:
+    """답을 쓰지 못한 호출의 까닭. 읽기 도구 횟수 상한에 닿은 것은 모델의 실패와 나눠 적는다."""
+    return "read_limit" if answer.error == AIErrorKind.TOOL_CAP else "model_failed"
+
+
 def saved_digests(store: Store, parts: Split, model: str) -> list[tuple[str, ...] | None]:
     """묶음마다 저장해 둔 요약. 없거나 읽지 못한 묶음은 None이다."""
     out: list[tuple[str, ...] | None] = []
@@ -110,7 +115,7 @@ def ask_digests(
     answers = ask_all(
         read_code, worktree, [digest_prompt(parts, i) for i in indices],
         system_prompt=DIGEST_SYSTEM, schema=DIGEST_SCHEMA, model=model,
-        max_budget_usd=CALL_BUDGET_USD, max_tool_uses=MAX_TOOL_USES,
+        max_budget_usd=CALL_BUDGET_USD, max_tool_uses=tool_uses_for(parts.files),
     )  # fmt: skip
     got: dict[int, tuple[str, ...]] = {}
     for index, call, answer in zip(indices, calls, answers, strict=True):

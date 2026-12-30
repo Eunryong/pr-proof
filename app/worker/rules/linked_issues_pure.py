@@ -34,9 +34,6 @@ from app.worker.rules.pr_description_pure import (
     CALL_BUDGET_USD as DESCRIPTION_CALL_BUDGET_USD,
 )
 from app.worker.rules.pr_description_pure import (
-    MAX_TOOL_USES as DESCRIPTION_MAX_TOOL_USES,
-)
-from app.worker.rules.pr_description_pure import (
     DescriptionUsage,
     DiffView,
     boundary_tag,
@@ -56,9 +53,8 @@ MAX_SUMMARY_CHARS: Final = 300
 MAX_QUOTE_CHARS: Final = 500
 # 댓글을 읽는 작성자의 관계 (GitHub `author_association`)
 TRUSTED: Final = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
-# PR 설명 확인과 같은 호출 하나의 예산과 읽기 도구 횟수 (9.2)
+# PR 설명 확인과 같은 호출 하나의 예산 (9.2)
 CALL_BUDGET_USD: Final = DESCRIPTION_CALL_BUDGET_USD
-MAX_TOOL_USES: Final = DESCRIPTION_MAX_TOOL_USES
 
 Kind = Literal["missing", "unverifiable"]
 
@@ -417,8 +413,8 @@ DIGEST_PROMPT_VERSION: Final = prompt_version(
 
 Status = Literal["checked", "none", "unchecked"]
 # unchecked의 까닭: 호출 상한(새 커밋이 와서 멈춘 것 포함), 모델 호출 실패, 이슈를 읽지 못함,
-# 다른 저장소의 이슈만 연결됨, 바뀐 내용이 없음
-Gap = Literal["", "cap", "model_failed", "unreadable", "other_repo", "no_diff"]
+# 다른 저장소의 이슈만 연결됨, 바뀐 내용이 없음, 읽기 도구 횟수 상한
+Gap = Literal["", "cap", "model_failed", "unreadable", "other_repo", "no_diff", "read_limit"]
 
 
 @dataclass(frozen=True)

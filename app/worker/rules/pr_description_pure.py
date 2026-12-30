@@ -49,9 +49,16 @@ MAX_CLAIM_CHARS: Final = 500
 # 지난 견주기 뒤 바뀐 파일을 보이는 수와 경로 하나의 글자 수 (위반 판단과 같다)
 MAX_CHANGED_SHOWN: Final = JUDGE_MAX_CHANGED_SHOWN
 MAX_PATH_CHARS: Final = JUDGE_MAX_PATH_CHARS
-# 위반 판단과 같은 호출 하나의 예산과 읽기 도구 횟수 (9.2)
+# 위반 판단과 같은 호출 하나의 예산과, 읽기 도구 횟수의 가장 작은 값 (9.2)
 CALL_BUDGET_USD: Final = JUDGE_CALL_BUDGET_USD
 MAX_TOOL_USES: Final = JUDGE_MAX_TOOL_USES
+
+
+def tool_uses_for(files: int) -> int:
+    """PR 전체를 견주는 호출이 읽기 도구를 부를 수 있는 횟수. 위반 판단의 값은 hunk 몇 개를 보는
+    호출의 것이라, 바뀐 파일을 한 번씩은 볼 수 있게 파일 수에 맞춘다 (pr-proof#203)."""
+    return max(MAX_TOOL_USES, files)
+
 
 # --- 설명이 비었는지 ---
 # HTML 주석, 커밋 꼬리말, 자리만 채운 말을 뺀 PR 글의 낱말이 이보다 적으면 견주지 않는다
@@ -802,8 +809,8 @@ PROMPT_VERSION: Final = prompt_version(
 
 Status = Literal["checked", "empty", "unchecked"]
 # unchecked의 까닭: 호출 상한(새 커밋이 와서 멈춘 것 포함), 모델 호출 실패, PR 글을 읽지 못함,
-# 바뀐 내용이 없음
-Gap = Literal["", "cap", "model_failed", "no_facts", "no_diff"]
+# 바뀐 내용이 없음, 읽기 도구 횟수 상한
+Gap = Literal["", "cap", "model_failed", "no_facts", "no_diff", "read_limit"]
 
 
 @dataclass(frozen=True)
@@ -827,7 +834,8 @@ class PrDescription:
 
     status: checked(견줬다. items가 비면 맞음), empty(설명이 비어 견주지 않음), unchecked(견주지
     못함, gap과 detail이 까닭). files·shown은 diff의 파일 수와 바뀐 내용을 다 보인 파일 수다.
-    변경이 커서 묶음으로 나눠 견줬으면 batches가 그 수이고 left가 보지 못한 파일이다."""
+    변경이 커서 묶음으로 나눠 견줬으면 batches가 그 수이고 left가 보지 못한 파일이다. missing_gap은
+    묶음은 봤지만 "설명에는 있는데 코드에 없음"을 보는 마지막 호출이 실패한 까닭이다."""
 
     status: Status
     items: tuple[Mismatch, ...] = ()
@@ -841,6 +849,7 @@ class PrDescription:
     left: tuple[str, ...] = ()  # 바뀐 내용을 보지 못한 파일
     matched: tuple[Mismatch, ...] = ()  # PR 글이 말한 대로 바뀐 것
     paths: tuple[str, ...] = ()  # 바뀐 파일
+    missing_gap: Gap = ""
 
     @property
     def unrelated_files(self) -> tuple[str, ...]:

@@ -255,8 +255,9 @@ class VertexBackend:
             available_tools=(*sorted(chat_pure.READ_TOOL_NAMES), *commands),
         )  # fmt: skip
         tools = [*chat_pure.reading_tools(), *chat_pure.pipeline_tool_schemas(commands)]
-        # 명령은 한 턴에 하나씩 부르는 일이 많아, 도구 상한까지 쓸 수 있게 턴을 준다
-        max_turns = MAX_READING_TURNS if command is None else max_tool_uses + 1
+        # 한 턴에 하나씩 불러도 도구 상한까지 쓸 수 있게 턴을 준다
+        by_tools = max_tool_uses + 1
+        max_turns = by_tools if command is not None else max(MAX_READING_TURNS, by_tools)
         messages: list[dict[str, object]] = [
             {"role": "system", "content": chat_pure.reading_system_prompt(system_prompt, commands)},
             {"role": "user", "content": prompt},
