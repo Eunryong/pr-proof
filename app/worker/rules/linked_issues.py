@@ -29,7 +29,13 @@ from app.worker.git.git_pure import Linked
 from app.worker.git.github import GitHub, GitHubError
 from app.worker.model.model_backend import ReadCode
 from app.worker.rules.checkers import STALE
-from app.worker.rules.diff_batches import ask_digests, begin_calls, finish_call, saved_digests
+from app.worker.rules.diff_batches import (
+    ask_digests,
+    begin_calls,
+    failed_gap,
+    finish_call,
+    saved_digests,
+)
 from app.worker.rules.diff_batches_pure import Split, split, unseen_paths
 from app.worker.rules.judge import CodeReader
 from app.worker.rules.judge_pure import pr_label, reads_from_json
@@ -38,7 +44,6 @@ from app.worker.rules.linked_issues_pure import (
     CALL_BUDGET_USD,
     DIGEST_PROMPT_VERSION,
     DIGEST_SYSTEM_PROMPT,
-    MAX_TOOL_USES,
     PROMPT_VERSION,
     SYSTEM_PROMPT,
     IssueGap,
@@ -63,6 +68,7 @@ from app.worker.rules.pr_description_pure import (
     DescriptionUsage,
     parse_diff,
     render_view,
+    tool_uses_for,
 )
 from app.worker.store.budget import CallBudget
 from app.worker.store.call_budget_pure import Denied, PrScope
@@ -159,7 +165,7 @@ def check(
             schema=ANSWER_SCHEMA,
             model=tools.model,
             max_budget_usd=CALL_BUDGET_USD,
-            max_tool_uses=MAX_TOOL_USES,
+            max_tool_uses=tool_uses_for(len(files)),
         )
         log.info(
             "이슈 확인 호출: 이슈 %s, 도구 %d회, 읽은 경로 %s, 입력 %s, 출력 %s토큰, 거부 %d건",
@@ -189,7 +195,7 @@ def check(
         )  # fmt: skip
         if failure is not None or items is None:
             log.warning("이슈 확인 실패: %s", failure)
-            return replace(base, status="unchecked", gap="model_failed", detail=failure or "",
+            return replace(base, status="unchecked", gap=failed_gap(answer), detail=failure or "",
                            usage=usage)  # fmt: skip
         verified = verify(items, shown, earlier.items if earlier else ())
         for reason in verified.dropped:
@@ -235,7 +241,7 @@ def _check_digest(
         schema=ANSWER_SCHEMA,
         model=tools.model,
         max_budget_usd=CALL_BUDGET_USD,
-        max_tool_uses=MAX_TOOL_USES,
+        max_tool_uses=tool_uses_for(parts.files),
     )
     log.info(
         "이슈 확인 호출(묶음 %d개의 요약, 새로 받은 요약 %d개): 이슈 %s, 도구 %d회, 읽은 경로 %s, "
@@ -265,7 +271,7 @@ def _check_digest(
     )  # fmt: skip
     if failure is not None or items is None:
         log.warning("이슈 확인 실패: %s", failure)
-        return replace(base, status="unchecked", gap="model_failed", detail=failure or "",
+        return replace(base, status="unchecked", gap=failed_gap(answer), detail=failure or "",
                        usage=usage)  # fmt: skip
     verified = verify(items, shown, earlier.items if earlier else ())
     for reason in verified.dropped:

@@ -68,6 +68,7 @@ RERUN_HINT: Final = "`/fix`로 이어서 할 수 있습니다"
 _GAP: Final[Mapping[str, str]] = {
     "cap": "모델 호출 상한",
     "model_failed": "모델 호출 실패",
+    "read_limit": "모델이 파일을 읽을 수 있는 횟수를 다 씀",
     "unreadable": "바뀐 파일을 읽지 못함",
     "tool_unavailable": "도구 준비 실패",
     "run_failed": "검사기 실행 실패",
@@ -501,6 +502,9 @@ def description_lines(d: PrDescription | None) -> list[str]:
     if d.status == "unchecked":
         return [f"{UNKNOWN} PR 설명을 확인하지 못함: {_GAP.get(d.gap, '이유를 모름')}"]
     unseen = _unseen(d.files, d.shown)
+    if d.missing_gap:
+        why = _GAP.get(d.missing_gap, "이유를 모름")
+        unseen.append(f"{UNKNOWN} 설명에는 있는데 코드에 없는 것이 있는지는 확인하지 못함: {why}")
     checked = _matched_lines(d)
     if not d.items:
         if not checked:

@@ -31,7 +31,14 @@ from app.worker.git import repo
 from app.worker.lang.python import read_sources
 from app.worker.model.model_backend import ReadCode, StructuredResult
 from app.worker.rules.checkers import STALE
-from app.worker.rules.diff_batches import UNUSED, ask_all, begin_calls, finish_call, save_digest
+from app.worker.rules.diff_batches import (
+    UNUSED,
+    ask_all,
+    begin_calls,
+    failed_gap,
+    finish_call,
+    save_digest,
+)
 from app.worker.rules.diff_batches_pure import Split, parse_changes, split, unseen_paths
 from app.worker.rules.judge import CodeReader
 from app.worker.rules.judge_pure import pr_label, reads_from_json
@@ -54,7 +61,6 @@ from app.worker.rules.pr_description_pure import (
     ANSWER_SCHEMA,
     CALL_BUDGET_USD,
     MAX_DIFF_CHARS,
-    MAX_TOOL_USES,
     PROMPT_VERSION,
     SYSTEM_PROMPT,
     Described,
@@ -77,6 +83,7 @@ from app.worker.rules.pr_description_pure import (
     pipeline_lines,
     pipeline_text,
     render_view,
+    tool_uses_for,
     unwired_symbol_facts,
     verify,
 )
@@ -199,7 +206,7 @@ def check(
             schema=ANSWER_SCHEMA,
             model=tools.model,
             max_budget_usd=CALL_BUDGET_USD,
-            max_tool_uses=MAX_TOOL_USES,
+            max_tool_uses=tool_uses_for(len(files)),
         )
         log.info(
             "PR 설명 확인 호출: 도구 %d회, 읽은 경로 %s, 입력 %s, 출력 %s토큰, 거부 %d건",
@@ -229,7 +236,7 @@ def check(
         )  # fmt: skip
         if failure is not None or items is None:
             log.warning("PR 설명 확인 실패: %s", failure)
-            return _with(base, status="unchecked", gap="model_failed", detail=failure or "",
+            return _with(base, status="unchecked", gap=failed_gap(answer), detail=failure or "",
                          usage=usage)  # fmt: skip
         verified = verify(items, described, changed, by_pipeline,
                           earlier.items if earlier else (), base.paths)  # fmt: skip
@@ -269,7 +276,7 @@ def _check_batches(
     asked = len(calls) - 1
     scoped = [earlier_for_batch(earlier, batch) for batch in parts.batches[:asked]]
     asking = {"model": tools.model, "max_budget_usd": CALL_BUDGET_USD,
-              "max_tool_uses": MAX_TOOL_USES}  # fmt: skip
+              "max_tool_uses": tool_uses_for(parts.files)}  # fmt: skip
     answers = ask_all(
         tools.read_code, code.worktree,
         [build_batch_prompt(described, parts, i, shown_pipeline, scoped[i]) for i in range(asked)],
@@ -335,8 +342,12 @@ def _check_batches(
     )  # fmt: skip
     usage = _usage([*answers, answer], earlier, tools.model)
     if failure is not None:
-        log.warning("PR 설명 확인 실패: %s", failure)
-        return _with(base, status="unchecked", gap="model_failed", detail=failure, usage=usage)
+        # 묶음에서 확인한 것은 보인다. 저장하지 않아 다음 검사가 처음부터 다시 견준다
+        log.warning("PR 설명 확인의 요약 모으기 실패: %s", failure)
+        kept, left = merge(groups), unseen_paths(parts, changes)
+        return _with(base, items=kept, matched=merge_matched(matched_groups, kept), left=left,
+                     shown=parts.files - len(left), missing_gap=failed_gap(answer), detail=failure,
+                     usage=replace(usage, dropped=dropped, kept_earlier=same))  # fmt: skip
     priors = missing_earlier.items if missing_earlier is not None else ()
     verified = verify(items, described, changed, by_pipeline, priors, base.paths)
     for reason in verified.dropped:
