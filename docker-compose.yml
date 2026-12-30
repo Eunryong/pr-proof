@@ -1,5 +1,7 @@
+name: pr-proof # 어느 폴더에서 띄워도 같은 Redis 하나다
 services:
   redis:
     image: redis:7-alpine
+    restart: unless-stopped # Docker가 다시 켜지면 같이 켜진다
     ports:
       - "127.0.0.1:6379:6379"

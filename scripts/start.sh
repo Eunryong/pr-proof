@@ -30,4 +30,10 @@ for name in USER TMPDIR LANG PIPELINE_CONFIG_DIR; do
 done
 
 cd "$root"  # honcho는 여기의 Procfile과 .env를 읽는다
+# Docker가 켜질 때까지 기다리고 Redis를 띄우고, 서버만 쓰는 Docker 설정을 만든다 (app/setup/services.py)
+/usr/bin/env -i "${env_args[@]}" "$venv/python" -m app.setup.services
+docker_config="$HOME/.cache/pipeline/runtime/docker"
+if [ -f "$docker_config/config.json" ]; then
+  env_args+=("DOCKER_CONFIG=$docker_config")
+fi
 exec /usr/bin/env -i "${env_args[@]}" "$venv/honcho" start

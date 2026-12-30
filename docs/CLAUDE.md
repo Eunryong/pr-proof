@@ -77,11 +77,11 @@ BACKLOG.md 형식:
 ## 실행
 
 ```
-docker compose up -d       # redis
+docker compose up -d       # redis (scripts/start.sh와 pr-proof start는 스스로 띄운다)
 source .venv/bin/activate  # Procfile의 python·uvicorn은 venv에서 찾는다
 cp .env.example .env       # 처음 한 번. API_PORT 등 로컬 실행 설정 (비밀값은 넣지 않음)
 honcho start               # api(웹훅 + 동기화 루프), worker
-scripts/start.sh           # venv를 켜지 않은 셸이나 launchd에서. .venv/bin과 gh·claude·docker 경로를 정하고 honcho start
+scripts/start.sh           # venv를 켜지 않은 셸이나 launchd에서. .venv/bin과 gh·claude·docker 경로를 정하고, Docker를 기다리고 Redis를 띄운 뒤 honcho start
 scripts/install-launchd.sh # 사용자 LaunchAgent로 등록 (죽으면 다시 띄움). 상태·로그·제거는 docs/OPERATIONS.md "launchd로 띄워 두기 (macOS)"
 pytest                # 파이프라인 자체 테스트 (Docker 없이)
 pytest -m docker      # 실제 Docker·예제 리포가 필요한 통합 테스트 (이미지 빌드와 Python 런타임·ast-grep·ruff 받기에 네트워크가 필요하다)

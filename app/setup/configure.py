@@ -28,16 +28,14 @@ from pathlib import Path
 from typing import Final
 
 from redis import Redis
-from redis.exceptions import RedisError
 
-from app.setup import files
+from app.setup import files, services
 from app.setup import github_setup as gh
 from app.setup import setup_pure as pure
 from app.shared import config, github_auth, server
 from app.shared import port_check_pure as port_check
 from app.shared.embed_models_pure import EMBED_MODELS, EmbedModel
 from app.worker import preflight
-from app.worker.sandbox.docker_cli import minimal_env
 from app.worker.store import memory
 
 PROGRAMS: Final = ("docker", "git", "gh", "claude")
@@ -121,21 +119,6 @@ class Stop(Exception):
 # --- 실제 바깥 ---
 
 
-def _quiet(args: list[str], timeout: float = 30) -> bool:
-    try:
-        return subprocess.run(args, capture_output=True, env=minimal_env(), timeout=timeout,
-                              check=False).returncode == 0  # fmt: skip
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-
-
-def _redis_ok(url: str) -> bool:
-    try:
-        return bool(Redis.from_url(url, socket_connect_timeout=2, socket_timeout=2).ping())
-    except (RedisError, ValueError):
-        return False
-
-
 def _pr_proof_on(port: int) -> bool:
     """그 포트에서 도는 것이 pr-proof api인지 (`/healthz`). 다시 돌린 configure가 자기 서버를 다른
     프로그램으로 보지 않게 한다."""
@@ -145,13 +128,6 @@ def _pr_proof_on(port: int) -> bool:
 def _answer_at(port: int) -> bytes | None:
     """웹훅을 넘겨받는 주소(`localhost:<포트>`)의 `/healthz` 답."""
     return server.ask_health(port, port_check.CHECK_HOST)
-
-
-def _compose_up() -> bool:
-    """패키지의 docker-compose.yml로 Redis를 띄운다. 프로젝트 이름을 정해 다른 compose와 섞이지
-    않게 한다."""
-    compose = files.PACKAGE_ROOT / "docker-compose.yml"
-    return _quiet(["docker", "compose", "-p", "pr-proof", "-f", str(compose), "up", "-d"], 300)
 
 
 def _checks(redis_url: str) -> list[preflight.Check]:
@@ -192,11 +168,11 @@ def real_deps(environ: Mapping[str, str]) -> Deps:
     hints = json.loads((Path(__file__).with_name("install_hints.json")).read_text())
     return Deps(
         which=lambda name: shutil.which(name) is not None,
-        docker_ok=lambda: _quiet(["docker", "info"]),
+        docker_ok=services.docker_ok,
         runner=gh.make_runner,
         claude_ok=_claude_ok,
-        redis_ok=_redis_ok,
-        compose_up=_compose_up,
+        redis_ok=services.redis_ok,
+        compose_up=services.compose_up,
         port_busy=server.listening,
         pr_proof_on=_pr_proof_on,
         answer_at=_answer_at,
