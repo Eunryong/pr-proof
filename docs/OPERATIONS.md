@@ -13,11 +13,12 @@ scripts/start.sh                 # api와 worker. 이 체크아웃의 .venv로 �
 
 `scripts/start.sh`는 이 체크아웃의 `.venv/bin`을 PATH 맨 앞에 두고 gh·claude·docker를 `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`에서 찾아 `honcho start`를 실행한다(포트는 체크아웃의 `.env`의 `API_PORT`, 없으면 8765). venv나 도구가 없으면 무엇이 없는지 적고 끝난다. 서버에는 `HOME`, `USER`, `TMPDIR`, `LANG`, `PIPELINE_CONFIG_DIR`과 정한 PATH만 넘기고, 비밀값은 읽지 않는다. `pr-proof start`도 같은 최소 환경을 넘긴다.
 
-두 명령은 서버를 띄우기 전에 Docker와 Redis를 본다(`app/setup/services.py`). venv를 켠 셸에서 `honcho start`를 바로 부르면 이 단계가 없다.
+두 명령은 서버를 띄우기 전에 Docker와 Redis를 준비한다(`app/setup/services.py`). venv를 켠 셸에서 `honcho start`를 바로 부르면 이 단계가 없다.
 
 - Docker가 꺼져 있으면 서버를 띄우지 않고 켜질 때까지 10초마다 확인하며 기다린다. 기다린다는 글을 한 번 남기고 macOS 알림은 띄우지 않는다. Docker를 대신 켜지는 않는다.
 - Redis가 답하지 않으면 `docker-compose.yml`로 띄우고 답할 때까지 30초까지 기다린다. `config.yaml`의 `redis_url`을 바꿨으면 그 Redis는 건드리지 않는다. 띄우지 못하면 서버를 그대로 띄우고, 워커의 시작 확인이 알리고 멈춘다.
 - Redis 컨테이너는 Docker가 다시 켜질 때 같이 켜진다(`restart: unless-stopped`). 손으로 멈춘 것은 서버를 다시 띄울 때 켜진다.
+- Docker Desktop을 쓰면(`~/.docker/config.json`의 `"credsStore": "desktop"`) 서버만 쓰는 Docker 설정을 `~/.cache/pipeline/runtime/docker`에 만들어 `DOCKER_CONFIG`로 넘긴다. 로그인 정보 도우미만 뺀 것이라, 서버를 띄울 때마다 뜨던 macOS의 「다른 앱의 데이터」 권한 창이 뜨지 않는다. 사용자의 설정은 바꾸지 않는다. 대신 서버는 Docker Desktop에 저장한 로그인을 쓰지 않으므로, 로그인이 필요한 이미지는 받지 못하고 Docker Hub의 받기 횟수 제한도 로그인하지 않은 기준이다.
 
 워커는 시작할 때 DB 스키마를 맞추고(배포가 더한 테이블과 열), GitHub 인증(gh 로그인 또는 토큰 파일), claude 로그인, Docker, Redis를 확인하고(preflight) 하나라도 안 되면 macOS 알림을 띄우고 멈춘다. 스키마를 맞추지 못하면 로그만 남기고 알림 없이 멈춘다. 알림이 이 Mac에 뜨는지는 `PR_PROOF_REAL_NOTIFY=1 pytest tests/shared/test_notify_real.py`로 한 번 볼 수 있다. 샌드박스 이미지는 처음 빌드하고, 언어 런타임과 도구(Python, ruff, ast-grep)는 규칙이 쓸 때 고정한 버전과 해시로 받아 `~/.cache/pipeline/tools`에 둔다.
 

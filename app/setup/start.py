@@ -3,7 +3,7 @@
 세 프로그램은 honcho 하나가 띄운다(`scripts/start.sh`와 같다). 하나가 끝나면 honcho가 나머지를 모두
 내린다. launchd로 띄웠으면 launchd가 통째로 다시 띄운다(docs/OPERATIONS.md). smee-client는 연결이
 끊기면 스스로 다시 붙고, 그사이 놓친 소식은 동기화가 메운다. 띄우기 전에 Docker를 기다리고 Redis를
-띄운다(`app/setup/services.py`).
+띄우고, 서버만 쓰는 Docker 설정을 만든다(`app/setup/services.py`).
 
 Procfile은 패키지의 것(api, worker)에 smee 줄을 더해 실행 환경 폴더에 만든다. 하위 프로세스에는
 `scripts/start.sh`처럼 최소 환경만 넘긴다. node는 입구(bin/pr-proof.js)가 넘긴 그 node를 쓴다
@@ -112,6 +112,7 @@ def start(
     procfile = runtime / "Procfile"
     procfile.write_text(procfile_text(node, smee_js, smee_url))
     procfile.chmod(0o600)  # smee 주소가 들어 있다
+    env |= services.docker_config_env(Path(env["HOME"]), runtime)
     port = files.read_port(directory)
     out(f"pr-proof 시작: api(포트 {port}), worker" + (", smee에서 받아 오기" if smee_url else ""))
     redis_url = services.redis_url(directory)
