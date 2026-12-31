@@ -13,10 +13,10 @@ pr:
     find: "from orders.models.order import Order\n"
     replace: "import os\n\nfrom orders.models.order import Order\n"
 expect:
-  rule_line: "❌ 규칙 1개 위반"
+  rule_line: "규칙 위반: "
   contains:
-    - "- `안 쓰는 import를 남기지 않는다.`"
-    - "  - `orders/services/pricing.py:1`"
+    - "규칙 위반: `안 쓰는 import를 남기지 않는다.`"
+    - "   - `orders/services/pricing.py:1`"
   sources: ["README.md > 코드 규칙 > import"]
   decisions: {fix: 1}
   fetched: [ruff/0.17.5]

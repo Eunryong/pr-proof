@@ -180,9 +180,9 @@ def test_ruff_settings_become_a_rule_set_and_fixable_violations_go_to_a_fix_pr(m
     body = _comment(mech_env)
     assert "✅ 테스트 9개 통과\n" in body
     assert (
-        "❌ 규칙 1개 위반\n- `ruff.toml의 설정대로 ruff를 통과한다` (`ruff.toml`)\n"
-        "  - `a.py:1` `` `sys` imported but unused ``\n"
-        "  - `a.py:3` `` Ambiguous variable name: `l` ``\n"
+        "### ❌ 고칠 것 1개\n1. 규칙 위반: `ruff.toml의 설정대로 ruff를 통과한다` (`ruff.toml`)\n"
+        "   - `a.py:1` `` `sys` imported but unused ``\n"
+        "   - `a.py:3` `` Ambiguous variable name: `l` ``\n"
     ) in body, body
     assert "\n수정안 #900\n" in body
     (push,) = mech_env["pushes"]
@@ -307,7 +307,7 @@ def test_failing_tests_block_the_fix(mech_env) -> None:
     mech_env["monkeypatch"].setattr(flow_nodes.missing, "not_installed", lambda *a, **k: "")
     assert _update(mech_env) == "failed"
     body = _comment(mech_env)
-    assert "❌ 테스트 1개 실패" in body and "/fix tests" in body and "수정안" not in body
+    assert "1. 테스트 1개 실패" in body and "/fix tests" in body and "수정안" not in body
     assert mech_env["pushes"] == []
 
 
