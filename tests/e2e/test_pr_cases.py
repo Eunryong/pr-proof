@@ -48,7 +48,7 @@ CASES: Final = sorted(CASES_DIR.glob("*.yaml"))
 REPO: Final = "o/r"
 RECORD_ENV: Final = "PR_PROOF_RECORD_DIR"
 PR_STAGES: Final = frozenset({"pr_plan", "pr_judge"})
-_PLACE: Final = re.compile(r"^  - (커밋 `([0-9a-f]{7})`|PR 본문|PR 제목|브랜치 이름|바뀐 파일)")
+_PLACE: Final = re.compile(r"^   - (커밋 `([0-9a-f]{7})`|PR 본문|PR 제목|브랜치 이름|바뀐 파일)")
 _PLACE_TOKEN: Final = {"PR 본문": "pr_body", "PR 제목": "pr_title", "브랜치 이름": "branch",
                        "바뀐 파일": "changed_paths"}  # fmt: skip
 
@@ -227,6 +227,7 @@ def test_case_files_are_well_formed() -> None:
 def test_pr_flagged_reads_places_from_the_section() -> None:
     commits = ["a" * 40, "b" * 40]
     section = (
-        "❌ 규칙 2개 위반\n- `x`\n  - 커밋 `bbbbbbb` `update`\n  - PR 본문\n- `y`\n  - `a/b.py:3`\n"
+        "1. 규칙 위반: `x`\n   - 커밋 `bbbbbbb` `update`\n   - PR 본문\n"
+        "2. 규칙 위반: `y`\n   - `a/b.py:3`\n"
     )
     assert pr_flagged(section, commits) == ["commit:1", "pr_body"]

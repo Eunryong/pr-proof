@@ -42,7 +42,7 @@ REPO: Final = "o/r"
 PIPELINE_YAML: Final = {}
 BRANCH: Final = "pipeline/pr-1-fix-model"
 # 어긴 규칙 아래의 위치 줄: "  - `파일:줄`"과 도구의 메시지
-_LOCATION: Final = re.compile(r"^  - (`+) ?(\S+:\d+) ?\1(?: `.*)?$")
+_LOCATION: Final = re.compile(r"^   - (`+) ?(\S+:\d+) ?\1(?: `.*)?$")
 
 
 def _apply(root: Path, edits: list[dict] | None) -> None:
@@ -183,7 +183,7 @@ def test_rules_case(case_path: Path, eval_repo: Path, deps_for, tmp_path: Path) 
     found = flagged(section)
     assert found == sorted(expect["violations"]), section
     assert not set(found) & set(expect.get("not_flagged", ())), section
-    assert ("❌ 규칙" in section) == bool(expect["violations"]), section
+    assert ("규칙 위반: " in section) == bool(expect["violations"]), section
     if not expect["violations"]:
         assert "✅ 규칙" in section or "관련 있는 규칙 없음" in section, section
     check_values(expect, final_values(deps, remote))
@@ -266,7 +266,7 @@ def test_case_files_are_well_formed() -> None:
 
 def test_flagged_reads_locations_from_section() -> None:
     section = (
-        "❌ 규칙 2개 위반\n- `x`\n  - `a/b.py:3`\n  - ``a`b.py:4`` `` `m` ``\n  - 외 2개\n"
-        "- `y`\n  - 커밋 `bbbbbbb` `wip:1`\n"
+        "1. 규칙 위반: `x`\n   - `a/b.py:3`\n   - ``a`b.py:4`` `` `m` ``\n   - 외 2개\n"
+        "2. 규칙 위반: `y`\n   - 커밋 `bbbbbbb` `wip:1`\n"
     )
     assert flagged(section) == ["a/b.py:3", "a`b.py:4"]

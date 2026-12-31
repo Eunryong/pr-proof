@@ -88,13 +88,14 @@ def test_clean_result_names_what_was_checked() -> None:
         issues=LinkedIssues("none"),
     )  # fmt: skip
     assert text == (
-        "### pr-proof\n\n**✅ 모두 통과했습니다: 테스트, 규칙, PR 설명**\n\n"
+        "### pr-proof\n\n**✅ 모두 통과했습니다**\n\n"
+        "<details><summary>✅ 통과: 테스트 9개, 규칙 2개, PR 설명의 문장 1개</summary>\n\n"
         "#### 테스트\n\n✅ 테스트 9개 통과\n\n"
         "#### 규칙\n\n✅ 규칙 2개 통과\n"
         "- `규칙 0` (`README.md`의 `가드레일`)\n- `규칙 1` (`README.md`의 `가드레일`)\n\n"
         "#### PR 설명\n\n✅ PR 설명의 문장 1개가 코드와 같음\n"
         "- ✅ `타임아웃을 줄인다`\n  - 코드에서 확인한 것: `TIMEOUT이 30에서 5가 됨`\n"
-        "  - 바뀐 파일\n    - `app/a.py:2`\n\n"
+        "  - 바뀐 파일\n    - `app/a.py:2`\n\n</details>\n\n"
         "<sub>커밋 `aaaaaaa`</sub>\n"
     )
 
@@ -138,7 +139,7 @@ def test_flaky_tests_are_apart_from_failures() -> None:
     ]  # fmt: skip
     two = TestReport(passed=7, failed=2, total=9, failed_tests=("t::a", "t::b"))
     assert report.run_lines(pytest_run(1, two, flaky=("t::a",))) == [
-        "❌ 테스트 1개 실패", "- `t::b`",
+        "❌ 테스트 실패: `t::b`",
     ]  # fmt: skip
 
 
@@ -149,7 +150,7 @@ def test_every_unit_that_did_not_pass_is_shown() -> None:
                      report=TestReport(failed=1, total=1, failed_tests=("t::x",)))  # fmt: skip
     broken = TestRun(build=(StepRun("compile", 2),), unit="app")
     assert report.run_lines(combine_units((good, failed, broken))) == [
-        "❌ `api` 테스트 1개 실패", "- `t::x`", "❌ `app` 빌드 실패: `compile`",
+        "❌ `api` 테스트 실패: `t::x`", "❌ `app` 빌드 실패: `compile`",
     ]  # fmt: skip
     other = TestRun(test=StepRun("t", 0), verdict="passed", unit="web",
                     report=TestReport(passed=2, total=2))  # fmt: skip
@@ -174,7 +175,7 @@ def test_broken_rules_show_the_rule_and_the_places() -> None:
         violations=(_violation("R-1", 3), _violation("R-1", 9)),
     )  # fmt: skip
     assert report.rule_lines(found) == [
-        "❌ 규칙 1개 위반", f"- `규칙 1`{AT}", "  - `orders/a.py:3`", "  - `orders/a.py:9`",
+        f"❌ 규칙 위반: `규칙 1`{AT}", "- `orders/a.py:3`", "- `orders/a.py:9`",
         "✅ 규칙 1개 통과", f"- `규칙 2`{AT}",
         "<details><summary>이 PR과 관련 없는 규칙 1개</summary>", "", f"- `규칙 3`{AT}", "",
         "</details>",
@@ -185,14 +186,14 @@ def test_tool_config_violations_show_the_tool_message() -> None:
     rule = config_rule(RuffConfig("pyproject.toml", "[tool.ruff]\n", "b" * 40))
     v = _violation("F401", code="F401", message="`os` imported but unused")
     lines = report.rule_lines(_found(RuleChecked(rule, REF), violations=(v,)))
-    assert lines[0] == "❌ 규칙 1개 위반"
-    assert lines[2] == "  - `orders/a.py:3` `` `os` imported but unused ``"
+    assert lines[0].startswith("❌ 규칙 위반: ")
+    assert lines[1] == "- `orders/a.py:3` `` `os` imported but unused ``"
 
 
 def test_places_are_capped_per_rule() -> None:
     many = tuple(_violation("R-1", n) for n in range(1, 14))
     lines = report.rule_lines(_found(_judged(1), violations=many))
-    assert lines[-1] == "  - 외 3개" and len(lines) == 13
+    assert lines[-1] == "- 외 3개" and len(lines) == 12
 
 
 def test_violation_the_model_dismissed_is_not_counted() -> None:
@@ -212,13 +213,13 @@ def test_unchecked_rules_are_never_counted_as_passed() -> None:
         RuleUnchecked(_rule(6), "run", ""), RuleUnchecked(_rule(7), "pr", ""),
     )  # fmt: skip
     lines = report.rule_lines(found)
-    assert lines[:3] == [
-        "⚠️ 직접 확인할 규칙 6개", f"- `규칙 2`{AT}",
-        "  - 모델 호출 한도 초과",
+    assert lines[:2] == [
+        f"⚠️ 규칙: `규칙 2`{AT}", f"- 모델 호출 한도 초과. {report.RERUN_HINT}",
     ]  # fmt: skip
-    assert "  - 코드만으로 판단할 수 없음: `호출처가 없음`" in lines
-    assert "  - 일부만 검사함: 모델 호출 한도 초과" in lines
-    assert lines[-3:] == [report.RERUN_HINT, "✅ 규칙 1개 통과", f"- `규칙 1`{AT}"]
+    assert sum(line.startswith("⚠️ ") for line in lines) == 6
+    assert "- 코드만으로 판단할 수 없음: `호출처가 없음`" in lines
+    assert f"- 일부만 검사함: 모델 호출 한도 초과. {report.RERUN_HINT}" in lines
+    assert lines[-2:] == ["✅ 규칙 1개 통과", f"- `규칙 1`{AT}"]
 
 
 def test_run_and_pr_rules_count_in_the_same_line() -> None:
@@ -229,8 +230,8 @@ def test_run_and_pr_rules_count_in_the_same_line() -> None:
         runs=(RunJudged("R-1", "kept", "", ""), RunJudged("R-2", "broken", "실패가 있음", "")),
     )
     assert report.rule_lines(found, pr) == [
-        "❌ 규칙 2개 위반", f"- `규칙 2`{AT}", "  - `실패가 있음`", f"- `규칙 3`{AT}",
-        "  - 커밋 `bbbbbbb` `wip`", "✅ 규칙 1개 통과", f"- `규칙 1`{AT}",
+        f"❌ 규칙 위반: `규칙 2`{AT}", "- `실패가 있음`", f"❌ 규칙 위반: `규칙 3`{AT}",
+        "- 커밋 `bbbbbbb` `wip`", "✅ 규칙 1개 통과", f"- `규칙 1`{AT}",
         "<details><summary>이 PR과 관련 없는 규칙 1개</summary>", "", f"- `규칙 4`{AT}", "",
         "</details>",
     ]  # fmt: skip
@@ -262,14 +263,14 @@ def test_description_and_issue_lines() -> None:
                           files=5, shown=4, left=("big.py",), left_gaps=("token_limit",),
                           unanswered=("로그를 남긴다.",))  # fmt: skip
     assert report.description_lines(wrong) == [
-        "❌ PR 설명과 다른 곳 1건", "- 설명과 다름: `3회인데 5회` (`c.py:8`)",
+        "❌ PR 설명과 다름: `3회인데 5회` (`c.py:8`)",
         "⚠️ 바뀐 파일 5개 중 1개를 읽지 않음: 모델 토큰 한도 초과", "- `big.py`",
         "⚠️ 코드와 비교가 끝나지 않은 문장 1개: 모델의 답이 없거나 코드와 맞지 않음",
         "- `로그를 남긴다.`",
     ]  # fmt: skip
     assert report.issue_lines(LinkedIssues("checked", (73,))) == ["✅ 이슈 #73 해결"]
     gap = LinkedIssues("checked", (73,), (IssueGap(73, "missing", "로그가 없음"),))
-    assert report.issue_lines(gap) == ["❌ 이슈 #73에서 빠진 것 1건", "- `로그가 없음` (#73)"]
+    assert report.issue_lines(gap) == ["❌ 이슈 #73에서 빠진 것: `로그가 없음`"]
 
 
 def _fix(status: str = "ready") -> MechanicalFix:
@@ -299,8 +300,8 @@ def test_conflict_line_says_solved_or_which_file_is_left() -> None:
     assert f"✅ 충돌 1곳 해결: 커밋 {'c' * 40}" in text
     failed = ConflictFix("failed", ("a.tsx",), detail="긴 까닭")
     text = _conflict(state="done", fix=failed)
-    assert "❌ 충돌을 풀지 못함: `a.tsx`" in text and "긴 까닭" not in text
-    assert "❌ 충돌 1곳: 푸는 중" in _conflict(state="running")
+    assert "### ❌ 고칠 것 1개\n1. 충돌을 풀지 못함: `a.tsx`" in text and "긴 까닭" not in text
+    assert "1. 충돌 1곳: 푸는 중" in _conflict(state="running")
     assert "/fix conflict" in _conflict(state="approval")
     assert "충돌" not in render_result(PASSED, HEAD)
 
@@ -320,7 +321,7 @@ def test_carried_result_and_config_problems() -> None:
     text = render_result(PASSED, HEAD, carried=carried, base=_base(problems=("설정이 깨짐",)))
     assert "수정안 #900을 머지한 커밋이라 그 검사의 결과를 옮겨 적음" in text
     assert "⚠️ 고친 위반 1건은 도구로 재검사하지 못함" in text
-    assert "⚠️ 설정 문제\n- 설정이 깨짐" in text
+    assert "### ⚠️ 직접 확인할 것 1개\n- 설정 문제\n  - 설정이 깨짐" in text
 
 
 def test_waiting_comments_show_no_result() -> None:
@@ -368,4 +369,4 @@ def test_untrusted_text_cannot_leave_its_code_span() -> None:
     v = _violation("F401", file=nasty, code="F401", message="`x` @team <b>bad</b>")
     rule = config_rule(RuffConfig("pyproject.toml", "[tool.ruff]\n", "b" * 40))
     text = render_result(PASSED, HEAD, doc_rules=_found(RuleChecked(rule, REF), violations=(v,)))
-    assert f"  - ``{nasty}:3`` `` `x` @team <b>bad</b> ``" in text
+    assert f"   - ``{nasty}:3`` `` `x` @team <b>bad</b> ``" in text

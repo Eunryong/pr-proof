@@ -124,7 +124,7 @@ def test_merge_commit_of_the_verified_fix_is_carried_without_checking(
     assert f"수정안 #{FIX_NUMBER}을 머지한 커밋이라 그 검사의 결과를 옮겨 적음" in body
     assert "✅ 테스트 9개 통과" in body
     # 고친 위반은 사라지고, 고치지 않기로 한 위반은 머지 커밋의 줄 번호로 남는다
-    assert "❌ 규칙 1개 위반" in body and "`orders/a.py:6`" in body
+    assert "1. 규칙 위반: " in body and "`orders/a.py:6`" in body
     assert "`orders/a.py:2`" not in body
 
     # 기록: 이 커밋의 done run(지금 코드의 커밋), 위반 기록, 체크포인트
