@@ -38,7 +38,7 @@ def environment_failure(
 ) -> None:
     """환경 오류를 기록한다. 마지막 시도면 작업 키를 지워 동기화가 나중에 다시 넣을 수 있게 한다."""
     log.warning("환경 오류 %s#%s: %s", job.repo, job.pr_number, error)
-    _show(job, ctx, report.render_environment_wait(job.head_sha, final=final))
+    _show(job, ctx, report.render_environment_wait(job.head_sha, final=final), final)
     ctx.store.finish_run(run_id, "env_error", comment_id=ctx.comment_id)
     if final:
         ctx.store.release(job)  # 지우지 않으면 키 만료(6시간)까지 같은 커밋을 다시 넣지 못한다
@@ -53,16 +53,17 @@ def unexpected_error(
     마지막 시도면 작업 키를 지운다 (동기화는 error를 같은 커밋으로 다시 넣지 않는다).
     """
     log.exception("작업 오류 %s#%s: %s", job.repo, job.pr_number, error)
-    _show(job, ctx, report.render_pipeline_error(job.head_sha, final=final))
+    _show(job, ctx, report.render_pipeline_error(job.head_sha, final=final), final)
     ctx.store.finish_run(run_id, "error", comment_id=ctx.comment_id)
     if final:
         ctx.store.release(job)
 
 
-def _show(job: PRJob, ctx: graph.FlowContext, body: str) -> None:
+def _show(job: PRJob, ctx: graph.FlowContext, body: str, final: bool) -> None:
+    status = report.NOT_CHECKED if final else report.RETRYING
     try:
         ctx.comment_id = ctx.github.upsert_comment(
-            job.repo, job.pr_number, body, ctx.comment_id, head_sha=job.head_sha
+            job.repo, job.pr_number, body, ctx.comment_id, head_sha=job.head_sha, status=status
         )
     except GitHubError:
         log.warning("오류 표시를 PR에 남기지 못함")  # gh 자체가 원인일 수 있다

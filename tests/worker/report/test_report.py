@@ -17,7 +17,7 @@ from app.worker.fix.fix_pure import MechanicalFix
 from app.worker.fix.merged_fix_pure import CarriedFrom
 from app.worker.fix.proposal_pure import SECRET_BLOCKED, ProposalResult
 from app.worker.report import report
-from app.worker.report.report import FixView, render_result
+from app.worker.report.report import FixView
 from app.worker.rules.doc_rules_pure import (
     CallUsage,
     CheckerRef,
@@ -44,6 +44,10 @@ REF: Final = CheckerRef(key="k", id="c" * 64, kind="ruff", cached=True)
 PASSED: Final = pytest_run(0, TestReport(passed=9, total=9))
 AT: Final = " (`README.md`의 `가드레일`)"  # 규칙이 적힌 곳
 WHY: Final = "어떤 값이 API 키인지는 뜻을 읽어야 안다"
+
+
+def render_result(*args, **kw) -> str:  # noqa: ANN002, ANN003
+    return report.render_result(*args, **kw).body
 
 
 def _base(memory_gb: float = 1, problems: tuple[str, ...] = ()) -> BaseConfig:

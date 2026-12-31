@@ -251,6 +251,7 @@ def _promote(job: PRJob, deps: Deps, refs: PullRefs, found: Divided) -> bool:
     except repo.GitError as e:
         log.warning("미리 고친 커밋을 올리지 못해 다시 검사함 %s#%s: %s", name, number, e)
         return False
+    deps.github.set_status(name, number, commit, report.QUEUED)
     deps.github.reply(name, number, f"✅ 미리 고쳐 둔 것을 올림: 커밋 {commit}\n\n"
                       + "\n".join(f"- {n}" for n in state.notes))  # fmt: skip
     base_sha = deps.github.pr_refs(name, number).base_sha
@@ -336,6 +337,7 @@ def _wait_for(job: PRJob, deps: Deps, refs: PullRefs, first: int) -> str:
     comment_id = deps.github.upsert_comment(
         job.repo, job.pr_number, report.render_waiting(job.head_sha, first),
         found.id if found is not None else None, head_sha=job.head_sha, search=False,
+        status=report.waiting_status(first),
     )  # fmt: skip
     run_id = store.start_run(job, author=guard.author(refs))
     store.finish_run(run_id, WAITING, comment_id=comment_id, waits_for=first)
@@ -404,7 +406,7 @@ def run_admitted(
         if not resume:
             ctx.comment_id = github.upsert_comment(
                 job.repo, job.pr_number, report.render_progress(job.head_sha, "체크아웃"),
-                comment_id, head_sha=job.head_sha, search=not looked,
+                comment_id, head_sha=job.head_sha, search=not looked, status=report.CHECKING,
             )  # fmt: skip
         # 이전 커밋의 열린 제안을 정리한다. 머지됐는지도 여기서 알게 된다 (루프 방지에 쓴다)
         proposal.refresh(store, github, job.repo, job.pr_number)
@@ -457,6 +459,7 @@ def _push_new_commit(job: PRJob, deps: Deps, result: graph.FlowState) -> None:
     if result.get("stopped") != "pushed" or deps.push_next is None:
         return
     commit = next((p.commit for p in result.get("proposals", {}).values() if p.commit), "")
+    deps.github.set_status(job.repo, job.pr_number, commit, report.QUEUED)
     base_sha = deps.github.pr_refs(job.repo, job.pr_number).base_sha
     deps.push_next(job.model_copy(update={"head_sha": commit, "base_sha": base_sha}), held=False)
 
@@ -642,8 +645,9 @@ def _tell_stopped(job: PRJob, deps: Deps, refs: PullRefs) -> None:
     if stopped is not None:
         head_sha = owner.head_sha if owner is not None else refs.head_sha
         deps.github.upsert_comment(
-            job.repo, job.pr_number, stopped, found.id, head_sha=head_sha, search=False
-        )
+            job.repo, job.pr_number, stopped, found.id, head_sha=head_sha, search=False,
+            status=report.closed_status(merged=refs.merged),
+        )  # fmt: skip
 
 
 def process_close(job: PRJob, deps: Deps) -> str:

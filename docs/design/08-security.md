@@ -118,7 +118,7 @@
   - 토큰은 파일에서 읽어 `gh`와, GitHub과 주고받는 git 명령(clone, fetch, push. 자격 증명 도우미 `gh auth git-credential`이 git의 환경을 물려받는다)의 환경에만 `GH_TOKEN`으로 넣는다. gh는 이 변수를 저장된 로그인보다 앞세운다(`gh help environment`, 틀린 가짜 토큰을 넣으면 저장된 로그인이 있어도 `gh auth status`와 `gh api user`가 실패하는 것으로 확인). 워커 프로세스의 환경(`os.environ`)에는 넣지 않으므로 claude, 샌드박스, 도구 서버, 알림에는 가지 않는다. 서버 환경에 `GH_TOKEN`이 있어도 허용 목록에 없어 넘기지 않는다.
   - gh·git의 stderr를 오류 메시지에 실을 때 토큰을 먼저 지우고 자른다. 토큰은 수정안 diff의 비밀값 검사(`pipeline_secrets`)에도 들어간다.
   - 시작 확인은 토큰 계정만 본다(`gh auth status --active`). 실패하면 "토큰이 만료·폐기됐으면 새 토큰을 `github_token`에 넣는다"를 알린다(알림 종류 `gh_token`).
-  - 필요한 권한(코드가 부르는 API를 센 것): fine-grained 토큰은 Contents·Pull requests·Issues 읽기·쓰기와 Metadata 읽기, classic 토큰은 `repo`(공개 repo만이면 `public_repo`). 웹훅 권한(fine-grained의 Webhooks 읽기·쓰기, classic의 `admin:repo_hook`)은 configure·add·rm이 웹훅을 등록·지울 때만 쓴다. 수정안은 `.github/`를 고치지 못해 Workflows 권한은 쓰지 않는다.
+  - 필요한 권한(코드가 부르는 API를 센 것): fine-grained 토큰은 Contents·Pull requests·Issues·Commit statuses 읽기·쓰기와 Metadata 읽기, classic 토큰은 `repo`(공개 repo만이면 `public_repo`). 웹훅 권한(fine-grained의 Webhooks 읽기·쓰기, classic의 `admin:repo_hook`)은 configure·add·rm이 웹훅을 등록·지울 때만 쓴다. 수정안은 `.github/`를 고치지 못해 Workflows 권한은 쓰지 않는다.
   - configure는 토큰을 화면에 보이지 않게 입력받거나 환경 변수 `PR_PROOF_GITHUB_TOKEN`으로 받는다. 명령줄 인자로는 받지 않는다(셸 기록에 남는다). 받은 토큰은 gh로 확인한 뒤에만 파일에 쓴다.
 - **밖으로 나가는 모든 것을 검사한다:** 수정안 diff, 모델이 쓴 모든 글(제목, 본문, 커밋 메시지, 줄 리뷰 코멘트, 결과 코멘트의 설명), 저장하는 RAG 기록.
 
