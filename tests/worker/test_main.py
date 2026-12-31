@@ -8,11 +8,13 @@ from rq.timeouts import JobTimeoutException
 from sqlmodel import Session, select
 
 from app.shared import config, state_keys_pure
+from app.shared.comment_pure import result_marker
 from app.shared.db_pure import Run
 from app.shared.job_pure import PRJob
 from app.shared.ops_alert_pure import TEXT
 from app.worker import flow_nodes, main, preflight, retry, update
 from app.worker.git.github import GitHubError
+from app.worker.git.lanes import Divided
 from app.worker.lang.python import DependencyInstallError
 from app.worker.rules import doc_rules
 from app.worker.rules.doc_rules_pure import NoRuleDocs
@@ -161,6 +163,49 @@ def test_pr_closed_during_the_check_stops_it_without_running_tests(redis_env) ->
     assert main.handle(_payload(), env["deps"]) == "stale"
     assert _states(env) == ["cancelled"]
     assert not any("통과" in b for b in bodies(env["gh"]))
+
+
+def _close(env) -> str:
+    """PR을 닫고 닫힘 작업을 돌린다. 결과 코멘트는 마지막으로 쓴 그대로 GitHub에 있다."""
+    gh, body = env["gh"], bodies(env["gh"])[-1]
+    gh.state = "closed"
+    gh.comments = f"555\tme\t{body.splitlines()[0]}\n"
+    gh.issue_comments[555] = {"login": "me", "association": "OWNER", "body": body}
+    return main.handle(_payload("close"), env["deps"])
+
+
+def test_pr_closed_between_two_jobs_of_a_check_says_so(env) -> None:
+    """검사의 앞 묶음이 끝나고 다음 묶음을 기다리는 사이에 PR이 닫혔다. 다음 묶음은 닫힌 것만 보고
+    끝나므로 닫힘 작업이 코멘트와 기록을 정리한다."""
+    pushed: list[PRJob] = []
+    env["deps"].push_next = lambda job, **_: pushed.append(job)
+    env["monkeypatch"].setattr(update, "_lanes", lambda *a: Divided())
+    use_runner(env, lambda *a, **k: pytest.fail("닫힌 PR의 테스트를 돌리면 안 된다"))
+    assert main.handle(_payload(), env["deps"]) == update.NEXT
+    assert pushed and _states(env) == ["running"]
+    env["gh"].state = "closed"
+    assert main.handle(_payload(), env["deps"]) == "closed"
+    assert _close(env) == "closed:0"
+    body = bodies(env["gh"])[-1]
+    assert "PR이 닫혀 검사를 중단함" in body and "진행 중" not in body
+    assert f"head={HEAD}" in body.splitlines()[0]
+    assert _states(env) == ["cancelled"]
+
+
+def test_closing_a_checked_pr_leaves_its_result(env) -> None:
+    use_runner(env, lambda *a, **k: PASSED)
+    main.handle(_payload(), env["deps"])
+    before = bodies(env["gh"])
+    assert _close(env) == "closed:0"
+    assert bodies(env["gh"]) == before
+    assert _states(env) == ["done"]
+
+
+def test_closing_leaves_another_servers_comment(env) -> None:
+    gh, marker = env["gh"], result_marker("ffffffff", "0.1.3", HEAD)
+    gh.state, gh.comments = "closed", f"555\tme\t{marker}\n"
+    assert main.handle(_payload("close"), env["deps"]) == "closed:0"
+    assert gh.kinds() == ["find"]
 
 
 def test_close_job_for_a_pr_that_is_open_puts_the_head_back(env) -> None:

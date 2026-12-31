@@ -328,6 +328,36 @@ def test_waiting_comments_show_no_result() -> None:
         assert not any(mark in text for mark in (report.OK, report.FAILED, report.UNKNOWN))
 
 
+def test_closed_pr_replaces_only_the_unfinished_line() -> None:
+    result = render_result(PASSED, HEAD)
+    commit = f"<sub>커밋 `{HEAD[:7]}`</sub>"
+    ahead = report.render_progress(HEAD, "빌드").replace(
+        commit, f"- #3가 머지된 것으로 보고 미리 검사\n\n{commit}"
+    )
+    for text in (
+        report.render_progress(HEAD, "환경 준비"),
+        report.with_progress(result, "수정"),
+        report.render_waiting(HEAD, 3),
+        report.render_environment_wait(HEAD, final=False),
+        report.render_pipeline_error(HEAD, final=False),
+        ahead,
+    ):
+        stopped = report.stopped_by_close(text, merged=True)
+        assert stopped is not None
+        changed = set(stopped.splitlines()) - set(text.splitlines())
+        assert changed == {"PR이 머지되어 검사를 중단함"}
+        assert len(stopped.splitlines()) == len(text.splitlines())
+        assert "PR이 닫혀 검사를 중단함" in (report.stopped_by_close(text, merged=False) or "")
+        assert report.stopped_by_close(stopped, merged=True) is None
+    for text in (
+        result,
+        report.render_environment_wait(HEAD, final=True),
+        report.render_pipeline_error(HEAD, final=True),
+        "",
+    ):
+        assert report.stopped_by_close(text, merged=True) is None
+
+
 def test_untrusted_text_cannot_leave_its_code_span() -> None:
     """파일 이름은 PR 작성자가, 메시지는 코드의 식별자로 만들어진다 (T10)."""
     nasty = "orders/`@team`<b>.py"

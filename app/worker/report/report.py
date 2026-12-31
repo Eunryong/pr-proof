@@ -10,6 +10,7 @@
 스팬이나 코드 울타리 안에만 넣는다 (app/worker/core/markdown_pure.py).
 """
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Final, Literal
@@ -811,6 +812,30 @@ def with_progress(result: str, step: str) -> str:
     """결과 코멘트의 끝(커밋 줄 앞)에 지금 하는 일을 붙인다."""
     body, mark, commit = result.rpartition("<sub>커밋 ")
     return f"{body}진행 중 ({step})\n\n{mark}{commit}"
+
+
+# 끝나지 않은 검사가 코멘트에 남기는 줄 (`render_progress`, `with_progress`, `render_waiting`,
+# 다시 할 시도가 남은 `render_environment_wait`·`render_pipeline_error`)
+_UNFINISHED: Final = re.compile(
+    r"진행 중 \(.+\)|대기 중: .+|(환경 문제|파이프라인 오류)로 대기 중 .+"
+)
+
+
+def stopped_by_close(body: str, *, merged: bool) -> str | None:
+    """닫힌 PR의 결과 코멘트에서 끝나지 않은 검사의 줄을 검사를 중단했다는 글로 바꾼다. 앞에 적은
+    결과는 그대로 둔다. 끝난 검사의 코멘트면 None.
+
+    그 줄은 커밋 줄과 미리 한 검사의 목록(`ahead.AheadGitHub`)을 뺀 마지막 줄이다. 그 위는 보지
+    않는다. 결과에 옮겨 적은 PR의 글이 같은 모양일 수 있다."""
+    lines = body.splitlines()
+    for at in range(len(lines) - 1, -1, -1):
+        if not lines[at] or lines[at].startswith(("- ", "<sub>커밋 ")):
+            continue
+        if not _UNFINISHED.fullmatch(lines[at]):
+            return None
+        lines[at] = f"PR이 {'머지되어' if merged else '닫혀'} 검사를 중단함"
+        return "\n".join(lines) + "\n"
+    return None
 
 
 def render_waiting(head_sha: str, first: int) -> str:
