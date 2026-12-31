@@ -34,6 +34,7 @@ from app.worker.rules.pr_description_pure import (
     CALL_BUDGET_USD as DESCRIPTION_CALL_BUDGET_USD,
 )
 from app.worker.rules.pr_description_pure import (
+    CallGap,
     DescriptionUsage,
     DiffView,
     boundary_tag,
@@ -400,7 +401,7 @@ PROMPT_VERSION: Final = prompt_version(
     + _earlier_text(IssuesEarlier((), "", False, None)),
 )  # fmt: skip
 
-_FRAME_PARTS: Final = Split((Batch("파일: f.py", ("f.py",)), Batch("파일: g.py", ("g.py",))), (), 2)
+_FRAME_PARTS: Final = Split((Batch("파일: f.py", ("f.py",)), Batch("파일: g.py", ("g.py",))), 2)
 # 변경이 커서 묶음의 요약으로 견줄 때의 지시문: 위의 글 뒤에 달라지는 것만 적은 조각을 붙인다
 DIGEST_SYSTEM_PROMPT: Final = SYSTEM_PROMPT + "\n" + load(__file__, "linked_issues.digest")
 DIGEST_PROMPT_VERSION: Final = prompt_version(
@@ -412,9 +413,9 @@ DIGEST_PROMPT_VERSION: Final = prompt_version(
 # --- 결과 ---
 
 Status = Literal["checked", "none", "unchecked"]
-# unchecked의 까닭: 호출 상한(새 커밋이 와서 멈춘 것 포함), 모델 호출 실패, 이슈를 읽지 못함,
-# 다른 저장소의 이슈만 연결됨, 바뀐 내용이 없음, 읽기 도구 횟수 상한
-Gap = Literal["", "cap", "model_failed", "unreadable", "other_repo", "no_diff", "read_limit"]
+# unchecked의 까닭: 호출 상한(새 커밋이 와서 멈춘 것 포함), 이슈를 읽지 못함, 다른 저장소의 이슈만
+# 연결됨, 바뀐 내용이 없음, 모델 호출 하나의 까닭
+Gap = Literal["", "cap", "unreadable", "other_repo", "no_diff"] | CallGap
 
 
 @dataclass(frozen=True)
@@ -425,7 +426,7 @@ class LinkedIssues:
     status: checked(견줬다. 빠진 것이 없으면 해결함), none(연결된 이슈가 없어 모델을 부르지 않음),
     unchecked(견주지 못함, gap과 detail이 까닭). issues는 견준 이슈 번호, files·shown은 diff의 파일
     수와 바뀐 내용을 다 보인 파일 수다. 변경이 커서 묶음의 요약으로 견줬으면 batches가 묶음 수이고
-    left가 보지 못한 파일이다. usage는 PR 설명 확인과 같은 모양이다."""
+    left와 left_gaps가 읽지 않은 파일과 그 까닭이다. usage는 PR 설명 확인과 같은 모양이다."""
 
     status: Status
     issues: tuple[int, ...] = ()
@@ -441,7 +442,8 @@ class LinkedIssues:
     shown: int = 0
     usage: DescriptionUsage = field(default_factory=DescriptionUsage)
     batches: int = 0  # diff를 나눈 묶음 수. diff를 그대로 보였으면 0
-    left: tuple[str, ...] = ()  # 바뀐 내용을 보지 못한 파일
+    left: tuple[str, ...] = ()  # 바뀐 내용을 읽지 않은 파일
+    left_gaps: tuple[Gap, ...] = ()
 
     @property
     def missing(self) -> tuple[IssueGap, ...]:

@@ -17,7 +17,7 @@ PR마다 바로 앞 견주기 결과도 한 줄 둔다(`earlier_key`). 커밋이
 
 번호를 붙인 diff가 호출 하나에 들어가지 않으면 묶음으로 나눠 묶음마다 호출 하나를 같이 돌리고
 (`_check_batches`, app/worker/rules/diff_batches.py), 마지막 호출 하나가 묶음들의 요약을 모아 "없는
-변경"을 본다. 호출은 묶음 수 + 1이고 모두 PR 상한에서 센다.
+변경"과 아직 답이 없는 문장을 본다. 호출은 묶음 수 + 1이고 모두 PR 상한에서 센다.
 """
 
 import logging
@@ -54,7 +54,6 @@ from app.worker.rules.pr_description_batch_pure import (
     earlier_for_batch,
     earlier_missing,
     merge,
-    merge_matched,
     only_kinds,
 )
 from app.worker.rules.pr_description_pure import (
@@ -66,7 +65,9 @@ from app.worker.rules.pr_description_pure import (
     Described,
     DescriptionUsage,
     Earlier,
+    Gap,
     Mismatch,
+    Other,
     PrDescription,
     build_prompt,
     changed_lines,
@@ -78,11 +79,15 @@ from app.worker.rules.pr_description_pure import (
     is_empty,
     items_from_json,
     items_to_json,
+    number,
+    others_from_json,
     parse_answer,
     parse_diff,
+    parse_others,
     pipeline_lines,
     pipeline_text,
     render_view,
+    settle,
     tool_uses_for,
     unwired_symbol_facts,
     verify,
@@ -159,17 +164,14 @@ def check(
     parts = split(files, limit=tools.max_diff_chars)
     view = render_view(files, limit=tools.max_diff_chars)
     shown_pipeline = pipeline_text(pipeline)
-    if parts.single:
-        base = PrDescription("checked", files=view.files, shown=view.shown, text_cut=described.cut)
-    else:
-        base = PrDescription(
-            "checked", files=parts.files, shown=parts.files - len(parts.left),
-            text_cut=described.cut, batches=len(parts.batches), left=parts.left,
-        )  # fmt: skip
-    base = replace(base, paths=tuple(f.path for f in files))
+    whole = parts.single and not view.not_shown
+    base = PrDescription(
+        "checked", files=len(files), shown=len(files), text_cut=described.cut,
+        batches=0 if whole else len(parts.batches), paths=tuple(f.path for f in files),
+    )  # fmt: skip
     changed, by_pipeline = changed_lines(files), pipeline_lines(pipeline)
     key = description_key(described, changes_diff, shown_pipeline, tools.model,
-                          "" if parts.single else BATCH_VERSION)  # fmt: skip
+                          "" if whole else BATCH_VERSION)  # fmt: skip
     head = tools.budget.head_sha
     pointer = earlier_key(pr_label(tools.budget.repo, tools.budget.pr_number), tools.model)
     with ExitStack() as stack:
@@ -178,6 +180,7 @@ def check(
         if entry is not None and code.unchanged(reads_from_json(entry.result_json)):
             try:
                 saved = items_from_json(entry.result_json)
+                others = others_from_json(entry.result_json)
             except ValueError as e:
                 log.warning("저장한 PR 설명 확인의 답을 읽지 못해 다시 물음: %s", e)
             else:
@@ -186,10 +189,11 @@ def check(
                 answers = (*verified.kept, *verified.matched)
                 _remember(tools.store, pointer, answers, head, described, tools.model)
                 usage = DescriptionUsage(cached=1, dropped=len(verified.dropped))
-                return _with(base, items=verified.kept, matched=verified.matched, usage=usage)
+                return _result(base, described, verified.kept, verified.matched, others,
+                               usage=usage)  # fmt: skip
         if is_stale():
             return _with(base, status="unchecked", gap="cap", detail=STALE)
-        if not parts.single:
+        if not whole:
             return _check_batches(base, described, parts, shown_pipeline, changed, by_pipeline,
                                   key, pointer, code, tools, known)  # fmt: skip
         call = tools.budget.with_targets(known).begin(
@@ -214,10 +218,11 @@ def check(
             answer.permission_denials,
         )  # fmt: skip
         failure = None if answer.ok else f"{answer.error}: {answer.detail}"
-        items, reads = None, {}
+        items, others, reads = None, (), {}
         if failure is None:
             try:
                 items = parse_answer(answer.data or {})
+                others = parse_others(answer.data or {})
                 reads = code.digests(answer.reads)
             except ValueError as e:
                 failure = f"답의 형식이 틀림: {str(e).splitlines()[0]}"
@@ -247,10 +252,10 @@ def check(
                      len(earlier.items), verified.same)  # fmt: skip
         answers = (*verified.kept, *verified.matched)
         tools.store.save_result(key, stage=STAGE, model=model_id, prompt_version=PROMPT_VERSION,
-                                result_json=items_to_json(answers, reads))  # fmt: skip
+                                result_json=items_to_json(answers, reads, others))  # fmt: skip
         _remember(tools.store, pointer, answers, head, described, model_id)
         usage = replace(usage, dropped=len(verified.dropped), kept_earlier=verified.same)
-        return _with(base, items=verified.kept, matched=verified.matched, usage=usage)
+        return _result(base, described, verified.kept, verified.matched, others, usage=usage)
 
 
 def _check_batches(
@@ -261,8 +266,9 @@ def _check_batches(
 ) -> PrDescription:  # fmt: skip
     """변경이 커서 diff를 묶음으로 나눈 PR을 견준다. 묶음마다 호출 하나를 같이 돌려 "관련 없는
     수정"과 "설명과 다름", 그 묶음의 요약을 받고, 마지막 호출 하나가 요약을 모아 "설명에는 있는데
-    코드에 없음"을 본다. 호출 상한이 모자라면 앞의 묶음부터 되는 만큼 보고, 보지 못한 묶음과 실패한
-    묶음의 파일은 결과의 left에 둔다. 모든 묶음을 본 결과만 저장한다."""
+    코드에 없음"과 아직 답이 없는 문장을 본다. 호출 상한이 모자라면 앞의 묶음부터 되는 만큼 보고,
+    읽지 않은 묶음과 실패한 묶음의 파일은 까닭과 같이 결과의 left에 둔다. 모든 묶음을 본
+    결과만 저장한다."""
     head = tools.budget.head_sha
     budget = tools.budget.with_targets(known)
     calls, denied = begin_calls(budget, len(parts.batches) + 1, stage=STAGE, model=tools.model)
@@ -287,11 +293,12 @@ def _check_batches(
     matched_groups: list[tuple[Mismatch, ...]] = []
     reads: dict[str, str] = {}
     dropped = same = 0
+    gaps: list[Gap] = ["cap"] if asked < len(parts.batches) else []
     for i, (call, answer) in enumerate(zip(calls, answers, strict=False)):
         failure = None if answer.ok else f"{answer.error}: {answer.detail}"
         if failure is None:
             try:
-                items = only_kinds(parse_answer(answer.data or {}), missing=False)
+                items = only_kinds(parse_answer(answer.data or {}), last=False)
                 summary = parse_changes(answer.data or {})
                 reads.update(code.digests(answer.reads))
             except ValueError as e:
@@ -305,6 +312,7 @@ def _check_batches(
             f", 실패: {failure}" if failure else "",
         )  # fmt: skip
         if failure is not None:
+            gaps.append(failed_gap(answer))
             continue
         priors = scoped[i].items if scoped[i] is not None else ()
         verified = verify(items, described, changed, by_pipeline, priors, base.paths)
@@ -319,17 +327,22 @@ def _check_batches(
     last = calls[-1]
     if not groups:
         budget.finish(last, ok=False, error=UNUSED)
-        return _with(base, status="unchecked", gap="model_failed", usage=usage,
+        return _with(base, status="unchecked", gap=gaps[-1], usage=usage,
                      detail="묶음을 읽은 호출이 모두 실패함")  # fmt: skip
+    left = unseen_paths(parts, changes)
+    base = _with(base, left=left, left_gaps=tuple(dict.fromkeys(gaps)),
+                 shown=parts.files - len(left))  # fmt: skip
+    found = [m for group in (*groups, *matched_groups) for m in group]
     missing_earlier = earlier_missing(earlier)
     answer = code.ask(
-        build_missing_prompt(described, parts, changes, missing_earlier),
+        build_missing_prompt(described, parts, changes, missing_earlier, found),
         system_prompt=MISSING_SYSTEM, schema=MISSING_SCHEMA, **asking,
     )  # fmt: skip
     failure = None if answer.ok else f"{answer.error}: {answer.detail}"
     if failure is None:
         try:
-            items = only_kinds(parse_answer(answer.data or {}), missing=True)
+            items = only_kinds(parse_answer(answer.data or {}), last=True)
+            others = parse_others(answer.data or {})
             reads.update(code.digests(answer.reads))
         except ValueError as e:
             failure = f"답의 형식이 틀림: {str(e).splitlines()[0]}"
@@ -344,26 +357,37 @@ def _check_batches(
     if failure is not None:
         # 묶음에서 확인한 것은 보인다. 저장하지 않아 다음 검사가 처음부터 다시 견준다
         log.warning("PR 설명 확인의 요약 모으기 실패: %s", failure)
-        kept, left = merge(groups), unseen_paths(parts, changes)
-        return _with(base, items=kept, matched=merge_matched(matched_groups, kept), left=left,
-                     shown=parts.files - len(left), missing_gap=failed_gap(answer), detail=failure,
-                     usage=replace(usage, dropped=dropped, kept_earlier=same))  # fmt: skip
+        return _result(base, described, merge(groups), [m for g in matched_groups for m in g], (),
+                       missing_gap=failed_gap(answer), detail=failure,
+                       usage=replace(usage, dropped=dropped, kept_earlier=same))  # fmt: skip
     priors = missing_earlier.items if missing_earlier is not None else ()
     verified = verify(items, described, changed, by_pipeline, priors, base.paths)
     for reason in verified.dropped:
         log.info("PR 설명 확인의 답을 버림: %s", reason)
     kept = merge([*groups, verified.kept])
-    matched = merge_matched(matched_groups, kept)
-    left = unseen_paths(parts, changes)
+    matched = [m for group in (*matched_groups, verified.matched) for m in group]
     model_id = answer.model_id or tools.model
-    if left == parts.left:  # 나눈 묶음을 모두 봤다
+    if not left:  # 묶음을 모두 봤다
+        saved = items_to_json((*kept, *matched), reads, others)
         tools.store.save_result(key, stage=STAGE, model=model_id, prompt_version=BATCH_VERSION,
-                                result_json=items_to_json((*kept, *matched), reads))  # fmt: skip
+                                result_json=saved)  # fmt: skip
     _remember(tools.store, pointer, (*kept, *matched), head, described, model_id)
     usage = replace(usage, dropped=dropped + len(verified.dropped),
                     kept_earlier=same + verified.same)  # fmt: skip
-    return _with(base, items=kept, matched=matched, usage=usage, left=left,
-                 shown=parts.files - len(left))  # fmt: skip
+    return _result(base, described, kept, matched, others, usage=usage)
+
+
+def _result(
+    base: PrDescription, described: Described, kept: Sequence[Mismatch],
+    matched: Sequence[Mismatch], others: Sequence[Other], **changes: object,
+) -> PrDescription:  # fmt: skip
+    """확인을 지난 답을 문장마다 모은 결과. 답이 없는 문장은 unanswered에 둔다."""
+    sentences = number(described).sentences
+    settled, left = settle(sentences, kept, matched, others)
+    if left:
+        log.info("PR 설명 확인: 문장 %d개 중 답이 없는 것 %s", len(sentences), list(left))
+    return _with(base, items=tuple(kept), matched=settled,
+                 unanswered=tuple(sentences[n - 1] for n in left), **changes)  # fmt: skip
 
 
 def _usage(

@@ -189,8 +189,10 @@ class VertexBackend:
             return _structured_error(AIErrorKind.BAD_JSON, "Vertex AI 응답 형식을 읽지 못함")
         data = chat_pure.extract_json_object(parsed.content)
         if data is None:
+            cut = parsed.finish_reason == "length"
+            error = AIErrorKind.TOKEN_LIMIT if cut else AIErrorKind.BAD_JSON
             return StructuredResult(
-                ok=False, error=AIErrorKind.BAD_JSON, data=None, model_id=parsed.model_id,
+                ok=False, error=error, data=None, model_id=parsed.model_id,
                 input_tokens=parsed.input_tokens, output_tokens=parsed.output_tokens,
                 cost_usd=0.0, permission_denials=0,
                 detail=f"JSON 객체로 읽지 못함: {parsed.content[:200]}", num_turns=1,

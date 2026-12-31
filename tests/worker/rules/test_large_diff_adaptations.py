@@ -40,7 +40,7 @@ def test_ensure_all_paths_preserves_every_file_in_summary() -> None:
     for p in paths:
         assert p in joined
 
-    blocks = changes_blocks(Split((batch,), (), 50), [model_summary], "tag")
+    blocks = changes_blocks(Split((batch,), 50), [model_summary], "tag")
     assert all(p in blocks[0] for p in paths)
 
 

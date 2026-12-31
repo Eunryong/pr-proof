@@ -69,7 +69,7 @@ def test_call_cap_says_it_could_not_compare(doc_env, tmp_path: Path) -> None:  #
     d = state["linked_issues"]
     assert (d.status, d.gap, d.issues, d.files) == ("unchecked", "cap", (7,), 1)
     body = bodies(doc_env["gh"])[-1]
-    assert "⚠️ 연결된 이슈를 확인하지 못함: 모델 호출 상한" in body
+    assert "⚠️ 연결된 이슈 검사 실패: 모델 호출 한도 초과" in body
     assert any("진행 중 (이슈 확인)" in b for b in bodies(doc_env["gh"]))
     assert "PR 설명" not in body  # PR 설명 확인을 꺼도 이슈 확인은 돈다
 
