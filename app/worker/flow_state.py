@@ -374,7 +374,7 @@ def progress(ctx: FlowContext, job: PRJob, step: str) -> None:
         return
     ctx.comment_id = ctx.github.upsert_comment(
         job.repo, job.pr_number, report.render_progress(job.head_sha, step), ctx.comment_id,
-        head_sha=job.head_sha,
+        head_sha=job.head_sha, status=report.CHECKING,
     )  # fmt: skip
 
 

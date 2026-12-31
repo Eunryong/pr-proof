@@ -29,6 +29,7 @@ from app.worker.fix.merged_fix_pure import CarriedFrom
 from app.worker.fix.model_fix_pure import ModelFix
 from app.worker.fix.proposal_pure import ProposalResult
 from app.worker.fix.test_fix_pure import TestFix
+from app.worker.git.git_pure import CommitStatus
 from app.worker.lang.install_pure import InstallFailureKind
 from app.worker.rules.doc_rules_pure import (
     DocRules,
@@ -106,6 +107,13 @@ _MISMATCH: Final[Mapping[str, str]] = {
     "missing": "설명에는 있는데 코드에 없음",
     "different": "설명과 다름",
 }
+# 커밋에 다는 상태 (PR의 머지 화면). 결과의 상태는 `_status`가 정한다
+CHECKING: Final = CommitStatus("pending", "검사 중")
+QUEUED: Final = CommitStatus("pending", "검사 대기 중")
+FIXING: Final = CommitStatus("pending", "고치는 중")
+RETRYING: Final = CommitStatus("pending", "오류가 나서 잠시 뒤 다시 검사")
+NOT_CHECKED: Final = CommitStatus("error", "오류로 검사를 끝내지 못함")
+_BLOCKING: Final = ("테스트", "규칙")  # 실패하면 커밋 상태도 실패인 확인
 FixState = Literal["running", "approval", "merged", "open", "rejected", "done"]
 
 
@@ -120,6 +128,14 @@ class FixView:
     fix: ModelFix | MechanicalFix | ConflictFix | TestFix | None = None  # state가 done일 때
     proposal: ProposalResult | None = None
     patch: str = ""  # 검증을 통과한 패치 (`fix_attempts`). 수정안 PR을 열지 못했을 때 보인다
+
+
+@dataclass(frozen=True)
+class Result:
+    """끝난 검사의 결과 코멘트와, 같은 결과로 정한 커밋 상태."""
+
+    body: str
+    status: CommitStatus
 
 
 def _listed(items: Sequence[str], limit: int = MAX_LISTED) -> list[str]:
@@ -716,13 +732,23 @@ def _names(parts: Mapping[str, Sequence[str]]) -> str:
     return ", ".join(name for name, lines in parts.items() if lines)
 
 
+def _having(checks: Mapping[str, Sequence[str]], mark: str) -> list[str]:
+    """그 표시가 붙은 줄이 있는 확인의 이름."""
+    return [n for n, lines in checks.items() if any(x.startswith(mark) for x in lines)]
+
+
+def _status(checks: Mapping[str, Sequence[str]]) -> CommitStatus:
+    """테스트나 규칙이 실패했으면 실패, 아니면 통과다. 통과여도 사람이 볼 것의 이름을 적는다."""
+    bad, unsure = _having(checks, FAILED), _having(checks, UNKNOWN)
+    said = [f"고칠 것: {', '.join(bad)}"] if bad else []
+    said += [f"직접 확인할 것: {', '.join(unsure)}"] if unsure else []
+    failed = any(name in _BLOCKING for name in bad)
+    return CommitStatus("failure" if failed else "success", ". ".join(said) or "모두 통과")
+
+
 def _verdict(checks: Mapping[str, Sequence[str]]) -> list[str]:
     """맨 위의 결론 한 줄. 확인마다의 줄에 붙은 표시로만 정한다."""
-
-    def having(mark: str) -> str:
-        return ", ".join(n for n, lines in checks.items() if any(x.startswith(mark) for x in lines))
-
-    bad, unsure, good = having(FAILED), having(UNKNOWN), having(OK)
+    bad, unsure, good = (", ".join(_having(checks, m)) for m in (FAILED, UNKNOWN, OK))
     if bad:
         also = [f"{UNKNOWN} 직접 확인할 것도 있습니다: {unsure}"] if unsure else []
         return [f"**{FAILED} 고칠 것이 있습니다: {bad}**", *also]
@@ -762,8 +788,8 @@ def render_result(
     description: PrDescription | None = None,
     issues: LinkedIssues | None = None,
     env: EnvView | None = None,
-) -> str:
-    """결과 코멘트. fixes는 묶음마다 수정했으면 그 결과, 아니면 상태(대기, 진행 중 등)다."""
+) -> Result:
+    """결과 코멘트와 커밋 상태. fixes는 묶음마다 수정했으면 그 결과, 아니면 대기나 진행 중이다."""
     views = fixes or {}
     ran = run_lines(run, base.memory_gb if base else MEMORY_LIMIT_GB)
     skipped = skipped_lines(run)
@@ -792,7 +818,7 @@ def render_result(
             _section("설정", checks["설정"]),
         )  # fmt: skip
 
-    return body(folded_lines(run, MAX_COMMENT_CHARS - len(body(()))))
+    return Result(body(folded_lines(run, MAX_COMMENT_CHARS - len(body(())))), _status(checks))
 
 
 def install_failure_reason(kind: InstallFailureKind, packages: Sequence[str] = ()) -> str:
@@ -836,6 +862,14 @@ def stopped_by_close(body: str, *, merged: bool) -> str | None:
         lines[at] = f"PR이 {'머지되어' if merged else '닫혀'} 검사를 중단함"
         return "\n".join(lines) + "\n"
     return None
+
+
+def closed_status(*, merged: bool) -> CommitStatus:
+    return CommitStatus("error", f"PR이 {'머지되어' if merged else '닫혀'} 검사를 중단함")
+
+
+def waiting_status(first: int) -> CommitStatus:
+    return CommitStatus("pending", f"겹치는 #{first}의 검사가 끝나기를 기다리는 중")
 
 
 def render_waiting(head_sha: str, first: int) -> str:

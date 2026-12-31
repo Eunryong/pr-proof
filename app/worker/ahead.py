@@ -17,6 +17,7 @@ from redis import Redis
 from app.shared import state_keys_pure
 from app.shared.job_pure import PRJob
 from app.worker.git import repo
+from app.worker.git.git_pure import CommitStatus
 from app.worker.git.github import GitHub, PullRefs
 
 log = logging.getLogger(__name__)
@@ -103,7 +104,8 @@ def begin(bare: Path, head: str, target: Target) -> Ahead:
 
 class AheadGitHub(GitHub):
     """미리 하는 검사가 보는 GitHub. PR의 커밋과 대상 브랜치를 로컬 커밋으로 바꿔 보여 주고,
-    고친 커밋의 답글은 달지 않는다. 결과 코멘트에는 미리 한 결과라고 적는다."""
+    고친 커밋의 답글은 달지 않는다. 결과 코멘트에는 미리 한 결과라고 적는다. 커밋 상태는 늘
+    대기다: 앞 PR이 머지된 뒤의 코드를 본 결과라 PR의 지금 커밋이 통과했다는 뜻이 아니다."""
 
     def __init__(self, real: GitHub, job: PRJob, state: Ahead) -> None:
         super().__init__(real._run, real.server)
@@ -123,7 +125,7 @@ class AheadGitHub(GitHub):
 
     def upsert_comment(
         self, repo_name: str, pr_number: int, body: str, comment_id: int | None, *,
-        head_sha: str, search: bool = True,
+        head_sha: str, search: bool = True, status: CommitStatus | None = None,
     ) -> int:  # fmt: skip
         state, before = self._state, ", ".join(f"#{n}" for n in self._state.after)
         note = f"{before}가 머지된 것으로 보고 미리 검사"
@@ -133,5 +135,6 @@ class AheadGitHub(GitHub):
             "\n".join(f"- {line}" for line in lines) + f"\n\n<sub>커밋 `{state.head[:7]}`</sub>",
         )
         return super().upsert_comment(
-            repo_name, pr_number, body, comment_id, head_sha=state.head, search=search
-        )
+            repo_name, pr_number, body, comment_id, head_sha=state.head, search=search,
+            status=CommitStatus("pending", f"{before}가 머지되기를 기다리는 중"),
+        )  # fmt: skip

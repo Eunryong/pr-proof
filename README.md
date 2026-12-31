@@ -116,6 +116,8 @@ pr-proof list
 
 PR을 열면 결과 코멘트 하나가 달린다. 맨 위에 결론 한 줄이 있고, 그 아래에 돌린 테스트 파일과 테스트 이름, 규칙마다의 결과, PR 설명의 문장마다 코드에서 확인한 것을 적는다.
 
+머지 화면에는 `pr-proof`라는 이름으로 검사 상태가 보인다. 도는 중이면 대기, 테스트나 규칙이 실패하면 실패, 아니면 통과이고 누르면 결과 코멘트로 간다. 실패하거나 도는 중일 때 머지를 막으려면 저장소의 브랜치 보호 설정에서 `pr-proof`를 필수 검사로 고른다.
+
 > **⚠️ 찾은 문제는 없지만 직접 확인할 것이 있습니다: 규칙**
 >
 > #### 테스트
@@ -409,7 +411,7 @@ gh 로그인 대신 토큰을 쓸 수 있다. 토큰은 설정 폴더의 `github
 
 | 토큰 | 권한 |
 | --- | --- |
-| fine-grained | Contents: Read and write, Pull requests: Read and write, Issues: Read and write, Metadata: Read-only |
+| fine-grained | Contents: Read and write, Pull requests: Read and write, Issues: Read and write, Commit statuses: Read and write, Metadata: Read-only |
 | classic | `repo` (공개 repo만이면 `public_repo`) |
 | 웹훅 등록·삭제 (configure, add, rm) | fine-grained는 Webhooks: Read and write, classic은 `admin:repo_hook` |
 

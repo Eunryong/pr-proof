@@ -1,6 +1,7 @@
-"""GitHub 쓰기 (gh CLI): PR 코멘트 하나를 달고 진행하면서 고친다."""
+"""GitHub 쓰기 (gh CLI): PR 코멘트 하나를 달고 진행하면서 고치고, 커밋에 검사 상태를 단다."""
 
 import json
+import logging
 import re
 import subprocess
 from collections.abc import Callable, Sequence
@@ -12,12 +13,19 @@ from app.shared.comment_pure import COMMENT_MARKER, REPLY_MARKER, result_marker
 from app.shared.feedback_pure import FEEDBACK_MARKER
 from app.shared.other_server_pure import Server
 from app.worker.git import git_pure
-from app.worker.git.git_pure import Linked
+from app.worker.git.git_pure import CommitStatus, Linked
 from app.worker.git.lanes_pure import OpenPull
 
 GH_TIMEOUT: Final = 60
 _ENV_PASSTHROUGH: Final = ("PATH", "HOME", "GH_CONFIG_DIR")
 _FULL_SHA: Final = re.compile(r"[0-9a-f]{40}")
+# 머지 화면에 보이는 이름. 같은 이름의 새 상태가 앞의 것을 덮는다
+STATUS_CONTEXT: Final = "pr-proof"
+MAX_STATUS_CHARS: Final = 140  # GitHub이 받는 커밋 상태의 설명 길이
+# 다시 시도해도 같은 실패: 토큰에 권한이 없음, 저장소나 커밋이 없음, 한 커밋의 상태 수 상한
+_STATUS_REFUSED: Final = ("Resource not accessible", "404", "422")
+
+log = logging.getLogger(__name__)
 
 GhRunner = Callable[[list[str], str | None], str]
 
@@ -205,6 +213,7 @@ class GitHub:
         단다(다른 서버에게는 주인을 모르는 코멘트로 보인다)."""
         self._run = runner
         self._login: str | None = None
+        self._statuses: dict[tuple[str, str], CommitStatus] = {}
         self.server = server
 
     def login(self) -> str:
@@ -535,12 +544,48 @@ class GitHub:
         *,
         head_sha: str,
         search: bool = True,
+        status: CommitStatus | None = None,
     ) -> int:
         """코멘트를 고치거나, 없으면 단다. 본문 앞에 이 서버와 head_sha를 실은 표시를 붙인다.
 
         search가 False면 comment_id가 없거나 지워졌을 때 GitHub에서 다시 찾지 않고 새로 단다(방금
-        `result_comment`로 찾아 본 경우).
+        `result_comment`로 찾아 본 경우). status는 head_sha에 다는 상태이고 누르면 이 코멘트로 간다.
         """
+        comment_id = self._write_comment(repo, pr_number, body, comment_id, head_sha, search)
+        if status is not None:
+            self.set_status(repo, pr_number, head_sha, status, comment_id)
+        return comment_id
+
+    def set_status(
+        self, repo: str, pr_number: int, sha: str, status: CommitStatus,
+        comment_id: int | None = None,
+    ) -> None:  # fmt: skip
+        """커밋에 검사 상태를 단다. PR의 머지 화면에 보인다. 이 객체가 방금 단 것과 같으면 다시 달지
+        않는다. GitHub이 받지 않는 상태는 로그에만 적고 검사를 이어 간다."""
+        if self._statuses.get((repo, sha)) == status:
+            return
+        url = f"https://github.com/{repo}/pull/{pr_number}"
+        payload = {
+            "state": status.state, "context": STATUS_CONTEXT,
+            "description": status.description[:MAX_STATUS_CHARS],
+            "target_url": f"{url}#issuecomment-{comment_id}" if comment_id else url,
+        }  # fmt: skip
+        try:
+            self._run(
+                ["api", f"repos/{repo}/statuses/{sha}", "--input", "-", "--jq", ".id"],
+                json.dumps(payload),
+            )
+        except GitHubError as e:
+            if not any(text in str(e) for text in _STATUS_REFUSED):
+                raise
+            log.warning("커밋 상태를 달지 못함 %s#%s %s (토큰에 Commit statuses 쓰기 권한이 "
+                        "있는지 확인): %s", repo, pr_number, sha[:7], e)  # fmt: skip
+        self._statuses[repo, sha] = status
+
+    def _write_comment(
+        self, repo: str, pr_number: int, body: str, comment_id: int | None, head_sha: str,
+        search: bool,
+    ) -> int:  # fmt: skip
         payload = json.dumps({"body": f"{self.marker(head_sha)}\n{body}"})
         if comment_id is not None and self._patch(repo, comment_id, payload):
             return comment_id

@@ -6,11 +6,19 @@ base 커밋의 파일 목록(`git ls-tree`), PR의 커밋, PR이 닫겠다고 �
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Literal
 
 REGULAR_FILE_MODES: Final = frozenset({"100644", "100755"})
 MAX_FETCHED_ISSUES: Final = 10  # GitHub에서 받는 연결된 이슈 수 (다른 저장소의 이슈 포함)
 MAX_FETCHED_COMMENTS: Final = 50  # 이슈마다 받는 댓글 수 (최근 것부터)
+
+
+@dataclass(frozen=True)
+class CommitStatus:
+    """PR의 머지 화면에 보이는 커밋 상태. description은 그 옆에 보이는 글이다."""
+
+    state: Literal["pending", "success", "failure", "error"]
+    description: str
 
 
 # --- git ---

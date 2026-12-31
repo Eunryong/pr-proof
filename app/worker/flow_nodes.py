@@ -623,7 +623,7 @@ def awaiting(ctx: FlowContext, state: FlowState) -> list[str]:
     ]
 
 
-def render(ctx: FlowContext, state: FlowState) -> str:
+def render(ctx: FlowContext, state: FlowState) -> report.Result:
     job = state["job"]
     return report.render_result(
         state["test_run"],
@@ -640,11 +640,16 @@ def render(ctx: FlowContext, state: FlowState) -> str:
     )
 
 
-def comment(ctx: FlowContext, state: FlowState) -> FlowState:
-    job = state["job"]
+def _show_result(ctx: FlowContext, state: FlowState) -> None:
+    job, result = state["job"], render(ctx, state)
     ctx.comment_id = ctx.github.upsert_comment(
-        job.repo, job.pr_number, render(ctx, state), ctx.comment_id, head_sha=job.head_sha
-    )
+        job.repo, job.pr_number, result.body, ctx.comment_id, head_sha=job.head_sha,
+        status=result.status,
+    )  # fmt: skip
+
+
+def comment(ctx: FlowContext, state: FlowState) -> FlowState:
+    _show_result(ctx, state)
     return {"commented": True}
 
 
@@ -656,8 +661,8 @@ def fixing(ctx: FlowContext, state: FlowState, step: str) -> None:
     if ctx.quiet:
         return None
     ctx.comment_id = ctx.github.upsert_comment(
-        job.repo, job.pr_number, report.with_progress(render(ctx, state), step), ctx.comment_id,
-        head_sha=job.head_sha,
+        job.repo, job.pr_number, report.with_progress(render(ctx, state).body, step),
+        ctx.comment_id, head_sha=job.head_sha, status=report.FIXING,
     )  # fmt: skip
     return None
 
@@ -1047,10 +1052,7 @@ def deliver_model(ctx: FlowContext, state: FlowState) -> FlowState:
 
 
 def fix_comment(ctx: FlowContext, state: FlowState) -> FlowState:
-    job = state["job"]
-    ctx.comment_id = ctx.github.upsert_comment(
-        job.repo, job.pr_number, render(ctx, state), ctx.comment_id, head_sha=job.head_sha
-    )
+    _show_result(ctx, state)
     return {}
 
 
