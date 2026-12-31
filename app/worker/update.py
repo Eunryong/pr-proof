@@ -626,6 +626,26 @@ def _verified_check(
     ), dict(values)
 
 
+def _tell_stopped(job: PRJob, deps: Deps, refs: PullRefs) -> None:
+    """닫힌 PR에서 끝나지 않은 검사의 기록을 닫고, 코멘트의 진행 글을 중단했다는 글로 바꾼다. 검사가
+    도는 중에 멈췄든 다음 묶음을 기다리다 멈췄든 뒤에 도는 것은 닫힘 작업뿐이라 여기서 한다. 다른
+    서버가 단 코멘트는 그 서버가 고친다."""
+    deps.store.cancel_unfinished(job.repo, job.pr_number)
+    found = deps.github.result_comment(job.repo, job.pr_number)
+    if found is None:
+        return
+    owner, me = read_owner(found.marker), deps.github.server
+    if owner is not None and me is not None and owner.server_id != me.id:
+        return
+    body = deps.github.issue_comment(job.repo, found.id).body.partition("\n")[2]  # 첫 줄은 표시
+    stopped = report.stopped_by_close(body, merged=refs.merged)
+    if stopped is not None:
+        head_sha = owner.head_sha if owner is not None else refs.head_sha
+        deps.github.upsert_comment(
+            job.repo, job.pr_number, stopped, found.id, head_sha=head_sha, search=False
+        )
+
+
 def process_close(job: PRJob, deps: Deps) -> str:
     """원본 PR이 닫혔다: 진행 중인 검사를 멈추고, 남은 제안 PR을 닫고 브랜치를 지운다 (F10).
 
@@ -633,7 +653,8 @@ def process_close(job: PRJob, deps: Deps) -> str:
     소식을 받는 즉시 최신 head를 닫힘 표시로 바꾸고, 돌던 작업이 다음 확인(단계 사이, 테스트 중에는
     10초마다)에서 낡은 작업으로 보고 멈춘다. 한 PR의 작업은 한 번에 하나라
     이 작업은 돌던 검사가 끝난 뒤에야 돈다.
-    여기서는 표시를 한 번 더 적고(동기화가 넣은 닫힘 작업은 api가 표시하지 않는다) 수정안을 닫는다.
+    여기서는 표시를 한 번 더 적고(동기화가 넣은 닫힘 작업은 api가 표시하지 않는다) 수정안을 닫고,
+    끝나지 않은 검사의 코멘트에 중단했다고 적는다.
     다시 열리면(reopened) 웹훅이 최신 head를 새로 적는다.
 
     먼저 GitHub에서 PR이 정말 닫혔는지 본다. closed 웹훅이 reopened보다 늦게 오거나, 동기화의
@@ -648,6 +669,7 @@ def process_close(job: PRJob, deps: Deps) -> str:
             return "still_open"
         deps.store.set_latest_head(job.repo, job.pr_number, CLOSED_HEAD)
         closed = proposal.close_all(deps.store, deps.github, job.repo, job.pr_number)
+        _tell_stopped(job, deps, refs)
         if deps.push_next is not None:
             found = _lanes(job.repo, refs.base_ref, deps)
             _start_freed(job, deps, found, merged=refs.merged)

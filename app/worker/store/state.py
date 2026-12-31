@@ -223,6 +223,18 @@ class Store:
             run.heartbeat_at = run.finished_at
             session.commit()
 
+    def cancel_unfinished(self, repo: str, pr_number: int) -> None:
+        """닫힌 PR의 끝나지 않은 검사를 중단한 것으로 적는다. 다음 묶음이나 앞 PR을 기다리던 줄은
+        이어서 돌 작업이 없다. PR이 다시 열리면 동기화가 `cancelled`를 보고 다시 넣는다."""
+        with Session(self.engine) as session:
+            stmt = select(Run).where(
+                Run.repo == repo, Run.pr_number == pr_number, Run.state.in_(("running", "waiting"))
+            )
+            for run in session.exec(stmt):
+                run.state = "cancelled"
+                run.finished_at = _now()
+            session.commit()
+
     def runs(self, repo: str, pr_number: int, head_sha: str) -> list[Run]:
         """이 커밋의 검사 기록, 오래된 것부터."""
         with Session(self.engine) as session:
