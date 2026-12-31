@@ -73,7 +73,7 @@ def _found(*outcomes: object, violations: tuple[Violation, ...] = (), **fields: 
 
 
 MATCHED: Final = Mismatch("matched", "TIMEOUT이 30에서 5가 됨", "타임아웃을 줄인다", "app/a.py",
-                          "new", 2, "TIMEOUT = 5", ("app/a.py",))  # fmt: skip
+                          "new", 2, "TIMEOUT = 5", ("app/a.py",), 1)  # fmt: skip
 
 
 def test_clean_result_names_what_was_checked() -> None:
@@ -88,10 +88,9 @@ def test_clean_result_names_what_was_checked() -> None:
         "#### 테스트\n\n✅ 테스트 9개 통과\n\n"
         "#### 규칙\n\n✅ 규칙 2개 통과\n"
         "- `규칙 0` (`README.md`의 `가드레일`)\n- `규칙 1` (`README.md`의 `가드레일`)\n\n"
-        "#### PR 설명\n\n✅ PR 설명에 적힌 1가지가 코드에 그대로 있음\n"
+        "#### PR 설명\n\n✅ PR 설명의 문장 1개가 코드와 같음\n"
         "- ✅ `타임아웃을 줄인다`\n  - 코드에서 확인한 것: `TIMEOUT이 30에서 5가 됨`\n"
         "  - 바뀐 파일\n    - `app/a.py:2`\n\n"
-        "PR 설명과 관련 없는 바뀐 파일 1개\n- `b.md`\n\n"
         "<sub>커밋 `aaaaaaa`</sub>\n"
     )
 
@@ -210,10 +209,11 @@ def test_unchecked_rules_are_never_counted_as_passed() -> None:
     )  # fmt: skip
     lines = report.rule_lines(found)
     assert lines[:3] == [
-        "⚠️ 규칙 6개를 확인하지 못함 (직접 확인해 주세요)", f"- `규칙 2`{AT}",
-        "  - 모델 호출 상한",
+        "⚠️ 직접 확인할 규칙 6개", f"- `규칙 2`{AT}",
+        "  - 모델 호출 한도 초과",
     ]  # fmt: skip
-    assert "  - 모델이 판단하지 못함: `호출처가 없음`" in lines
+    assert "  - 코드만으로 판단할 수 없음: `호출처가 없음`" in lines
+    assert "  - 일부만 검사함: 모델 호출 한도 초과" in lines
     assert lines[-3:] == [report.RERUN_HINT, "✅ 규칙 1개 통과", f"- `규칙 1`{AT}"]
 
 
@@ -235,9 +235,9 @@ def test_run_and_pr_rules_count_in_the_same_line() -> None:
 def test_results_without_rules() -> None:
     assert report.rule_lines(None) == []
     assert report.rule_lines(NoRuleDocs()) == [report.NO_RULES] == report.rule_lines(NoRulesFound())
-    assert report.rule_lines(NotRun("x")) == ["⚠️ 규칙을 확인하지 못함: `x`"]
+    assert report.rule_lines(NotRun("x")) == ["⚠️ 규칙 검사 실패: `x`"]
     unread = NoRuleDocs(unread=(UnreadDoc("A.md", "too big"),))
-    assert report.rule_lines(unread) == ["⚠️ 규칙 문서를 읽지 못함", "- `A.md`"]
+    assert report.rule_lines(unread) == ["⚠️ 규칙 문서 읽기 실패", "- `A.md`"]
     assert report.rule_lines(_found(_judged(1, pairs=0)))[0] == "✅ 이 PR과 관련 있는 규칙 없음"
 
 
@@ -253,12 +253,15 @@ def test_description_and_issue_lines() -> None:
     assert report.description_lines(None) == [] == report.issue_lines(None)
     assert report.description_lines(PrDescription("empty")) == ["⚠️ PR 설명이 비어 있음"]
     capped = PrDescription("unchecked", gap="cap")
-    assert report.description_lines(capped) == ["⚠️ PR 설명을 확인하지 못함: 모델 호출 상한"]
+    assert report.description_lines(capped) == ["⚠️ PR 설명 검사 실패: 모델 호출 한도 초과"]
     wrong = PrDescription("checked", (Mismatch("different", "3회인데 5회", file="c.py", line=8),),
-                          files=5, shown=4)  # fmt: skip
+                          files=5, shown=4, left=("big.py",), left_gaps=("token_limit",),
+                          unanswered=("로그를 남긴다.",))  # fmt: skip
     assert report.description_lines(wrong) == [
         "❌ PR 설명과 다른 곳 1건", "- 설명과 다름: `3회인데 5회` (`c.py:8`)",
-        "⚠️ 바뀐 파일 5개 중 1개는 다 보지 못함",
+        "⚠️ 바뀐 파일 5개 중 1개를 읽지 않음: 모델 토큰 한도 초과", "- `big.py`",
+        "⚠️ 코드와 비교가 끝나지 않은 문장 1개: 모델의 답이 없거나 코드와 맞지 않음",
+        "- `로그를 남긴다.`",
     ]  # fmt: skip
     assert report.issue_lines(LinkedIssues("checked", (73,))) == ["✅ 이슈 #73 해결"]
     gap = LinkedIssues("checked", (73,), (IssueGap(73, "missing", "로그가 없음"),))

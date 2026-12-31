@@ -54,6 +54,7 @@ class AIErrorKind(StrEnum):
     LAUNCH = "launch"  # 구현을 실행하지 못함 (명령 없음, 폴더 없음)
     EXIT = "exit"  # 구현이 오류로 끝남 (로그인 풀림 포함)
     BAD_JSON = "bad_json"  # 답을 읽지 못함
+    TOKEN_LIMIT = "token_limit"  # 입력이나 출력이 모델의 토큰 한도를 넘음
     BUDGET = "budget"  # 호출당 예산을 넘김
     # 모델에 보인 도구가 기대와 다르거나 안전 장치(경로 감시 등)가 돌지 않음. 결과를 쓰지 않는다
     TOOLS = "tools"

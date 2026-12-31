@@ -58,7 +58,7 @@ def test_call_cap_says_it_could_not_compare(doc_env, tmp_path: Path) -> None:  #
     d = state["pr_description"]
     assert (d.status, d.gap, d.files) == ("unchecked", "cap", 1)
     body = bodies(doc_env["gh"])[-1]
-    assert "⚠️ PR 설명을 확인하지 못함: 모델 호출 상한" in body
+    assert "⚠️ PR 설명 검사 실패: 모델 호출 한도 초과" in body
 
 
 def test_pipeline_yaml_turns_it_off(doc_env, tmp_path: Path) -> None:  # noqa: F811

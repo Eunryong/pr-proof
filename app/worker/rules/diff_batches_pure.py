@@ -26,7 +26,6 @@ from app.worker.rules.pr_description_pure import (
     hunk_rows,
 )
 
-MAX_BATCHES: Final = 8  # 한 PR의 diff를 나누는 묶음 수. 넘는 만큼은 큰 파일부터 보지 않는다
 MAX_ROW_CHARS: Final = 2_000  # diff의 한 줄을 보이는 글자 수
 MAX_CHANGES: Final = 60  # 묶음 하나의 요약 줄 수
 MAX_CHANGE_CHARS: Final = 200  # 요약 한 줄의 글자 수
@@ -46,13 +45,12 @@ class Batch:
 @dataclass(frozen=True)
 class Split:
     batches: tuple[Batch, ...]
-    left: tuple[str, ...]  # 묶음 상한을 넘어 어느 묶음에도 넣지 못한 파일
     files: int  # diff의 파일 수
 
     @property
     def single(self) -> bool:
         """나눌 것 없이 호출 하나에 다 들어간다."""
-        return len(self.batches) <= 1 and not self.left
+        return len(self.batches) <= 1
 
 
 @dataclass(frozen=True)
@@ -66,33 +64,16 @@ class _Block:
         return len(self.head) + sum(len(r) + 1 for r in self.rows) + 1
 
 
-def split(
-    files: Sequence[FileDiff], *, limit: int = MAX_DIFF_CHARS, max_batches: int = MAX_BATCHES
-) -> Split:
-    """파일 순서대로 limit 글자까지의 묶음에 담는다. 파일은 되도록 한 묶음에 통째로 넣고, 묶음
-    하나보다 큰 파일만 줄 단위로 여러 묶음에 나눈다. 묶음이 max_batches개를 넘으면 큰 파일부터
-    빼서 left에 둔다(큰 파일 하나가 작은 파일 여럿을 밀어내지 않게). 아주 긴 줄(한 줄로 줄인 코드
-    등)은 `MAX_ROW_CHARS`자까지만 보인다."""
+def split(files: Sequence[FileDiff], *, limit: int = MAX_DIFF_CHARS) -> Split:
+    """파일 순서대로 limit 글자까지의 묶음에 담는다. 묶음 수에는 제한이 없어 바뀐 파일이 모두
+    들어간다. 파일은 되도록 한 묶음에 통째로 넣고, 묶음 하나보다 큰 파일만 줄 단위로 여러 묶음에
+    나눈다. 아주 긴 줄(한 줄로 줄인 코드 등)은 `MAX_ROW_CHARS`자까지만 보인다."""
     row = min(MAX_ROW_CHARS, limit // 2)
     blocks = [
         _Block(f.path, file_head(f), tuple(r[:row] for h, ls in f.hunks for r in hunk_rows(h, ls)))
         for f in files
     ]
-    largest = sorted(range(len(blocks)), key=lambda i: (-blocks[i].size, i))
-    dropped: set[int] = set()
-    total = sum(b.size for b in blocks)
-    for i in largest:
-        if total <= limit * max_batches:
-            break
-        dropped.add(i)
-        total -= blocks[i].size
-    while True:
-        batches = _pack([b for i, b in enumerate(blocks) if i not in dropped], limit)
-        if len(batches) <= max_batches:
-            break
-        dropped.add(next(i for i in largest if i not in dropped))
-    left = tuple(b.path for i, b in enumerate(blocks) if i in dropped)
-    return Split(tuple(batches), left, len(blocks))
+    return Split(tuple(_pack(blocks, limit)), len(blocks))
 
 
 class _Packer:
@@ -169,13 +150,12 @@ def names(paths: Sequence[str], limit: int = MAX_NOT_SHOWN) -> str:
 
 
 def other_paths(parts: Split, index: int) -> tuple[str, ...]:
-    """index번째 묶음에 없는 바뀐 파일: 다른 묶음의 파일과 어느 묶음에도 넣지 못한 파일."""
+    """index번째 묶음에 없는 바뀐 파일."""
     mine = set(parts.batches[index].paths)
     seen: dict[str, None] = {}
     for n, batch in enumerate(parts.batches):
         if n != index:
             seen.update(dict.fromkeys(p for p in batch.paths if p not in mine))
-    seen.update(dict.fromkeys(parts.left))
     return tuple(seen)
 
 
@@ -233,9 +213,9 @@ def changes_from_json(text: str) -> tuple[str, ...]:
 
 
 def unseen_paths(parts: Split, changes: Sequence[Sequence[str] | None]) -> tuple[str, ...]:
-    """바뀐 내용을 어느 호출도 다 보지 못한 파일: 묶음에 넣지 못한 파일과, 요약을 받지 못한 묶음의
-    파일. changes는 묶음마다의 요약이고 받지 못한 묶음은 None이다."""
-    seen: dict[str, None] = dict.fromkeys(parts.left)
+    """바뀐 내용을 어느 호출도 다 보지 못한 파일: 요약을 받지 못한 묶음의 파일. changes는 묶음마다의
+    요약이고 받지 못한 묶음은 None이다."""
+    seen: dict[str, None] = {}
     for batch, got in zip(parts.batches, changes, strict=True):
         if got is None:
             seen.update(dict.fromkeys(batch.paths))
@@ -286,12 +266,12 @@ def changes_data(parts: Split, changes: Sequence[Sequence[str] | None]) -> list[
     return [
         [list(b.paths) for b in parts.batches],
         [list(c) if c is not None else None for c in changes],
-        list(parts.left),
     ]
 
 
-_FRAME: Final = Split((Batch("파일: f.py\n@@ -1 +1 @@", ("f.py",)), Batch("파일: g.py", ("g.py",))),
-                      ("h.py",), 3)  # fmt: skip
+_FRAME: Final = Split(
+    (Batch("파일: f.py\n@@ -1 +1 @@", ("f.py",)), Batch("파일: g.py", ("g.py",))), 2
+)
 # 요약의 저장 키에 들어간다. 요약 지시문이나 틀을 바꾸면 달라져 다시 묻는다
 DIGEST_VERSION: Final = prompt_version(DIGEST_SYSTEM, DIGEST_SCHEMA, digest_prompt(_FRAME, 0))
 # 요약을 모은 블록의 틀. 그 블록을 쓰는 단계의 프롬프트 판에 넣는다

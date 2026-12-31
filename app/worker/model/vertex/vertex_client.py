@@ -93,9 +93,13 @@ def _sdk_config(request: Mapping[str, object], timeout: float) -> types.Generate
 def _api_error(e: genai_errors.APIError) -> VertexApiError:
     code = e.code
     auth = code in (401, 403)
+    text = str(e.details)
+    kind = AIErrorKind.LAUNCH if auth else AIErrorKind.EXIT
+    if code == 400 and "token count" in text and "exceeds" in text:
+        kind = AIErrorKind.TOKEN_LIMIT  # "The input token count (N) exceeds the maximum ..."
     return VertexApiError(
-        AIErrorKind.LAUNCH if auth else AIErrorKind.EXIT,
-        f"Vertex AI HTTP {code}: {str(e.details)[:_MAX_ERR_CHARS]}",
+        kind,
+        f"Vertex AI HTTP {code}: {text[:_MAX_ERR_CHARS]}",
         status=code,
         environment=auth or code in _RETRYABLE,
     )

@@ -3,7 +3,7 @@
 
 코멘트만 읽고 테스트를 제대로 했는지, 어느 규칙이 빠졌는지 알 수 있게 적는다. 맨 위에 결론 한 줄,
 그 아래에 확인마다 무엇을 보았는지다: 돌린 테스트 파일과 테스트 이름, PR 설명의 항목마다 확인한 곳,
-어긴 규칙·확인하지 못한 규칙·지킨 규칙의 원문. ✅는 성공, ❌는 실패, ⚠️는 확인하지 못함이다. 모델
+어긴 규칙·직접 볼 규칙·지킨 규칙의 원문. ✅는 성공, ❌는 실패, ⚠️는 사람이 직접 볼 것이다. 모델
 호출 수와 토큰은 싣지 않는다. 그것은 SQLite의 기록(`ai_calls`)에 있다.
 
 규칙의 인용, 파일 경로, 테스트 이름, 도구의 메시지, 모델이 쓴 글은 모두 믿지 않는 글이라 코드
@@ -43,7 +43,7 @@ from app.worker.rules.doc_rules_pure import (
 )
 from app.worker.rules.linked_issues_pure import LinkedIssues
 from app.worker.rules.pr_check_pure import WHERE_LABEL, PrChecks, PrViolation
-from app.worker.rules.pr_description_pure import PrDescription
+from app.worker.rules.pr_description_pure import Mismatch, PrDescription
 from app.worker.rules.rule_docs_source_pure import DocsSource
 from app.worker.sandbox.docker_cli import MEMORY_LIMIT_GB
 from app.worker.testing.test_run_pure import TestFile, TestRun
@@ -55,6 +55,7 @@ UNKNOWN: Final = "⚠️"
 # 한 목록에 싣는 수. 나머지는 건수만 적는다 (GitHub 코멘트 상한은 65,536자다)
 MAX_LISTED: Final = 10
 MAX_RULES: Final = 30
+MAX_SAID: Final = 3  # PR 설명의 문장 하나에 싣는 "코드에서 확인한 것"의 수
 MAX_TEXT_CHARS: Final = 300
 MAX_PATCH_CHARS: Final = 6000
 # GitHub 코멘트 상한 65,536자에서 앞에 붙는 숨은 표시와 진행 중 줄의 자리를 뺀 것
@@ -64,20 +65,26 @@ NO_RULES: Final = (
     "규칙 문서가 없어 규칙을 확인하지 않음 (`CONTRIBUTING.md`나 `README.md`에 적으면 확인합니다)"
 )
 RERUN_HINT: Final = "`/fix`로 이어서 할 수 있습니다"
-# 확인하지 못한 까닭의 짧은 이름. 여러 단계의 종류(kind, gap)가 같은 낱말을 쓴다
+# 검사가 끝나지 않은 실제 이유. 여러 단계의 종류(kind, gap)가 같은 낱말을 쓴다
 _GAP: Final[Mapping[str, str]] = {
-    "cap": "모델 호출 상한",
-    "model_failed": "모델 호출 실패",
-    "read_limit": "모델이 파일을 읽을 수 있는 횟수를 다 씀",
-    "unreadable": "바뀐 파일을 읽지 못함",
+    "cap": "모델 호출 한도 초과",
+    "token_limit": "모델 토큰 한도 초과",
+    "timeout": "모델 응답 시간 초과",
+    "usage_limit": "모델 사용량 한도 초과",
+    "budget": "모델 호출 하나의 비용 한도 초과",
+    "read_limit": "모델의 파일 읽기 횟수 한도 초과",
+    "bad_answer": "모델의 답 형식 오류",
+    "model_failed": "모델 호출 오류",
+    "unreadable": "바뀐 파일 읽기 실패",
     "tool_unavailable": "도구 준비 실패",
     "run_failed": "검사기 실행 실패",
     "no_checker": "검사기가 없음",
-    "plan_none": "자동으로 확인할 방법을 찾지 못함",
-    "no_facts": "PR 글을 읽지 못함",
+    "plan_none": "자동으로 검사할 방법이 없음",
+    "no_facts": "PR 글 조회 실패",
     "no_diff": "바뀐 내용이 없음",
-    "undecided": "모델이 판단하지 못함",
-    "partial": "일부만 확인함",
+    "other_repo": "다른 저장소의 이슈만 연결됨",
+    "undecided": "코드만으로 판단할 수 없음",
+    "partial": "일부만 검사함",
     "tests": "테스트 결과가 없음",
 }
 _FIX_FAILED: Final[Mapping[str, str]] = {
@@ -91,7 +98,7 @@ _FIX_FAILED: Final[Mapping[str, str]] = {
     "tests_changed": "고친 뒤 테스트 결과가 달라짐",
     "unchecked": "고친 뒤 규칙 재검사를 하지 못함",
     "too_big": "크기 상한을 넘음",
-    "budget": f"모델 호출 상한. {RERUN_HINT}",
+    "budget": f"모델 호출 한도 초과. {RERUN_HINT}",
 }
 _MISMATCH: Final[Mapping[str, str]] = {
     "unrelated": "PR과 관련 없는 수정",
@@ -185,8 +192,8 @@ def _changed_tests(run: TestRun) -> set[str]:
 
 
 def skipped_lines(run: TestRun) -> list[str]:
-    """건너뛴 테스트와 그 이유. 돌린 테스트가 있으면 접어서 끝에 싣고, 하나도 돌지 않았으면 확인하지
-    못한 것이다."""
+    """건너뛴 테스트와 그 이유. 돌린 테스트가 있으면 접어서 끝에 싣고, 하나도 돌지 않았으면 ⚠️로
+    적는다."""
     count = run.report.skipped if run.report is not None else 0
     if not count:
         return []
@@ -315,7 +322,7 @@ def dismissed(found: Found, decisions: Decided | None) -> Found:
 
 
 def _gap_of(outcome: RuleOutcome, found: Found, pr: PrChecks | None) -> str | None:
-    """이 규칙을 확인하지 못한 까닭의 종류. 확인했으면 None, 해당하는 변경이 없으면 "none"이다."""
+    """규칙의 검사가 끝나지 않은 까닭의 종류. 끝났으면 None, 해당하는 변경이 없으면 "none"이다."""
     match outcome:
         case RuleChecked():
             return None
@@ -348,19 +355,19 @@ def _gap_of(outcome: RuleOutcome, found: Found, pr: PrChecks | None) -> str | No
 def rule_lines(
     result: DocRules | None, pr: PrChecks | None = None, decisions: Decided | None = None
 ) -> list[str]:
-    """규칙의 결과: 어긴 규칙과 그 자리, 확인하지 못한 규칙과 까닭, 통과한 규칙."""
+    """규칙의 결과: 어긴 규칙과 그 자리, 사람이 직접 볼 규칙과 이유, 통과한 규칙."""
     if result is None:
         return []
     lines = _source_lines(result.source)
     match result:
         case NotRun(reason=reason):
             return [
-                f"{UNKNOWN} 규칙을 확인하지 못함: {inline_code(reason, MAX_TEXT_CHARS)}",
+                f"{UNKNOWN} 규칙 검사 실패: {inline_code(reason, MAX_TEXT_CHARS)}",
                 *lines,
             ]
         case NoRuleDocs(unread=unread) if unread:
             docs = [inline_code(d.path, 200) for d in unread]
-            return [f"{UNKNOWN} 규칙 문서를 읽지 못함", *_listed(docs), *lines]
+            return [f"{UNKNOWN} 규칙 문서 읽기 실패", *_listed(docs), *lines]
         case NoRuleDocs() | NoRulesFound():
             return [NO_RULES, *lines]
         case Found():
@@ -385,6 +392,9 @@ def _found_lines(found: Found, pr: PrChecks | None) -> list[str]:
         else:
             said = _gap_detail(outcome, found, pr)
             why = _GAP.get(gap, "이전 검사의 결과")
+            if gap == "partial" and isinstance(outcome, RuleJudged):
+                gap = outcome.left_kind or "cap"
+                why += f": {_GAP.get(gap, gap)}"
             missed.append(
                 (rule, f"{why}{f': {inline_code(said, MAX_TEXT_CHARS)}' if said else ''}")
             )
@@ -399,7 +409,7 @@ def _found_lines(found: Found, pr: PrChecks | None) -> list[str]:
         if len(places) > MAX_RULES:
             lines.append(f"- 외 {len(places) - MAX_RULES}개")
     if missed:
-        lines.append(f"{UNKNOWN} 규칙 {len(missed)}개를 확인하지 못함 (직접 확인해 주세요)")
+        lines.append(f"{UNKNOWN} 직접 확인할 규칙 {len(missed)}개")
         for rule, why in missed[:MAX_RULES]:
             lines += [f"- {rule}", f"  - {why}"]
         if len(missed) > MAX_RULES:
@@ -416,7 +426,7 @@ def _found_lines(found: Found, pr: PrChecks | None) -> list[str]:
     if found.sections:
         lines.append(f"{UNKNOWN} 규칙 문서가 커서 관련 절 {len(found.sections)}개만 읽음")
     if found.note:
-        lines.append(f"{UNKNOWN} 규칙 문서를 읽지 못해 도구 설정의 규칙만 확인함")
+        lines.append(f"{UNKNOWN} 규칙 문서 읽기 실패: 도구 설정의 규칙만 검사함")
     return lines
 
 
@@ -429,7 +439,7 @@ def _rule_line(rule: Rule) -> str:
 
 
 def _gap_detail(outcome: RuleOutcome, found: Found, pr: PrChecks | None) -> str:
-    """확인하지 못한 까닭으로 모델이 쓴 글. 호출이나 도구의 실패는 종류만으로 충분해 비운다."""
+    """검사가 끝나지 않은 까닭으로 모델이 쓴 글. 호출이나 도구의 실패는 종류만으로 충분해 비운다."""
     match outcome:
         case RuleJudged():
             return outcome.undecided_why if outcome.undecided else ""
@@ -489,9 +499,16 @@ def _source_lines(source: DocsSource | None) -> list[str]:
 # --- PR 설명과 이슈 ---------------------------------------------------------------
 
 
-def _unseen(files: int, shown: int) -> list[str]:
-    left = files - shown
-    return [f"{UNKNOWN} 바뀐 파일 {files}개 중 {left}개는 다 보지 못함"] if left > 0 else []
+def _why(*gaps: str) -> str:
+    return ", ".join(_GAP.get(g, "알 수 없는 오류") for g in gaps)
+
+
+def _unread(d: PrDescription | LinkedIssues) -> list[str]:
+    """모델이 읽지 않은 바뀐 파일의 이름과 실제 이유."""
+    if not d.left:
+        return []
+    return [f"{UNKNOWN} 바뀐 파일 {d.files}개 중 {len(d.left)}개를 읽지 않음: {_why(*d.left_gaps)}",
+            *_listed([inline_code(p, 200) for p in d.left])]  # fmt: skip
 
 
 def description_lines(d: PrDescription | None) -> list[str]:
@@ -500,16 +517,22 @@ def description_lines(d: PrDescription | None) -> list[str]:
     if d.status == "empty":
         return [f"{UNKNOWN} PR 설명이 비어 있음"]
     if d.status == "unchecked":
-        return [f"{UNKNOWN} PR 설명을 확인하지 못함: {_GAP.get(d.gap, '이유를 모름')}"]
-    unseen = _unseen(d.files, d.shown)
+        return [f"{UNKNOWN} PR 설명 검사 실패: {_why(d.gap)}"]
+    unseen = _unread(d)
     if d.missing_gap:
-        why = _GAP.get(d.missing_gap, "이유를 모름")
-        unseen.append(f"{UNKNOWN} 설명에는 있는데 코드에 없는 것이 있는지는 확인하지 못함: {why}")
+        unseen.append(
+            f"{UNKNOWN} 설명에는 있는데 코드에 없는 것을 찾는 검사 실패: {_why(d.missing_gap)}"
+        )
+    if d.unanswered:
+        why = _why(d.missing_gap) if d.missing_gap else "모델의 답이 없거나 코드와 맞지 않음"
+        unseen += [f"{UNKNOWN} 코드와 비교가 끝나지 않은 문장 {len(d.unanswered)}개: {why}",
+                   *_listed([inline_code(s, MAX_TEXT_CHARS) for s in d.unanswered])]  # fmt: skip
     checked = _matched_lines(d)
     if not d.items:
         if not checked:
-            return [f"{UNKNOWN} PR 설명에서 코드와 비교한 항목이 없음", *unseen]
-        return [f"{OK} PR 설명에 적힌 {len(d.matched)}가지가 코드에 그대로 있음", *checked, *unseen]
+            return unseen or [f"{UNKNOWN} PR 설명에 코드와 비교할 변경이 없음"]
+        count = len({m.sentence for m in d.matched})
+        return [f"{OK} PR 설명의 문장 {count}개가 코드와 같음", *checked, *unseen]
     items = []
     for m in d.items:
         where = f" ({inline_code(f'{m.file}:{m.line}', 200)})" if m.file else ""
@@ -518,24 +541,24 @@ def description_lines(d: PrDescription | None) -> list[str]:
 
 
 def _matched_lines(d: PrDescription) -> list[str]:
-    """설명에 적힌 변경마다 코드에서 확인한 것과 그 자리, 설명과 관련 없는 바뀐 파일."""
-    if not d.matched:
-        return []
+    """설명의 문장마다 코드에서 확인한 것과 그 자리."""
+    groups: dict[int, list[Mismatch]] = {}
+    for m in d.matched:
+        groups.setdefault(m.sentence, []).append(m)
     lines = []
-    for m in d.matched[:MAX_RULES]:
-        where = f"{m.file}:{m.line}" if m.line else m.file
-        files = [inline_code(p, 200) for p in (where, *(f for f in m.files if f != m.file))]
+    for found in list(groups.values())[:MAX_RULES]:
+        said = list(dict.fromkeys(inline_code(m.summary, MAX_TEXT_CHARS) for m in found))
+        places = dict.fromkeys(f"{m.file}:{m.line}" if m.line else m.file for m in found)
+        pointed = {m.file for m in found}
+        files = [*places, *dict.fromkeys(f for m in found for f in m.files if f not in pointed)]
         lines += [
-            f"- {OK} {inline_code(m.claim, MAX_TEXT_CHARS)}",
-            f"  - 코드에서 확인한 것: {inline_code(m.summary, MAX_TEXT_CHARS)}",
+            f"- {OK} {inline_code(found[0].claim, MAX_TEXT_CHARS)}",
+            *(f"  - 코드에서 확인한 것: {s}" for s in said[:MAX_SAID]),
             "  - 바뀐 파일",
-            *(f"    {line}" for line in _listed(files)),
+            *(f"    {line}" for line in _listed([inline_code(p, 200) for p in files])),
         ]
-    if len(d.matched) > MAX_RULES:
-        lines.append(f"- 외 {len(d.matched) - MAX_RULES}가지")
-    if d.unrelated_files:
-        names = _listed([inline_code(p, 200) for p in d.unrelated_files])
-        lines += [f"PR 설명과 관련 없는 바뀐 파일 {len(d.unrelated_files)}개", *names]
+    if len(groups) > MAX_RULES:
+        lines.append(f"- 외 {len(groups) - MAX_RULES}개")
     return lines
 
 
@@ -544,8 +567,9 @@ def issue_lines(d: LinkedIssues | None) -> list[str]:
     if d is None or d.status == "none":
         return []
     if d.status == "unchecked":
-        return [f"{UNKNOWN} 연결된 이슈를 확인하지 못함: {_GAP.get(d.gap, '이유를 모름')}"]
-    names, unseen = ", ".join(f"#{n}" for n in d.issues), _unseen(d.files, d.shown)
+        why = "이슈 조회 실패" if d.gap == "unreadable" else _why(d.gap)
+        return [f"{UNKNOWN} 연결된 이슈 검사 실패: {why}"]
+    names, unseen = ", ".join(f"#{n}" for n in d.issues), _unread(d)
     if not d.missing:
         return [f"{OK} 이슈 {names} 해결", *unseen]
     items = [f"{inline_code(g.summary, MAX_TEXT_CHARS)} (#{g.issue})" for g in d.missing]
@@ -699,10 +723,10 @@ def _verdict(checks: Mapping[str, Sequence[str]]) -> list[str]:
 
     bad, unsure, good = having(FAILED), having(UNKNOWN), having(OK)
     if bad:
-        also = [f"{UNKNOWN} 확인하지 못한 것도 있습니다: {unsure}"] if unsure else []
+        also = [f"{UNKNOWN} 직접 확인할 것도 있습니다: {unsure}"] if unsure else []
         return [f"**{FAILED} 고칠 것이 있습니다: {bad}**", *also]
     if unsure:
-        return [f"**{UNKNOWN} 찾은 문제는 없지만 확인하지 못한 것이 있습니다: {unsure}**"]
+        return [f"**{UNKNOWN} 찾은 문제는 없지만 직접 확인할 것이 있습니다: {unsure}**"]
     return [f"**{OK} 모두 통과했습니다: {good}**"] if good else []
 
 

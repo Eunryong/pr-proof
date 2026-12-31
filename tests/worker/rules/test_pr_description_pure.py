@@ -15,6 +15,7 @@ from app.worker.rules.pr_description_pure import (
     Described,
     Earlier,
     Mismatch,
+    Other,
     PrDescription,
     build_prompt,
     changed_lines,
@@ -27,11 +28,13 @@ from app.worker.rules.pr_description_pure import (
     is_empty,
     items_from_json,
     items_to_json,
+    number,
     parse_answer,
     parse_diff,
     pipeline_lines,
     pipeline_text,
     render_view,
+    settle,
     verify,
     words,
 )
@@ -223,6 +226,42 @@ def test_key_follows_text_diff_pipeline_and_model() -> None:
                 description_key(DESCRIBED, DIFF, "", "haiku")}) == 5  # fmt: skip
 
 
+# --- 문장 번호 ---
+
+
+def test_every_sentence_gets_a_number_in_reading_order() -> None:
+    """목록 표시와 소제목, 코드 블록은 그대로 두고, 접힌 줄은 이은 뒤 문장으로 나눈다."""
+    body = (
+        "<!-- 안내 -->\n## 바뀐 것\n- **파서**: 빈 줄을\n  건너뛴다. 재시도는 3회다.\n\n"
+        "```\nx = 1. 2\n```\n1. v1.2로 올린다\n---\n"
+    )
+    text = number(Described("제목", body, ((SHA, "제목\n\n- 파서: 빈 줄을 건너뛴다.\n"
+                                                "Signed-off-by: A"),)))  # fmt: skip
+    assert text.sentences == ("제목", "파서: 빈 줄을 건너뛴다.", "재시도는 3회다.", "v1.2로 올린다")
+    assert text.title == "[1] 제목"
+    assert "## 바뀐 것\n- [2] 파서: 빈 줄을 건너뛴다. [3] 재시도는 3회다.\n" in text.body
+    assert "```\nx = 1. 2\n```\n1. [4] v1.2로 올린다" in text.body
+    assert text.commits == ("[1] 제목\n\n- [2] 파서: 빈 줄을 건너뛴다.",)
+
+
+def test_settle_moves_repeats_and_names_what_has_no_answer() -> None:
+    def matched(sentence: int, file: str) -> Mismatch:
+        return Mismatch("matched", "s", f"문장 {sentence}", file, "new", 1, "x", (file,), sentence)
+
+    sentences = [f"문장 {n}" for n in range(1, 8)]
+    kept = (Mismatch("missing", "없음", "문장 3", sentence=3),)
+    others = [
+        Other(sentence=4), Other(sentence=2, repeats=1), Other(sentence=1, repeats=2),
+        Other(sentence=5, repeats=6), Other(sentence=99),
+    ]  # fmt: skip
+    found = (matched(2, "b.py"), matched(1, "a.py"), matched(3, "c.py"))
+    out, left = settle(sentences, kept, found, others)
+    assert [(m.sentence, m.claim, m.file) for m in out] == [
+        (1, "문장 1", "b.py"), (1, "문장 1", "a.py"),
+    ]  # fmt: skip
+    assert left == (5, 6, 7)  # 5가 가리킨 6에 답이 없다
+
+
 # --- 답의 결정적 확인 ---
 
 CHANGED: Final = changed_lines(parse_diff(DIFF))
@@ -235,35 +274,33 @@ def _item(kind: str, **fields: object) -> AnswerItem:
 def test_good_answers_are_kept() -> None:
     items = [
         _item("unrelated", file="app/config.py", side="new", line=2, code=" TIMEOUT = 5 "),
-        _item("missing", claim="재시도는 3회로 둔다.", file="x.py", line=9, code="z"),
-        _item("different", claim="빈 줄 건너뛰기", file="app/config.py", side="old", line=2,
+        _item("missing", sentence=3, file="x.py", line=9, code="z"),
+        _item("different", sentence=4, file="app/config.py", side="old", line=2,
               code="TIMEOUT = 30"),
     ]  # fmt: skip
     out = verify(items, DESCRIBED, CHANGED, {})
     assert out.dropped == ()
     assert out.kept == (
         Mismatch("unrelated", "요약입니다.", "", "app/config.py", "new", 2, "TIMEOUT = 5"),
-        Mismatch("missing", "요약입니다.", "재시도는 3회로 둔다."),  # 코드 쪽 근거는 비운다
-        Mismatch("different", "요약입니다.", "빈 줄 건너뛰기", "app/config.py", "old", 2,
-                 "TIMEOUT = 30"),
+        Mismatch("missing", "요약입니다.", "재시도는 3회로 둔다.", sentence=3),
+        Mismatch("different", "요약입니다.", "파서: 빈 줄 건너뛰기", "app/config.py", "old", 2,
+                 "TIMEOUT = 30", sentence=4),
     )  # fmt: skip
 
 
 @pytest.mark.parametrize(
     ("item", "why"),
     [
-        (_item("missing", claim="문서에 없는 말"), "인용이 PR 글에 그대로 있지 않음"),
-        (_item("missing", claim=""), "인용이 PR 글에 그대로 있지 않음"),
-        (_item("missing", claim="빈 줄이 있으면 파서가 멈추던 문제를 고친다.\n재시도는"),
-         "인용이 PR 글에 그대로 있지 않음"),
-        (_item("different", claim="재시도", file="app/config.py", side="new", line=4,
+        (_item("missing", sentence=5), "PR 글에 없는 문장 번호"),
+        (_item("missing"), "PR 글에 없는 문장 번호"),
+        (_item("different", sentence=3, file="app/config.py", side="new", line=4,
                code="RETRIES = 3"), "diff의 바뀐 줄이 아님"),  # 문맥 줄
         (_item("unrelated", file="app/config.py", side="old", line=2, code="TIMEOUT = 5"),
          "인용이 그 줄의 내용과 다름"),
         (_item("unrelated", file="app/config.py", side="", line=2, code="TIMEOUT = 5"),
          "diff의 바뀐 줄이 아님"),
         (_item("unrelated", file="nope.py", side="new", line=1, code="x"), "diff의 바뀐 줄이 아님"),
-        (AnswerItem(kind="missing", claim="재시도는 3회로 둔다.", summary="  "), "설명 글이 없음"),
+        (AnswerItem(kind="missing", sentence=3, summary="  "), "설명 글이 없음"),
     ],
 )  # fmt: skip
 def test_answers_that_do_not_point_at_the_text_or_a_changed_line_are_dropped(
@@ -276,7 +313,7 @@ def test_answers_that_do_not_point_at_the_text_or_a_changed_line_are_dropped(
 def test_pipeline_changes_are_not_unrelated_but_may_still_differ() -> None:
     pipeline = {"app/config.py": frozenset({("+", "TIMEOUT = 5")})}
     unrelated = _item("unrelated", file="app/config.py", side="new", line=2, code="TIMEOUT = 5")
-    different = _item("different", claim="재시도는 3회로 둔다.", file="app/config.py", side="new",
+    different = _item("different", sentence=3, file="app/config.py", side="new",
                       line=2, code="TIMEOUT = 5")  # fmt: skip
     out = verify([unrelated, different], DESCRIBED, CHANGED, pipeline)
     assert [m.kind for m in out.kept] == ["different"]
@@ -300,7 +337,7 @@ def test_duplicates_are_skipped_and_items_capped() -> None:
 
 
 def test_summary_is_squeezed_and_capped() -> None:
-    long = AnswerItem(kind="missing", claim="재시도는 3회로 둔다.", summary="가 \n 나" + "다" * 500)
+    long = AnswerItem(kind="missing", sentence=3, summary="가 \n 나" + "다" * 500)
     (m,) = verify([long], DESCRIBED, CHANGED, {}).kept
     assert m.summary.startswith("가 나") and len(m.summary) == MAX_SUMMARY_CHARS
 
@@ -334,7 +371,7 @@ def test_same_as_reuses_the_earlier_summary_after_the_usual_checks() -> None:
     items = [
         _item("unrelated", file="app/config.py", side="new", line=2, code="TIMEOUT = 5",
               summary="다르게 쓴 글", same_as=1),
-        _item("different", claim="빈 줄 건너뛰기", file="app/config.py", side="old", line=2,
+        _item("different", sentence=4, file="app/config.py", side="old", line=2,
               code="TIMEOUT = 30", same_as=2),  # 종류가 다르면 새 글
         _item("unrelated", file="nope.py", side="new", line=1, code="x", same_as=1),  # 버림
     ]  # fmt: skip

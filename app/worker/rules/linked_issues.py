@@ -46,6 +46,7 @@ from app.worker.rules.linked_issues_pure import (
     DIGEST_SYSTEM_PROMPT,
     PROMPT_VERSION,
     SYSTEM_PROMPT,
+    Gap,
     IssueGap,
     IssuesEarlier,
     LinkedIssues,
@@ -125,13 +126,11 @@ def check(
         return from_shown(shown, "unchecked", gap="no_diff")
     parts = split(files, limit=tools.max_diff_chars)
     view = render_view(files, limit=tools.max_diff_chars)
-    if parts.single:
-        base = from_shown(shown, files=view.files, shown=view.shown)
-    else:
-        base = from_shown(shown, files=parts.files, shown=parts.files - len(parts.left),
-                          batches=len(parts.batches), left=parts.left)  # fmt: skip
+    whole = parts.single and not view.not_shown
+    base = from_shown(shown, files=len(files), shown=len(files),
+                      batches=0 if whole else len(parts.batches))  # fmt: skip
     key = issues_key(shown, changes_diff, tools.model,
-                     "" if parts.single else DIGEST_PROMPT_VERSION)  # fmt: skip
+                     "" if whole else DIGEST_PROMPT_VERSION)  # fmt: skip
     head = tools.budget.head_sha
     pointer = earlier_key(pr_label(tools.budget.repo, tools.budget.pr_number), tools.model)
     with ExitStack() as stack:
@@ -150,7 +149,7 @@ def check(
                 return replace(base, items=verified.kept, usage=usage)
         if is_stale():
             return replace(base, status="unchecked", gap="cap", detail=STALE)
-        if not parts.single:
+        if not whole:
             return _check_digest(base, shown, parts, key, pointer, code, tools, known)
         call = tools.budget.with_targets(known).begin(
             PrScope(), stage=STAGE, tier="light", model=tools.model
@@ -216,8 +215,8 @@ def _check_digest(
 ) -> LinkedIssues:  # fmt: skip
     """변경이 커서 diff를 묶음으로 나눈 PR을 견준다. 묶음마다의 요약을 모아 호출 하나에 diff 대신
     준다. 요약은 PR 설명 확인이 묶음을 읽으며 저장한 것을 쓰고, 없는 묶음만 요약을 받는 호출을 같이
-    돌린다. 호출 상한이 모자라 요약을 받지 못한 묶음과 실패한 묶음의 파일은 결과의 left에 둔다.
-    모든 묶음의 요약으로 견준 결과만 저장한다."""
+    돌린다. 호출 상한이 모자라 요약을 받지 못한 묶음과 실패한 묶음의 파일은 까닭과 같이 결과의
+    left에 둔다. 모든 묶음의 요약으로 견준 결과만 저장한다."""
     head = tools.budget.head_sha
     budget = tools.budget.with_targets(known)
     changes = saved_digests(tools.store, parts, tools.model)
@@ -277,14 +276,16 @@ def _check_digest(
     for reason in verified.dropped:
         log.info("이슈 확인의 답을 버림: %s", reason)
     left = unseen_paths(parts, changes)
-    if left == parts.left:  # 나눈 묶음의 요약을 모두 받았다
+    gaps: list[Gap] = ["cap"] if len(asked) < len(lacking) else []
+    gaps += [failed_gap(a) for i, a in zip(asked, answers, strict=True) if i not in got]
+    if not left:  # 묶음의 요약을 모두 받았다
         tools.store.save_result(key, stage=STAGE, model=model_id,
                                 prompt_version=DIGEST_PROMPT_VERSION,
                                 result_json=items_to_json(verified.kept, reads))  # fmt: skip
     _remember(tools.store, pointer, verified.kept, head, shown, model_id)
     usage = replace(usage, dropped=len(verified.dropped), kept_earlier=verified.same)
     return replace(base, items=verified.kept, usage=usage, left=left,
-                   shown=parts.files - len(left))  # fmt: skip
+                   left_gaps=tuple(dict.fromkeys(gaps)), shown=parts.files - len(left))  # fmt: skip
 
 
 def _earlier(
