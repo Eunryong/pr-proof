@@ -17,7 +17,8 @@ PR마다 바로 앞 견주기 결과도 한 줄 둔다(`earlier_key`). 커밋이
 
 번호를 붙인 diff가 호출 하나에 들어가지 않으면 묶음으로 나눠 묶음마다 호출 하나를 같이 돌리고
 (`_check_batches`, app/worker/rules/diff_batches.py), 마지막 호출 하나가 묶음들의 요약을 모아 "없는
-변경"과 아직 답이 없는 문장을 본다. 호출은 묶음 수 + 1이고 모두 PR 상한에서 센다.
+변경"과 아직 답이 없는 문장을 본다. 묶음의 결과는 읽을 때마다 저장하고, 읽지 못한 묶음만 다시 읽거나
+나눠 읽는다. 호출은 묶음 수 + 1에 다시 읽은 것을 더한 만큼이고 모두 PR 상한에서 센다.
 """
 
 import logging
@@ -33,10 +34,10 @@ from app.worker.model.model_backend import ReadCode, StructuredResult
 from app.worker.rules.checkers import STALE
 from app.worker.rules.diff_batches import (
     UNUSED,
-    ask_all,
-    begin_calls,
+    Reader,
     failed_gap,
     finish_call,
+    read_batches,
     save_digest,
 )
 from app.worker.rules.diff_batches_pure import Split, parse_changes, split, unseen_paths
@@ -49,8 +50,12 @@ from app.worker.rules.pr_description_batch_pure import (
     BATCH_VERSION,
     MISSING_SCHEMA,
     MISSING_SYSTEM,
+    BatchFound,
+    batch_key,
+    batch_to_json,
     build_batch_prompt,
     build_missing_prompt,
+    changes_of,
     earlier_for_batch,
     earlier_missing,
     merge,
@@ -65,7 +70,6 @@ from app.worker.rules.pr_description_pure import (
     Described,
     DescriptionUsage,
     Earlier,
-    Gap,
     Mismatch,
     Other,
     PrDescription,
@@ -264,79 +268,83 @@ def _check_batches(
     by_pipeline: Mapping[str, frozenset[tuple[str, str]]], key: str, pointer: str,
     code: CodeReader, tools: Tools, known: int,
 ) -> PrDescription:  # fmt: skip
-    """변경이 커서 diff를 묶음으로 나눈 PR을 견준다. 묶음마다 호출 하나를 같이 돌려 "관련 없는
-    수정"과 "설명과 다름", 그 묶음의 요약을 받고, 마지막 호출 하나가 요약을 모아 "설명에는 있는데
-    코드에 없음"과 아직 답이 없는 문장을 본다. 호출 상한이 모자라면 앞의 묶음부터 되는 만큼 보고,
-    읽지 않은 묶음과 실패한 묶음의 파일은 까닭과 같이 결과의 left에 둔다. 모든 묶음을 본
-    결과만 저장한다."""
+    """변경이 커서 diff를 묶음으로 나눈 PR을 견준다. 묶음마다 "관련 없는 수정"과 "설명과 다름", 그
+    묶음의 요약을 받고(`read_batches`), 마지막 호출 하나가 요약을 모아 "설명에는 있는데 코드에
+    없음"과 아직 답이 없는 문장을 본다. 읽지 못한 묶음의 파일은 이유와 같이 결과의 left에 둔다.
+    전체 결과는 모든 묶음을 읽었을 때만 저장한다."""
     head = tools.budget.head_sha
     budget = tools.budget.with_targets(known)
-    calls, denied = begin_calls(budget, len(parts.batches) + 1, stage=STAGE, model=tools.model)
-    if len(calls) < 2:  # 묶음 하나와 마지막 호출도 부를 수 없다
-        for call in calls:
-            budget.finish(call, ok=False, error=UNUSED)
-        reason = denied.reason if denied is not None else ""
-        log.info("PR 설명 확인을 하지 않음: %s", reason)
-        return _with(base, status="unchecked", gap="cap", detail=reason)
+    # 요약을 모으는 호출의 몫을 먼저 잡는다
+    last = budget.begin(PrScope(), stage=STAGE, tier="light", model=tools.model)
+    if isinstance(last, Denied):
+        log.info("PR 설명 확인을 하지 않음: %s", last.reason)
+        return _with(base, status="unchecked", gap="cap", detail=last.reason)
     earlier = _earlier(tools.store, pointer, described, code, head)
-    asked = len(calls) - 1
-    scoped = [earlier_for_batch(earlier, batch) for batch in parts.batches[:asked]]
-    asking = {"model": tools.model, "max_budget_usd": CALL_BUDGET_USD,
-              "max_tool_uses": tool_uses_for(parts.files)}  # fmt: skip
-    answers = ask_all(
-        tools.read_code, code.worktree,
-        [build_batch_prompt(described, parts, i, shown_pipeline, scoped[i]) for i in range(asked)],
-        system_prompt=BATCH_SYSTEM, schema=BATCH_SCHEMA, **asking,
-    )  # fmt: skip
-    changes: list[tuple[str, ...] | None] = [None] * len(parts.batches)
-    groups: list[tuple[Mismatch, ...]] = []
-    matched_groups: list[tuple[Mismatch, ...]] = []
-    reads: dict[str, str] = {}
-    dropped = same = 0
-    gaps: list[Gap] = ["cap"] if asked < len(parts.batches) else []
-    for i, (call, answer) in enumerate(zip(calls, answers, strict=False)):
-        failure = None if answer.ok else f"{answer.error}: {answer.detail}"
-        if failure is None:
-            try:
-                items = only_kinds(parse_answer(answer.data or {}), last=False)
-                summary = parse_changes(answer.data or {})
-                reads.update(code.digests(answer.reads))
-            except ValueError as e:
-                failure = f"답의 형식이 틀림: {str(e).splitlines()[0]}"
-            except repo.GitError as e:
-                failure = f"모델이 읽은 파일을 확인하지 못함: {e}"
-        finish_call(budget, call, answer, failure)
-        log.info(
-            "PR 설명 확인 묶음 %d/%d: 도구 %d회, 입력 %s, 출력 %s토큰%s",
-            i + 1, len(parts.batches), answer.tool_uses, answer.input_tokens, answer.output_tokens,
-            f", 실패: {failure}" if failure else "",
-        )  # fmt: skip
-        if failure is not None:
-            gaps.append(failed_gap(answer))
-            continue
-        priors = scoped[i].items if scoped[i] is not None else ()
+
+    def saved(now: Split, i: int) -> BatchFound | None:
+        entry = tools.store.cached_result(batch_key(described, now, i, shown_pipeline, tools.model))
+        if entry is None:
+            return None
+        text = entry.result_json
+        try:
+            reads = reads_from_json(text)
+            if not code.unchanged(reads):
+                return None
+            items, summary = items_from_json(text), changes_of(text)
+        except ValueError as e:
+            log.warning("저장한 묶음 결과의 형식이 틀려 다시 물음: %s", e)
+            return None
+        verified = verify(items, described, changed, by_pipeline, paths=base.paths)
+        return BatchFound(verified, summary, reads)
+
+    def prompt(now: Split, i: int) -> str:
+        scoped = earlier_for_batch(earlier, now.batches[i])
+        return build_batch_prompt(described, now, i, shown_pipeline, scoped)
+
+    def take(now: Split, i: int, answer: StructuredResult) -> BatchFound:
+        items = only_kinds(parse_answer(answer.data or {}), last=False)
+        summary = parse_changes(answer.data or {})
+        scoped = earlier_for_batch(earlier, now.batches[i])
+        priors = scoped.items if scoped is not None else ()
         verified = verify(items, described, changed, by_pipeline, priors, base.paths)
         for reason in verified.dropped:
             log.info("PR 설명 확인의 답을 버림: %s", reason)
-        groups.append(verified.kept)
-        matched_groups.append(verified.matched)
-        dropped, same = dropped + len(verified.dropped), same + verified.same
-        changes[i] = summary
-        save_digest(tools.store, parts.batches[i], summary, tools.model, answer.model_id)
+        found = BatchFound(verified, summary, code.digests(answer.reads))
+        tools.store.save_result(
+            batch_key(described, now, i, shown_pipeline, tools.model), stage=f"{STAGE}_batch",
+            model=answer.model_id or tools.model, prompt_version=BATCH_VERSION,
+            result_json=batch_to_json(found),
+        )  # fmt: skip
+        save_digest(tools.store, now.batches[i], summary, tools.model, answer.model_id)
+        return found
+
+    done = read_batches(parts, Reader(
+        stage=STAGE, model=tools.model, store=tools.store, budget=budget, code=code,
+        saved=saved, prompt=prompt, take=take,
+        options={"system_prompt": BATCH_SYSTEM, "schema": BATCH_SCHEMA},
+    ))  # fmt: skip
+    parts, answers = done.parts, done.answers
+    base = _with(base, batches=len(parts.batches))
     usage = _usage(answers, earlier, tools.model)
-    last = calls[-1]
-    if not groups:
+    seen = [f for f in done.results if f is not None]
+    if not seen:
         budget.finish(last, ok=False, error=UNUSED)
-        return _with(base, status="unchecked", gap=gaps[-1], usage=usage,
-                     detail="묶음을 읽은 호출이 모두 실패함")  # fmt: skip
+        return _with(base, status="unchecked", gap=done.gaps[-1], usage=usage,
+                     detail=done.capped or "묶음을 읽은 호출이 모두 실패함")  # fmt: skip
+    groups = [f.verified.kept for f in seen]
+    matched_groups = [f.verified.matched for f in seen]
+    dropped = sum(len(f.verified.dropped) for f in seen)
+    same = sum(f.verified.same for f in seen)
+    reads = {path: digest for f in seen for path, digest in f.reads.items()}
+    changes = [f.changes if f is not None else None for f in done.results]
     left = unseen_paths(parts, changes)
-    base = _with(base, left=left, left_gaps=tuple(dict.fromkeys(gaps)),
-                 shown=parts.files - len(left))  # fmt: skip
+    base = _with(base, left=left, left_gaps=done.gaps, shown=parts.files - len(left))
     found = [m for group in (*groups, *matched_groups) for m in group]
     missing_earlier = earlier_missing(earlier)
     answer = code.ask(
         build_missing_prompt(described, parts, changes, missing_earlier, found),
-        system_prompt=MISSING_SYSTEM, schema=MISSING_SCHEMA, **asking,
+        system_prompt=MISSING_SYSTEM, schema=MISSING_SCHEMA, model=tools.model,
+        max_budget_usd=CALL_BUDGET_USD, max_tool_uses=tool_uses_for(parts.files),
     )  # fmt: skip
     failure = None if answer.ok else f"{answer.error}: {answer.detail}"
     if failure is None:
@@ -355,7 +363,7 @@ def _check_batches(
     )  # fmt: skip
     usage = _usage([*answers, answer], earlier, tools.model)
     if failure is not None:
-        # 묶음에서 확인한 것은 보인다. 저장하지 않아 다음 검사가 처음부터 다시 견준다
+        # 묶음에서 확인한 것은 보인다. 묶음의 결과는 저장돼 있어 다음 검사는 이 호출만 다시 한다
         log.warning("PR 설명 확인의 요약 모으기 실패: %s", failure)
         return _result(base, described, merge(groups), [m for g in matched_groups for m in g], (),
                        missing_gap=failed_gap(answer), detail=failure,

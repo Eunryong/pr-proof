@@ -8,16 +8,20 @@ from app.worker.rules.diff_batches_pure import (
     MAX_CHANGE_CHARS,
     MAX_CHANGES,
     Batch,
+    Piece,
     Split,
+    after_read,
     batch_blocks,
     changes_blocks,
     changes_from_json,
     changes_to_json,
     digest_key,
     digest_prompt,
+    halve,
     other_paths,
     parse_changes,
     split,
+    start_pieces,
     unseen_paths,
 )
 from app.worker.rules.pr_description_pure import parse_diff, render_view
@@ -131,3 +135,48 @@ def test_collected_changes_name_batches_and_what_no_call_saw() -> None:
     assert "<<<NOT_SEEN tag=t>>>" in text and "\nc.py\n<<<END NOT_SEEN tag=t>>>" in text
     done = "".join(changes_blocks(Split(parts.batches, 4), [(), (), ()], "t"))
     assert "NOT_SEEN" not in done
+
+
+def test_halving_splits_between_files_then_lines_without_losing_any() -> None:
+    files = parse_diff(_new_file("a.py", 3) + _new_file("big.py", 40))
+    left, right = halve(split(files).batches[0])
+    assert (left.paths, right.paths) == (("a.py",), ("big.py",))
+    first, second = halve(right)
+    assert CONTINUED not in first.text and CONTINUED in second.text
+    assert abs(len(first.text) - len(second.text)) < 100
+    assert _rows(Split((first, second), 1), "big.py") == [f"{n:05d}" for n in range(1, 41)]
+    # 끝까지 나눠도 줄은 그대로고, 줄 하나는 더 나누지 않는다
+    parts = [right]
+    while any(halve(b) for b in parts):
+        parts = [h for b in parts for h in (halve(b) or (b,))]
+    assert _rows(Split(tuple(parts), 1), "big.py") == [f"{n:05d}" for n in range(1, 41)]
+    assert all(len(b.blocks[0].rows) == 1 for b in parts)
+
+
+def test_batches_not_read_are_read_again_split_or_left() -> None:
+    batch = split(parse_diff(_new_file("a.py", 8))).batches[0]
+
+    def after(gap: str, calls: int = 1) -> list[tuple[tuple[int, ...], str]]:
+        done = Piece(batch, (0,), "read")
+        got = after_read([done, Piece(batch, (1,), gap=gap, calls=calls)])  # type: ignore[arg-type]
+        assert got[0] == done
+        return [(p.place, p.state) for p in got[1:]]
+
+    assert after("timeout") == [((1,), "waiting")]
+    assert after("timeout", calls=2) == [((1,), "left")]
+    assert after("usage_limit") == [((1,), "left")]
+    assert after("token_limit") == [((1, 0), "waiting"), ((1, 1), "waiting")]
+
+    # 둘로 나눈 한쪽만 또 넘으면 그쪽을 다시 나누고, 두 쪽이 모두 넘으면 그만 나눈다
+    half = Piece(batch, (1, 0), gap="token_limit", calls=1)
+    one = after_read([half, Piece(batch, (1, 1), "read")])
+    assert [p.place for p in one] == [(1, 0, 0), (1, 0, 1), (1, 1)]
+    both = after_read([half, Piece(batch, (1, 1), gap="token_limit", calls=1)])
+    assert [p.state for p in both] == ["left", "left"]
+
+
+def test_batches_known_to_be_too_large_start_out_split() -> None:
+    parts = split(parse_diff(_new_file("a.py", 8) + _new_file("b.py", 8)), limit=600)
+    big = parts.batches[0].text
+    pieces = start_pieces(parts, lambda b: b.text == big)
+    assert [p.place for p in pieces] == [(0, 0), (0, 1), (1,)]
