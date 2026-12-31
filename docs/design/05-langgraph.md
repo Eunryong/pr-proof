@@ -112,6 +112,18 @@ def build_loop(
 - v1은 수정 루프 전체가 노드 하나 안에서 돌았다. 회차 사이의 상태가 worktree에만 있어서 중간에 이어 갈 지점이 없었기 때문이다. 이제 `write`의 결과(패치)를 캐시에 저장하므로 `verify`부터 이어 갈 수 있다. worktree를 다시 만들고 저장한 패치를 적용한 뒤 검증한다.
 - (a)는 worktree가 필요 없다. 상태가 전부 데이터라 어느 노드에서든 이어 간다.
 
+**큰 변경의 묶음 읽기 (pr-proof#207, `app/worker/rules/diff_batches.py`의 `read_batches`).** 위의 틀과 따로 된 작은 서브그래프다. 위의 틀은 결과물 하나를 고쳐 가고, 이것은 묶음 여러 개 중 읽지 못한 것만 다시 읽는다. PR 설명 확인과 이슈 확인이 쓴다(4.5 끝 "큰 변경").
+
+```mermaid
+flowchart LR
+    S([시작]) --> read["read<br/>기다리는 묶음을 4개까지 같이 읽고<br/>답이 오는 대로 저장"]
+    read --> check{"check<br/>읽지 못한 묶음"}
+    check -->|"토큰 한도: 둘로 나눔<br/>시간 초과 등: 한 번 더"| read
+    check -->|"다시 읽을 묶음이 없음"| E([끝])
+```
+
+묶음의 결과는 `model_cache`에 있으므로 체크포인트를 쓰지 않는다(`checkpointer=False`). 다음에 무엇을 할지는 순수 함수 `diff_batches_pure.after_read`가 정한다.
+
 ### 5.4 Send 팬아웃
 
 규칙이나 파일이 많을 때 `Send`로 나눠 돌릴 수 있게 설계하되, **처음 구현은 순차로 한다.**

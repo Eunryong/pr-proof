@@ -9,11 +9,12 @@ app/worker/rules/pr_description.py가 한다.
 달라지는 것만 적은 조각을 붙인다.
 """
 
+import json
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Final
 
-from app.worker.core.cache_key_pure import prompt_version
+from app.worker.core.cache_key_pure import model_cache_key, prompt_version, text_hash
 from app.worker.core.prompt_text_pure import fill, load
 from app.worker.rules.diff_batches_pure import (
     CHANGES_FRAME,
@@ -25,6 +26,7 @@ from app.worker.rules.diff_batches_pure import (
     changes_blocks,
     changes_data,
     other_paths,
+    parse_changes,
 )
 from app.worker.rules.pr_description_pure import (
     ANSWER_SCHEMA,
@@ -34,8 +36,11 @@ from app.worker.rules.pr_description_pure import (
     Described,
     Earlier,
     Mismatch,
+    Verified,
     boundary_tag,
+    described_hash,
     earlier_text_of,
+    items_to_json,
     number,
     same_place,
     tail_blocks,
@@ -179,3 +184,39 @@ BATCH_VERSION: Final = prompt_version(
                            (Mismatch("matched", "s", "t", "f.py", sentence=1),))
     + CHANGES_FRAME,
 )  # fmt: skip
+
+
+# --- 묶음 하나의 결과 ---
+
+
+@dataclass(frozen=True)
+class BatchFound:
+    """묶음 하나에서 확인한 것. reads는 그 호출에서 모델이 읽은 경로 → 해시다."""
+
+    verified: Verified
+    changes: tuple[str, ...]
+    reads: Mapping[str, str]
+
+
+def batch_key(described: Described, parts: Split, index: int, pipeline: str, model: str) -> str:
+    """묶음 하나의 결과를 저장하는 키. 묶음의 번호와 묶음 수는 넣지 않는다: 다른 묶음을 나눠 읽어도
+    이 묶음의 결과를 그대로 쓴다."""
+    return model_cache_key("pr_description_batch", model, BATCH_VERSION, {
+        "text": described_hash(described),
+        "batch": text_hash(parts.batches[index].text),
+        "others": sorted(other_paths(parts, index)),
+        "pipeline": text_hash(pipeline),
+    })  # fmt: skip
+
+
+def batch_to_json(found: BatchFound) -> str:
+    items = (*found.verified.kept, *found.verified.matched)
+    return json.dumps(
+        {**json.loads(items_to_json(items, found.reads)), "changes": list(found.changes)},
+        ensure_ascii=False,
+    )
+
+
+def changes_of(text: str) -> tuple[str, ...]:
+    """저장한 묶음 결과의 요약. 형식이 틀리면 ValueError."""
+    return parse_changes(json.loads(text))

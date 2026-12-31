@@ -13,8 +13,7 @@
 (`earlier_key`, PR 설명 확인과 같다).
 
 번호를 붙인 diff가 호출 하나에 들어가지 않으면 diff 대신 묶음마다의 요약을 준다(`_check_digest`,
-app/worker/rules/diff_batches.py). 요약은 PR 설명 확인이 저장한 것을 쓰고, 없는 묶음만 요약을 받는
-호출을 같이 돌린다.
+app/worker/rules/diff_batches.py). 요약은 PR 설명 확인이 저장한 것을 쓰고, 없는 묶음만 읽는다.
 """
 
 import logging
@@ -30,11 +29,9 @@ from app.worker.git.github import GitHub, GitHubError
 from app.worker.model.model_backend import ReadCode
 from app.worker.rules.checkers import STALE
 from app.worker.rules.diff_batches import (
-    ask_digests,
-    begin_calls,
     failed_gap,
     finish_call,
-    saved_digests,
+    read_digests,
 )
 from app.worker.rules.diff_batches_pure import Split, split, unseen_paths
 from app.worker.rules.judge import CodeReader
@@ -46,7 +43,6 @@ from app.worker.rules.linked_issues_pure import (
     DIGEST_SYSTEM_PROMPT,
     PROMPT_VERSION,
     SYSTEM_PROMPT,
-    Gap,
     IssueGap,
     IssuesEarlier,
     LinkedIssues,
@@ -214,25 +210,19 @@ def _check_digest(
     tools: Tools, known: int,
 ) -> LinkedIssues:  # fmt: skip
     """변경이 커서 diff를 묶음으로 나눈 PR을 견준다. 묶음마다의 요약을 모아 호출 하나에 diff 대신
-    준다. 요약은 PR 설명 확인이 묶음을 읽으며 저장한 것을 쓰고, 없는 묶음만 요약을 받는 호출을 같이
-    돌린다. 호출 상한이 모자라 요약을 받지 못한 묶음과 실패한 묶음의 파일은 까닭과 같이 결과의
-    left에 둔다. 모든 묶음의 요약으로 견준 결과만 저장한다."""
+    준다. 요약은 PR 설명 확인이 묶음을 읽으며 저장한 것을 쓰고, 없는 묶음만 읽는다. 읽지 못한 묶음의
+    파일은 이유와 같이 결과의 left에 둔다. 모든 묶음의 요약으로 견준 결과만 저장한다."""
     head = tools.budget.head_sha
     budget = tools.budget.with_targets(known)
-    changes = saved_digests(tools.store, parts, tools.model)
-    lacking = [i for i, got in enumerate(changes) if got is None]
-    calls, denied = begin_calls(budget, len(lacking) + 1, stage=STAGE, model=tools.model)
-    if not calls:
-        reason = denied.reason if denied is not None else ""
-        log.info("이슈 확인을 하지 않음: %s", reason)
-        return replace(base, status="unchecked", gap="cap", detail=reason)
-    asked = lacking[: len(calls) - 1]
-    got, answers = ask_digests(
-        parts, asked, calls[:-1], code.worktree, store=tools.store, budget=budget,
-        read_code=tools.read_code, model=tools.model,
-    )  # fmt: skip
-    for index, lines in got.items():
-        changes[index] = lines
+    # 요약을 모으는 호출의 몫을 먼저 잡는다
+    last = budget.begin(PrScope(), stage=STAGE, tier="light", model=tools.model)
+    if isinstance(last, Denied):
+        log.info("이슈 확인을 하지 않음: %s", last.reason)
+        return replace(base, status="unchecked", gap="cap", detail=last.reason)
+    done = read_digests(parts, stage=STAGE, store=tools.store, budget=budget, code=code,
+                        model=tools.model)  # fmt: skip
+    parts, changes = done.parts, done.results
+    base = replace(base, batches=len(parts.batches))
     earlier = _earlier(tools.store, pointer, shown, code, head)
     answer = code.ask(
         build_digest_prompt(shown, parts, changes, earlier),
@@ -243,10 +233,10 @@ def _check_digest(
         max_tool_uses=tool_uses_for(parts.files),
     )
     log.info(
-        "이슈 확인 호출(묶음 %d개의 요약, 새로 받은 요약 %d개): 이슈 %s, 도구 %d회, 읽은 경로 %s, "
-        "입력 %s, 출력 %s토큰",
-        len(parts.batches), len(got), list(shown.numbers), answer.tool_uses, list(answer.reads),
-        answer.input_tokens, answer.output_tokens,
+        "이슈 확인 호출(묶음 %d개의 요약, 묶음을 읽은 호출 %d개): 이슈 %s, 도구 %d회, "
+        "읽은 경로 %s, 입력 %s, 출력 %s토큰",
+        len(parts.batches), len(done.answers), list(shown.numbers), answer.tool_uses,
+        list(answer.reads), answer.input_tokens, answer.output_tokens,
     )  # fmt: skip
     failure = None if answer.ok else f"{answer.error}: {answer.detail}"
     items, reads = None, {}
@@ -258,8 +248,8 @@ def _check_digest(
             failure = f"답의 형식이 틀림: {str(e).splitlines()[0]}"
         except repo.GitError as e:
             failure = f"모델이 읽은 파일을 확인하지 못함: {e}"
-    finish_call(budget, calls[-1], answer, failure)
-    spent = [*answers, answer]
+    finish_call(budget, last, answer, failure)
+    spent = [*done.answers, answer]
     model_id = answer.model_id or tools.model
     usage = DescriptionUsage(
         calls=len(spent), tool_uses=sum(a.tool_uses for a in spent),
@@ -276,8 +266,6 @@ def _check_digest(
     for reason in verified.dropped:
         log.info("이슈 확인의 답을 버림: %s", reason)
     left = unseen_paths(parts, changes)
-    gaps: list[Gap] = ["cap"] if len(asked) < len(lacking) else []
-    gaps += [failed_gap(a) for i, a in zip(asked, answers, strict=True) if i not in got]
     if not left:  # 묶음의 요약을 모두 받았다
         tools.store.save_result(key, stage=STAGE, model=model_id,
                                 prompt_version=DIGEST_PROMPT_VERSION,
@@ -285,7 +273,7 @@ def _check_digest(
     _remember(tools.store, pointer, verified.kept, head, shown, model_id)
     usage = replace(usage, dropped=len(verified.dropped), kept_earlier=verified.same)
     return replace(base, items=verified.kept, usage=usage, left=left,
-                   left_gaps=tuple(dict.fromkeys(gaps)), shown=parts.files - len(left))  # fmt: skip
+                   left_gaps=done.gaps, shown=parts.files - len(left))  # fmt: skip
 
 
 def _earlier(

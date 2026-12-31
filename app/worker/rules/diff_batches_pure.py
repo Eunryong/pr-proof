@@ -5,21 +5,24 @@
 모델이 한 줄씩 요약한 글(`changes`)을 모아 "없는 것"을 찾는 호출에 준다. 변경 전체를 본 호출이
 없으므로 "PR 글이 말한 변경이 없다", "이슈가 요구한 것이 빠졌다"는 그 요약을 모은 뒤에만 판단한다.
 
+읽지 못한 묶음을 다시 읽을지, 나눠 읽을지, 그만 읽을지는 `after_read`가 정한다.
+
 요약은 묶음의 글과 모델의 키로 저장한다. PR 설명 확인이 묶음을 읽으며 쓴 요약을 이슈 확인이 다시
 쓴다. 요약은 믿지 않는 글이다(PR의 코드를 읽고 모델이 쓴 글). 자료 전체의 해시로 표시한 경계 안에만
 넣는다.
 """
 
 import json
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from typing import Final
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Final, Literal
 
 from app.worker.core.cache_key_pure import model_cache_key, prompt_version, text_hash
 from app.worker.core.prompt_text_pure import fill, load
 from app.worker.rules.pr_description_pure import (
     MAX_DIFF_CHARS,
     MAX_NOT_SHOWN,
+    CallGap,
     FileDiff,
     boundary_tag,
     file_head,
@@ -34,12 +37,30 @@ CONTINUED: Final = "앞 묶음에서 이어짐"
 
 
 @dataclass(frozen=True)
+class Block:
+    """묶음 안의 파일 하나, 또는 여러 묶음에 걸친 파일의 한 부분."""
+
+    path: str
+    head: str
+    rows: tuple[str, ...]
+
+    @property
+    def text(self) -> str:
+        return "\n".join([self.head, *self.rows])
+
+    @property
+    def size(self) -> int:
+        return len(self.text) + 1
+
+
+@dataclass(frozen=True)
 class Batch:
     """묶음 하나. text는 번호를 붙인 diff, paths는 그 안의 파일이다(묶음 하나보다 큰 파일은 여러
-    묶음에 걸쳐 있다)."""
+    묶음에 걸쳐 있다). blocks는 text를 이루는 부분이고 `halve`가 쓴다."""
 
     text: str
     paths: tuple[str, ...]
+    blocks: tuple[Block, ...] = field(default=(), compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -53,15 +74,14 @@ class Split:
         return len(self.batches) <= 1
 
 
-@dataclass(frozen=True)
-class _Block:
-    path: str
-    head: str
-    rows: tuple[str, ...]
+def _batch(blocks: Sequence[Block]) -> Batch:
+    return Batch("\n".join(b.text for b in blocks), tuple(b.path for b in blocks), tuple(blocks))
 
-    @property
-    def size(self) -> int:
-        return len(self.head) + sum(len(r) + 1 for r in self.rows) + 1
+
+def _continued(head: str) -> str:
+    """앞 묶음에서 이어지는 파일의 머리줄."""
+    mark = f" ({CONTINUED})"
+    return head if head.endswith(mark) else head + mark
 
 
 def split(files: Sequence[FileDiff], *, limit: int = MAX_DIFF_CHARS) -> Split:
@@ -70,7 +90,7 @@ def split(files: Sequence[FileDiff], *, limit: int = MAX_DIFF_CHARS) -> Split:
     나눈다. 아주 긴 줄(한 줄로 줄인 코드 등)은 `MAX_ROW_CHARS`자까지만 보인다."""
     row = min(MAX_ROW_CHARS, limit // 2)
     blocks = [
-        _Block(f.path, file_head(f), tuple(r[:row] for h, ls in f.hunks for r in hunk_rows(h, ls)))
+        Block(f.path, file_head(f), tuple(r[:row] for h, ls in f.hunks for r in hunk_rows(h, ls)))
         for f in files
     ]
     return Split(tuple(_pack(blocks, limit)), len(blocks))
@@ -80,43 +100,42 @@ class _Packer:
     def __init__(self, limit: int) -> None:
         self.limit, self.room = limit, limit
         self.batches: list[Batch] = []
-        self.parts: list[str] = []
-        self.paths: list[str] = []
+        self.blocks: list[Block] = []
 
     def close(self) -> None:
-        if self.parts:
-            self.batches.append(Batch("\n".join(self.parts), tuple(self.paths)))
-        self.parts, self.paths, self.room = [], [], self.limit
+        if self.blocks:
+            self.batches.append(_batch(self.blocks))
+        self.blocks, self.room = [], self.limit
 
-    def add(self, path: str, text: str) -> None:
-        self.parts.append(text)
-        self.paths.append(path)
-        self.room -= len(text) + 1
+    def add(self, block: Block) -> None:
+        self.blocks.append(block)
+        self.room -= block.size
 
-    def spread(self, block: _Block) -> None:
+    def spread(self, block: Block) -> None:
         """묶음 하나보다 큰 파일을 줄 단위로 여러 묶음에 나눠 넣는다. 줄마다 번호가 있어 hunk
         가운데서 끊어도 줄을 가리킬 수 있다. 이어지는 묶음의 머리줄에는 이어진 것임을 적는다."""
         at = 0
         while at < len(block.rows):
-            head = block.head + (f" ({CONTINUED})" if at else "")
-            chunk, used = [head], len(head) + 1
+            head = _continued(block.head) if at else block.head
+            chunk: list[str] = []
+            used = len(head) + 1
             while at < len(block.rows) and used + len(block.rows[at]) + 1 <= self.room:
                 chunk.append(block.rows[at])
                 used += len(block.rows[at]) + 1
                 at += 1
-            if len(chunk) == 1:
-                if self.parts:
+            if not chunk:
+                if self.blocks:
                     self.close()
                     continue
                 # 줄 하나가 묶음보다 길다. 들어가는 만큼만 넣는다
                 chunk.append(block.rows[at][: max(self.limit - used - 1, 0)])
                 at += 1
-            self.add(block.path, "\n".join(chunk))
+            self.add(Block(block.path, head, tuple(chunk)))
             if at < len(block.rows):
                 self.close()
 
 
-def _pack(blocks: Sequence[_Block], limit: int) -> list[Batch]:
+def _pack(blocks: Sequence[Block], limit: int) -> list[Batch]:
     packer = _Packer(limit)
     for block in blocks:
         if block.size > limit:
@@ -124,9 +143,101 @@ def _pack(blocks: Sequence[_Block], limit: int) -> list[Batch]:
             continue
         if block.size > packer.room:
             packer.close()
-        packer.add(block.path, "\n".join([block.head, *block.rows]))
+        packer.add(block)
     packer.close()
     return packer.batches
+
+
+def _middle(sizes: Sequence[int]) -> int:
+    """앞쪽의 합이 전체의 절반에 가장 가까운 자리(1부터 len(sizes)-1까지)."""
+    total, before, best = sum(sizes), 0, (float("inf"), 1)
+    for at, size in enumerate(sizes[:-1], start=1):
+        before += size
+        best = min(best, (abs(total - 2 * before), at))
+    return best[1]
+
+
+def halve(batch: Batch) -> tuple[Batch, ...]:
+    """묶음을 둘로 나눈다. 파일 사이에서 나누고, 파일이 하나면 줄 사이에서 나눈다. 빠지는 줄은
+    없다. 줄이 하나뿐이라 더 나눌 수 없으면 빈 튜플이다."""
+    blocks = batch.blocks
+    if len(blocks) > 1:
+        at = _middle([b.size for b in blocks])
+        return _batch(blocks[:at]), _batch(blocks[at:])
+    if not blocks or len(blocks[0].rows) < 2:
+        return ()
+    block = blocks[0]
+    at = _middle([len(r) + 1 for r in block.rows])
+    return (
+        _batch([replace(block, rows=block.rows[:at])]),
+        _batch([replace(block, head=_continued(block.head), rows=block.rows[at:])]),
+    )
+
+
+# --- 묶음을 읽는 차례 ---
+
+ReadGap = Literal["", "cap"] | CallGap  # 묶음을 읽지 못한 이유. cap은 호출 상한이다
+# 다시 부르면 될 수 있는 오류. 한 번만 다시 읽는다. 사용량 한도처럼 곧바로 다시 불러도 같은 것은
+# 넣지 않는다
+RETRY_GAPS: Final = frozenset({"timeout", "bad_answer", "model_failed"})
+
+
+@dataclass(frozen=True)
+class Piece:
+    """읽을 묶음 하나와 지금 상태. place는 자리이고, 나눈 묶음은 원래 자리 뒤에 0이나 1이 붙는다.
+    gap은 마지막으로 읽지 못한 이유, calls는 부른 횟수다."""
+
+    batch: Batch
+    place: tuple[int, ...]
+    state: Literal["waiting", "read", "left"] = "waiting"
+    gap: ReadGap = ""
+    calls: int = 0
+
+    def halves(self) -> tuple["Piece", ...]:
+        return tuple(Piece(b, (*self.place, i)) for i, b in enumerate(halve(self.batch)))
+
+
+def start_pieces(parts: Split, too_large: Callable[[Batch], bool]) -> tuple[Piece, ...]:
+    """처음에 읽을 묶음들. 앞 검사에서 토큰 한도를 넘었던 묶음(too_large)은 미리 나눈다."""
+
+    def opened(piece: Piece) -> tuple[Piece, ...]:
+        halves = piece.halves() if too_large(piece.batch) else ()
+        return tuple(p for half in halves for p in opened(half)) or (piece,)
+
+    return tuple(p for i, b in enumerate(parts.batches) for p in opened(Piece(b, (i,))))
+
+
+def _size_is_the_cause(piece: Piece, pieces: Sequence[Piece]) -> bool:
+    """토큰 한도를 넘은 것이 묶음의 크기 때문인지. 둘로 나눈 두 쪽이 모두 또 넘으면 묶음이 아니라
+    늘 같이 주는 글이 큰 것이라 더 나눠도 소용없다."""
+    if len(piece.place) < 2:
+        return True
+    pair = [p for p in pieces if p.place[:-1] == piece.place[:-1]]
+    return len(pair) < 2 or any(p.gap != "token_limit" for p in pair)
+
+
+def after_read(pieces: Sequence[Piece]) -> tuple[Piece, ...]:
+    """한 차례 읽은 뒤의 묶음들. 읽지 못한 묶음은 토큰 한도를 넘었으면 둘로 나누고, 다시 부르면 될
+    수 있는 오류면 한 번 더 읽고, 그 밖에는 그만 읽는다(left)."""
+    out: list[Piece] = []
+    for piece in pieces:
+        if piece.state != "waiting":
+            out.append(piece)
+            continue
+        halves: tuple[Piece, ...] = ()
+        if piece.gap == "token_limit" and _size_is_the_cause(piece, pieces):
+            halves = piece.halves()
+        if halves:
+            out += halves
+        elif piece.gap in RETRY_GAPS and piece.calls < 2:
+            out.append(piece)
+        else:
+            out.append(replace(piece, state="left"))
+    return tuple(out)
+
+
+def split_of(pieces: Sequence[Piece], files: int) -> Split:
+    return Split(tuple(p.batch for p in pieces), files)
 
 
 # --- 묶음이 바꾼 것의 요약 ---
@@ -198,6 +309,12 @@ def parse_changes(data: Mapping[str, object]) -> tuple[str, ...]:
 def digest_key(batch: Batch, model: str) -> str:
     """묶음의 요약을 저장하는 키: 묶음의 글의 해시, 모델, 요약 지시문의 판."""
     return model_cache_key("diff_digest", model, DIGEST_VERSION, {"batch": text_hash(batch.text)})
+
+
+def too_large_key(batch: Batch, model: str) -> str:
+    """토큰 한도를 넘어 나눈 묶음이라는 표시의 키. 다음 검사가 처음부터 나눠 읽는다."""
+    parts = {"batch": text_hash(batch.text)}
+    return model_cache_key("diff_too_large", model, DIGEST_VERSION, parts)
 
 
 def changes_to_json(changes: Sequence[str]) -> str:
