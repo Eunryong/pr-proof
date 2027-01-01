@@ -49,6 +49,7 @@ from app.worker.rules.linked_issues_pure import LinkedIssues
 from app.worker.rules.pr_check_pure import WHERE_LABEL, PrChecks, PrViolation
 from app.worker.rules.pr_description_pure import Mismatch, PrDescription
 from app.worker.rules.rule_docs_source_pure import DocsSource
+from app.worker.rules.since_pure import Problem, Shown, compare, problem
 from app.worker.sandbox.docker_cli import MEMORY_LIMIT_GB
 from app.worker.testing.test_run_pure import TestFile, TestRun
 
@@ -138,6 +139,7 @@ class Result:
 
     body: str
     status: CommitStatus
+    problems: tuple[Problem, ...] = ()  # 고칠 것
 
 
 def _listed(items: Sequence[str], limit: int = MAX_LISTED) -> list[str]:
@@ -522,7 +524,8 @@ def _unread(d: PrDescription | LinkedIssues) -> list[str]:
             *_listed([inline_code(p, 200) for p in d.left])]  # fmt: skip
 
 
-def description_lines(d: PrDescription | None) -> list[str]:
+def description_lines(d: PrDescription | None, *, since: bool = False) -> list[str]:
+    """since면 지난 커밋에서 확인한 문장은 수만 적는다."""
     if d is None:
         return []
     if d.status == "empty":
@@ -538,30 +541,34 @@ def description_lines(d: PrDescription | None) -> list[str]:
         why = _why(d.missing_gap) if d.missing_gap else "모델의 답이 없거나 코드와 맞지 않음"
         unseen += [f"{UNKNOWN} 코드와 비교가 끝나지 않은 문장 {len(d.unanswered)}개: {why}",
                    *_listed([inline_code(s, MAX_TEXT_CHARS) for s in d.unanswered])]  # fmt: skip
-    checked = _matched_lines(d)
+    skip = d.carried if since else ()
+    checked = _matched_lines(d, skip)
+    if since and d.carried:
+        unseen.append(f"앞 커밋에서 확인한 PR 설명의 문장 {len(d.carried)}개는 그대로임")
     if not d.items:
         if not checked:
             return unseen or [f"{UNKNOWN} PR 설명에 코드와 비교할 변경이 없음"]
-        return [*_matched_block(checked, d), *unseen]
+        return [*_matched_block(checked, d, skip), *unseen]
     items = []
     for m in d.items:
         where = f" ({inline_code(f'{m.file}:{m.line}', 200)})" if m.file else ""
         items.append(
             f"{FAILED} {_MISMATCH[m.kind]}: {inline_code(m.summary, MAX_TEXT_CHARS)}{where}"
         )
-    return [*items, *_matched_block(checked, d), *unseen]
+    return [*items, *_matched_block(checked, d, skip), *unseen]
 
 
-def _matched_block(checked: Sequence[str], d: PrDescription) -> list[str]:
-    count = len({m.sentence for m in d.matched})
+def _matched_block(checked: Sequence[str], d: PrDescription, skip: Sequence[int]) -> list[str]:
+    count = len({m.sentence for m in d.matched} - set(skip))
     return [f"{OK} PR 설명의 문장 {count}개가 코드와 같음", *checked] if checked else []
 
 
-def _matched_lines(d: PrDescription) -> list[str]:
-    """설명의 문장마다 코드에서 확인한 것과 그 자리."""
+def _matched_lines(d: PrDescription, skip: Sequence[int]) -> list[str]:
+    """설명의 문장마다 코드에서 확인한 것과 그 자리. skip의 문장은 뺀다."""
     groups: dict[int, list[Mismatch]] = {}
     for m in d.matched:
-        groups.setdefault(m.sentence, []).append(m)
+        if m.sentence not in skip:
+            groups.setdefault(m.sentence, []).append(m)
     lines = []
     for found in list(groups.values())[:MAX_RULES]:
         said = list(dict.fromkeys(inline_code(m.summary, MAX_TEXT_CHARS) for m in found))
@@ -782,6 +789,23 @@ def _items(title: str, blocks: Sequence[_Block], *, numbered: bool = False) -> l
 _COUNTED: Final = re.compile(r"(.+?) (\d+)개(?: 통과|가 코드와 같음)")
 
 
+def _since_line(since: Shown) -> list[str]:
+    if not since.files:
+        return [f"`{since.sha[:7]}` 뒤로 이 PR이 바꾼 파일이 없어 빌드와 테스트만 다시 돌렸습니다."]
+    return [f"`{since.sha[:7]}` 뒤로 바뀐 파일 {since.files}개를 검사했습니다."]
+
+
+def _against(since: Shown, bad: Sequence[_Block], found: Sequence[Problem]) -> list[str]:
+    """고칠 것을 지난 검사와 견주어 새로 나온 것, 아직 남은 것, 고쳐진 것으로 나눈다."""
+    seen = compare(since.problems, found)
+    lists = [
+        _items(f"{FAILED} 새로 나온 고칠 것", [bad[i] for i in seen.new], numbered=True),
+        _items(f"{FAILED} 아직 남은 고칠 것", [bad[i] for i in seen.left], numbered=True),
+        _items(f"{OK} 고쳐진 것", [_Block(OK, p.title) for p in seen.fixed]),
+    ]
+    return [line for found in lists if found for line in ("", *found)][1:]
+
+
 def _passed_line(run: TestRun, blocks: Sequence[_Block]) -> str:
     """접은 것의 제목: 통과한 확인과 그 수."""
     names = []
@@ -846,15 +870,18 @@ def render_result(
     description: PrDescription | None = None,
     issues: LinkedIssues | None = None,
     env: EnvView | None = None,
+    since: Shown | None = None,
 ) -> Result:
-    """결과 코멘트와 커밋 상태. fixes는 묶음마다 수정했으면 그 결과, 아니면 대기나 진행 중이다."""
+    """결과 코멘트와 커밋 상태. fixes는 묶음마다 수정했으면 그 결과, 아니면 대기나 진행 중이다.
+    since가 있으면 그 커밋의 검사와 견주어 달라진 것을 적는다."""
     views = fixes or {}
     ran = run_lines(run, base.memory_gb if base else MEMORY_LIMIT_GB)
     skipped = skipped_lines(run)
     test_fix, conflict = test_fix_lines(views.get(TESTS_BUNDLE)), conflict_lines(
         views.get(CONFLICT_BUNDLE))  # fmt: skip
     environment, rules = env_lines(env), rule_lines(doc_rules, pr, decisions)
-    said, issue = description_lines(description), issue_lines(issues)
+    said = description_lines(description, since=since is not None)
+    issue = issue_lines(issues)
     proposals = fix_lines({b: v for b, v in views.items() if b not in _COMMITTED})
     fixed = any(line.startswith(OK) for line in test_fix)
     checks = {
@@ -868,6 +895,9 @@ def render_result(
     ]  # fmt: skip
     every = [b for found in blocks.values() for b in found]
     bad, unsure = ([b for b in every if b.mark == m] for m in (FAILED, UNKNOWN))
+    problems = tuple(
+        problem(name, b.title) for name, found in blocks.items() for b in found if b.mark == FAILED
+    )
     # 표시도 없고 접을 것도 아닌 줄(규칙 문서가 없음 등)은 접지 않고 보인다
     notes = [line for b in every if not b.mark and not _is_aside(b) for line in b.lines()]
     good = {name: [line for b in found if b.mark == OK for line in b.lines()]
@@ -882,20 +912,26 @@ def render_result(
         checked = {n: [*good[n], *ran_files.get(n, ()), *aside[n]] for n in blocks}
         return _comment(
             head_sha,
+            _since_line(since) if since is not None else [],
             [f"**{OK} 모두 통과했습니다**"] if all_passed else [],
-            _items(f"{FAILED} 고칠 것", bad, numbered=True),
+            _items(f"{FAILED} 고칠 것", bad, numbered=True)
+            if since is None
+            else _against(since, bad, problems),
             [*notes, *(test_fix if fixed else ()), *proposals],
             _items(f"{UNKNOWN} 직접 확인할 것", unsure),
             carried_lines(carried),
             _passed(_passed_line(run, every), checked),
         )
 
-    return Result(body(folded_lines(run, MAX_COMMENT_CHARS - len(body(())))), _status(checks))
+    # 새 커밋의 코멘트에는 돌린 테스트의 이름을 모두 싣지 않는다
+    names = folded_lines(run, MAX_COMMENT_CHARS - len(body(()))) if since is None else []
+    return Result(body(names), _status(checks), problems)
 
 
 def _is_aside(block: _Block) -> bool:
-    """통과한 것과 같이 접는 줄: 이미 접은 블록과, 이유를 모르는 건너뛴 테스트의 수."""
-    return block.title.startswith(("<details>", "건너뛴 테스트 "))
+    """통과한 것과 같이 접는 줄: 이미 접은 블록, 이유를 모르는 건너뛴 테스트의 수, 옮겨 온 확인의
+    수."""
+    return block.title.startswith(("<details>", "건너뛴 테스트 ", "앞 커밋에서 확인한 "))
 
 
 def install_failure_reason(kind: InstallFailureKind, packages: Sequence[str] = ()) -> str:

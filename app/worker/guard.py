@@ -49,7 +49,8 @@ def block(job: PRJob, deps: Deps, refs: PullRefs) -> str:
     """승인 안내 한 줄만 달고 끝낸다. 체크아웃, 컨테이너, 모델 호출이 없다. 막은 사실은 runs에
     남긴다.
 
-    결과 코멘트와 같은 표식의 코멘트 하나를 고쳐 쓰므로 새 커밋이 와도 한 줄이고 해시만 바뀐다.
+    이미 단 안내가 있으면 그것을 고쳐 쓰므로 새 커밋이 와도 한 줄이고 해시만 바뀐다. 앞 커밋의
+    끝난 결과는 그대로 두고 새로 단다.
     PR의 내용(제목, 브랜치 이름)은 읽지도 넣지도 않는다.
     """
     log.warning(
@@ -57,10 +58,16 @@ def block(job: PRJob, deps: Deps, refs: PullRefs) -> str:
         job.repo, job.pr_number, refs.author_login, refs.author_association, refs.head_sha[:7],
     )  # fmt: skip
     store = deps.store
+    last_id = store.last_comment_id(job.repo, job.pr_number)
+    comment_id, _ = store.comment_to_edit(job.repo, job.pr_number, refs.head_sha, last_id)
     comment_id = deps.github.upsert_comment(
-        job.repo, job.pr_number, approval_guide(refs.head_sha),
-        store.last_comment_id(job.repo, job.pr_number), head_sha=refs.head_sha,
-    )  # fmt: skip
+        job.repo,
+        job.pr_number,
+        approval_guide(refs.head_sha),
+        comment_id,
+        head_sha=refs.head_sha,
+        search=last_id is None,
+    )
     store.record_blocked(job, refs.head_sha, author(refs), comment_id)
     return NEEDS_APPROVAL
 

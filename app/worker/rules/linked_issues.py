@@ -42,6 +42,8 @@ from app.worker.rules.linked_issues_pure import (
     DIGEST_PROMPT_VERSION,
     DIGEST_SYSTEM_PROMPT,
     PROMPT_VERSION,
+    SINCE_SYSTEM,
+    SINCE_VERSION,
     SYSTEM_PROMPT,
     IssueGap,
     IssuesEarlier,
@@ -57,6 +59,7 @@ from app.worker.rules.linked_issues_pure import (
     items_from_json,
     items_to_json,
     parse_answer,
+    same_issues,
     select,
     verify,
 )
@@ -85,6 +88,15 @@ class Tools:
     max_diff_chars: int = MAX_DIFF_CHARS  # 모델 구현의 단일 호출 diff 글자 수 상한 (pr-proof#156)
 
 
+@dataclass(frozen=True)
+class Before:
+    """지난번에 검사한 커밋(sha)의 결과와 그 뒤로 이 PR이 바꾼 것."""
+
+    sha: str
+    result: LinkedIssues | None
+    diff: str
+
+
 def read(github: GitHub, repo_name: str, pr_number: int) -> Linked | str:
     """연결된 이슈. 읽지 못하면 그 까닭(글)이다."""
     try:
@@ -104,9 +116,11 @@ def check(
     *,
     known: int = 0,
     is_stale: Callable[[], bool] = lambda: False,
+    before: Before | None = None,
 ) -> LinkedIssues:
     """이슈가 요구한 것과 diff를 견준다. linked가 글이면 이슈를 읽지 못한 까닭이다. known은 이
-    검사의 코드 위반 수다(PR 상한의 대상 위반 수). 견줄 이슈가 없으면 모델을 부르지 않는다."""
+    검사의 코드 위반 수다(PR 상한의 대상 위반 수). 견줄 이슈가 없으면 모델을 부르지 않는다. before가
+    있고 이슈 글이 그때와 같으면 그 커밋 뒤로 바뀐 것만 본다."""
     if isinstance(linked, str):
         return LinkedIssues("unchecked", gap="unreadable", detail=linked)
     shown = select(linked, repo_name)
@@ -120,13 +134,21 @@ def check(
     files = parse_diff(changes_diff)
     if not files:
         return from_shown(shown, "unchecked", gap="no_diff")
+    since: IssuesEarlier | None = None
+    if before is not None and same_issues(before.result, shown):
+        if not before.diff:
+            return replace(before.result, usage=DescriptionUsage())
+        files, changes_diff = parse_diff(before.diff), before.diff
+        since = IssuesEarlier(before.result.items, before.sha, False, tuple(f.path for f in files))
+    system = SINCE_SYSTEM if since is not None else ""
     parts = split(files, limit=tools.max_diff_chars)
     view = render_view(files, limit=tools.max_diff_chars)
     whole = parts.single and not view.not_shown
     base = from_shown(shown, files=len(files), shown=len(files),
                       batches=0 if whole else len(parts.batches))  # fmt: skip
-    key = issues_key(shown, changes_diff, tools.model,
-                     "" if whole else DIGEST_PROMPT_VERSION)  # fmt: skip
+    keyed = changes_diff if since is None else changes_diff + items_to_json(since.items, {})
+    key = issues_key(shown, keyed, tools.model, ("" if whole else DIGEST_PROMPT_VERSION)
+                     + (SINCE_VERSION if since is not None else ""))  # fmt: skip
     head = tools.budget.head_sha
     pointer = earlier_key(pr_label(tools.budget.repo, tools.budget.pr_number), tools.model)
     with ExitStack() as stack:
@@ -146,17 +168,17 @@ def check(
         if is_stale():
             return replace(base, status="unchecked", gap="cap", detail=STALE)
         if not whole:
-            return _check_digest(base, shown, parts, key, pointer, code, tools, known)
+            return _check_digest(base, shown, parts, key, pointer, code, tools, known, since)
         call = tools.budget.with_targets(known).begin(
             PrScope(), stage=STAGE, tier="light", model=tools.model
         )
         if isinstance(call, Denied):
             log.info("이슈 확인을 하지 않음: %s", call.reason)
             return replace(base, status="unchecked", gap="cap", detail=call.reason)
-        earlier = _earlier(tools.store, pointer, shown, code, head)
+        earlier = since or _earlier(tools.store, pointer, shown, code, head)
         answer = code.ask(
             build_prompt(shown, view, earlier),
-            system_prompt=SYSTEM_PROMPT,
+            system_prompt=SYSTEM_PROMPT + system,
             schema=ANSWER_SCHEMA,
             model=tools.model,
             max_budget_usd=CALL_BUDGET_USD,
@@ -207,7 +229,7 @@ def check(
 
 def _check_digest(
     base: LinkedIssues, shown: Shown, parts: Split, key: str, pointer: str, code: CodeReader,
-    tools: Tools, known: int,
+    tools: Tools, known: int, since: IssuesEarlier | None,
 ) -> LinkedIssues:  # fmt: skip
     """변경이 커서 diff를 묶음으로 나눈 PR을 견준다. 묶음마다의 요약을 모아 호출 하나에 diff 대신
     준다. 요약은 PR 설명 확인이 묶음을 읽으며 저장한 것을 쓰고, 없는 묶음만 읽는다. 읽지 못한 묶음의
@@ -223,10 +245,10 @@ def _check_digest(
                         model=tools.model)  # fmt: skip
     parts, changes = done.parts, done.results
     base = replace(base, batches=len(parts.batches))
-    earlier = _earlier(tools.store, pointer, shown, code, head)
+    earlier = since or _earlier(tools.store, pointer, shown, code, head)
     answer = code.ask(
         build_digest_prompt(shown, parts, changes, earlier),
-        system_prompt=DIGEST_SYSTEM_PROMPT,
+        system_prompt=DIGEST_SYSTEM_PROMPT + (SINCE_SYSTEM if since is not None else ""),
         schema=ANSWER_SCHEMA,
         model=tools.model,
         max_budget_usd=CALL_BUDGET_USD,

@@ -115,6 +115,9 @@ class Run(SQLModel, table=True):
     repo: str = Field(index=True)
     pr_number: int = Field(index=True)
     head_sha: str = Field(index=True)
+    # 미리 한 검사(DESIGN 4.15)면 head_sha는 PR에 없는 로컬 커밋이고 이것이 PR의 커밋이다. 이 열이
+    # 생기기 전의 줄은 NULL
+    pr_head: str | None = None
     kind: str
     source: str
     state: str  # RunState

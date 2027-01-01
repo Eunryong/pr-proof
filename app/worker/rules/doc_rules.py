@@ -54,6 +54,7 @@ from app.worker.rules.rule_docs_source_pure import (
     with_comparison,
 )
 from app.worker.rules.rule_reading_pure import apply_disabled
+from app.worker.rules.since_pure import narrowed
 from app.worker.rules.tool_choice_pure import choice_key
 from app.worker.sandbox import docker_cli
 from app.worker.sandbox.docker_cli import SandboxError
@@ -335,11 +336,14 @@ def judge(
     *,
     is_stale: Callable[[], bool] = lambda: False,
     command: PipelineTool | None = None,
+    before: DocRules | None = None,
+    since: str | None = None,
 ) -> Found:
     """모델 판단으로 내려온 규칙을 바뀐 hunk에 대해 본다 (4.5). 도구·검사기 다음, 테스트 전이다.
 
     앞서 모델이 찾은 위반은 버리고 처음부터 다시 판단한다. 저장된 쌍은 호출 없이 같은 답을 쓰므로
     `/fix`가 다시 돌려도 남은 쌍만 묻는다. command는 모델이 샌드박스에서 명령을 돌리는 함수다.
+    before는 지난번에 검사한 커밋의 결과이고 since는 그 뒤로 이 PR이 바꾼 것이다.
     """
     rules_ = [o.rule for o in found.outcomes if isinstance(o, RuleJudged)]
     if not rules_:
@@ -349,6 +353,7 @@ def judge(
         rules_, worktree, changes_diff.decode("utf-8", errors="replace"), store=rt.store,
         budget=rt.budget, model=rt.models.judge, read_code=rt.backend.reading, known=len(known),
         is_stale=is_stale, command=command,
+        narrow=None if since is None else narrowed(before, found, since),
     )  # fmt: skip
 
     def judged(o: RuleOutcome) -> RuleOutcome:
@@ -378,6 +383,8 @@ def judge_moved(
     rt: Runtime,
     *,
     is_stale: Callable[[], bool] = lambda: False,
+    before: DocRules | None = None,
+    since: str | None = None,
 ) -> Found:
     """PR 단위 확인이 넘긴 규칙(moved: {규칙 id: 까닭})만 바뀐 코드에서 모델이 판단한다. 이미 판단한
     다른 규칙은 그대로 둔다."""
@@ -385,7 +392,7 @@ def judge_moved(
         RuleJudged(o.rule, moved[o.rule.id], "none") for o in found.outcomes if o.rule.id in moved
     )
     done = judge(replace(found, outcomes=outcomes, violations=(), judge=None), worktree,
-                 changes_diff, rt, is_stale=is_stale)  # fmt: skip
+                 changes_diff, rt, is_stale=is_stale, before=before, since=since)  # fmt: skip
     judged = {o.rule.id: o for o in done.outcomes}
     return replace(
         found, outcomes=tuple(judged.get(o.rule.id, o) for o in found.outcomes),

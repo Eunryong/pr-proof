@@ -974,7 +974,8 @@ class PrDescription:
     못함, gap과 detail이 까닭). files·shown은 diff의 파일 수와 바뀐 내용을 다 보인 파일 수다.
     변경이 커서 묶음으로 나눠 견줬으면 batches가 그 수이고, left와 left_gaps가 읽지 않은 파일과 그
     까닭이다. missing_gap은 묶음은 봤지만 "설명에는 있는데 코드에 없음"을 보는 마지막 호출이 실패한
-    까닭이다. unanswered는 쓸 수 있는 답이 없는 PR 글의 문장이다."""
+    까닭이다. unanswered는 쓸 수 있는 답이 없는 PR 글의 문장이다. sentences는 이번에 본 PR 글의
+    문장 모두이고, carried는 그중 지난 커밋의 확인을 옮겨 온 문장의 번호다."""
 
     status: Status
     items: tuple[Mismatch, ...] = ()
@@ -991,6 +992,8 @@ class PrDescription:
     paths: tuple[str, ...] = ()  # 바뀐 파일
     missing_gap: Gap = ""
     unanswered: tuple[str, ...] = ()
+    sentences: tuple[str, ...] = ()
+    carried: tuple[int, ...] = ()
 
     @property
     def diff_cut(self) -> bool:

@@ -110,8 +110,11 @@ class Store:
     def is_stale(self, job: PRJob) -> bool:
         """이 작업의 커밋이 PR의 최신 head가 아니면 True. 기록이 없으면 낡지 않은 것으로 본다."""
         latest = self.redis.get(state_keys_pure.latest_head(job.repo, job.pr_number))
-        head = self.stands_for.get(job.head_sha or "", job.head_sha)
-        return latest is not None and latest.decode() != head
+        return latest is not None and latest.decode() != self.pr_head(job)
+
+    def pr_head(self, job: PRJob) -> str:
+        """이 작업이 보는 PR의 커밋. 미리 하는 검사면 로컬 커밋이 대신하는 커밋이다."""
+        return self.stands_for.get(job.head_sha or "", job.head_sha or "")
 
     def set_latest_head(self, repo: str, pr_number: int, head_sha: str) -> None:
         """웹훅 순서가 뒤집혀 낡은 head가 기록됐을 때 GitHub에서 확인한 값으로 바로잡는다."""
@@ -133,6 +136,7 @@ class Store:
             repo=job.repo,
             pr_number=job.pr_number,
             head_sha=job.head_sha or "",
+            pr_head=self.pr_head(job),
             kind=kind or job.kind,
             source=job.source,
             state="running",
@@ -182,6 +186,12 @@ class Store:
                 Approval.repo == repo, Approval.pr_number == pr_number
             )
             return set(session.exec(stmt))
+
+    def set_comment(self, run_id: int, comment_id: int | None) -> None:
+        """끝나지 않은 검사의 코멘트. 다음 묶음이 이어서 고친다."""
+        with Session(self.engine) as session:
+            session.get(Run, run_id).comment_id = comment_id
+            session.commit()
 
     def heartbeat(self, run_id: int) -> None:
         """runs 기록이 없는 작업(코멘트 수정, run_id 0)은 남길 줄이 없어 아무것도 하지 않는다."""
@@ -694,6 +704,33 @@ class Store:
                 .where(CallGrant.repo == repo, CallGrant.pr_number == pr_number)
             )
             return int(session.exec(stmt).one())
+
+    def finished_run(self, repo: str, pr_number: int, before: int) -> Run | None:
+        """before보다 먼저 시작해 끝까지 간 이 PR의 마지막 검사."""
+        with Session(self.engine) as session:
+            stmt = select(Run).where(
+                Run.repo == repo, Run.pr_number == pr_number, Run.kind == "update",
+                Run.state == "done", Run.id < before,
+            )  # fmt: skip
+            return session.exec(stmt.order_by(Run.id.desc())).first()
+
+    def comment_to_edit(
+        self, repo: str, pr_number: int, pr_head: str, comment_id: int | None
+    ) -> tuple[int | None, bool]:
+        """(고쳐 쓸 코멘트, 그것이 이 커밋의 끝난 결과인지). 앞 커밋의 끝난 결과는 그대로 두므로
+        새로 단다(None). comment_id는 이 PR의 마지막 결과 코멘트다."""
+        if comment_id is None:
+            return None, False
+        with Session(self.engine) as session:
+            stmt = select(Run).where(
+                Run.repo == repo, Run.pr_number == pr_number, Run.comment_id == comment_id,
+                Run.state == "done",
+            )  # fmt: skip
+            run = session.exec(stmt.order_by(Run.id.desc())).first()
+        if run is None:
+            return comment_id, False
+        same = (run.pr_head or run.head_sha) == pr_head
+        return (comment_id, True) if same else (None, False)
 
     def last_comment_id(self, repo: str, pr_number: int) -> int | None:
         """이 PR에 단 코멘트 ID. 없으면 GitHub에서 찾는다 (app/worker/git/github.py)."""

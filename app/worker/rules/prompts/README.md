@@ -16,8 +16,10 @@
 | PR 설명과 diff 견주기 | `pr_description.md` | `pr_description_pure.py` |
 | PR 설명과 diff 견주기 (큰 변경의 묶음 하나) | `pr_description.md` + `pr_description.batch.md` | `pr_description_batch_pure.py` |
 | PR 설명과 diff 견주기 (큰 변경의 요약 모으기) | `pr_description.md` + `pr_description.missing.md` | `pr_description_batch_pure.py` |
+| PR 설명과 diff 견주기 (새 커밋) | 위의 셋 + `pr_description.since.md` | `pr_description_since_pure.py` |
 | 연결된 이슈 확인 | `linked_issues.md` | `linked_issues_pure.py` |
 | 연결된 이슈 확인 (큰 변경의 요약으로) | `linked_issues.md` + `linked_issues.digest.md` | `linked_issues_pure.py` |
+| 연결된 이슈 확인 (새 커밋) | 위의 둘 + `linked_issues.since.md` | `linked_issues_pure.py` |
 | 큰 변경의 묶음 요약 | `diff_digest.md` | `diff_batches_pure.py` |
 | 실행 결과의 규칙 | `run_check.md` | `run_check_pure.py` |
 
@@ -27,7 +29,8 @@
 
 `pr_description.batch.md`, `pr_description.missing.md`, `linked_issues.digest.md`는 본문 뒤에 붙는 조각이고
 변경이 커서 diff를 묶음으로 나눌 때만 쓴다. `diff_digest.changes.md`(요약을 적는 법)는 `diff_digest.md`와
-`pr_description.batch.md`의 `{{changes}}` 자리에 들어간다.
+`pr_description.batch.md`의 `{{changes}}` 자리에 들어간다. `pr_description.since.md`와 `linked_issues.since.md`는
+지난 커밋 뒤로 바뀐 것만 줄 때 그 지시문의 맨 뒤에 붙는다.
 
 ## 고칠 때
 
