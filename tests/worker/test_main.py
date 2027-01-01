@@ -13,9 +13,10 @@ from app.shared.db_pure import Run
 from app.shared.job_pure import PRJob
 from app.shared.ops_alert_pure import TEXT
 from app.worker import flow_nodes, main, preflight, retry, update
-from app.worker.git.github import GitHubError
+from app.worker.git.github import GitHub, GitHubError
 from app.worker.git.lanes import Divided
 from app.worker.lang.python import DependencyInstallError
+from app.worker.report import report
 from app.worker.rules import doc_rules
 from app.worker.rules.doc_rules_pure import NoRuleDocs
 from app.worker.sandbox.docker_cli import SandboxError
@@ -199,6 +200,33 @@ def test_closing_a_checked_pr_leaves_its_result(env) -> None:
     assert _close(env) == "closed:0"
     assert bodies(env["gh"]) == before
     assert _states(env) == ["done"]
+
+
+def _status(env) -> tuple[str, str]:
+    """HEAD의 머지 화면에 보이는 상태."""
+    shown = env["gh"]._statuses_of(HEAD).splitlines()[0].split("\t")
+    return shown[0], shown[2]
+
+
+def test_closing_during_a_recheck_brings_the_result_back_to_the_status(env) -> None:
+    """결과가 있는 커밋을 다시 검사하는 동안에는 코멘트를 두고 상태만 바꾼다. 그때 머지되면 상태가
+    진행 중에 멈추지 않고 앞의 결과로 돌아간다. 상태를 단 워커와 닫는 워커는 다르다."""
+    use_runner(env, lambda *a, **k: PASSED)
+    main.handle(_payload(), env["deps"])
+    before, done = bodies(env["gh"]), _status(env)
+    assert done[0] == "success"
+    GitHub(env["gh"]).set_status("o/r", 1, HEAD, report.CHECKING)
+    assert _status(env)[0] == "pending"
+    assert _close(env) == "closed:0"
+    assert _status(env) == done and bodies(env["gh"]) == before
+
+
+def test_closing_before_any_result_ends_the_waiting_status(env) -> None:
+    gh = env["gh"]
+    gh.state = "closed"
+    GitHub(gh).set_status("o/r", 1, HEAD, report.QUEUED)
+    assert main.handle(_payload("close"), env["deps"]) == "closed:0"
+    assert _status(env) == ("error", "PR이 닫혀서 검사를 멈췄습니다")
 
 
 def test_closing_leaves_another_servers_comment(env) -> None:

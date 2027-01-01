@@ -115,6 +115,8 @@ class FakeGh:
         if method == "DELETE":
             self.deleted_branches.append(path.split("refs/heads/")[1])
             return ""
+        if (read := re.fullmatch(r"repos/o/r/commits/(\w+)/statuses", args[2])) is not None:
+            return self._statuses_of(read.group(1))
         if "--paginate" in args:
             return self.comments
         if "PATCH" in args:
@@ -135,6 +137,11 @@ class FakeGh:
             for i, r in enumerate(self.reviews.get(number, []), 1)
             if marker in r["body"]
         )
+
+    def _statuses_of(self, sha: str) -> str:
+        """그 커밋에 단 상태, 최근 것부터."""
+        sent = [json.loads(body) for a, body in self.calls if a[1] == f"repos/o/r/statuses/{sha}"]
+        return "".join(f"{s['state']}\tme\t{s['description']}\n" for s in reversed(sent))
 
     def kinds(self) -> list[str]:
         """원본 PR(#1)의 결과 코멘트에 대한 호출만."""

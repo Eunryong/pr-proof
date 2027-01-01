@@ -193,8 +193,36 @@ def test_a_fitted_plan_survives_edits_but_waits_for_the_merge(
         assert len(keys) == 1  # 같은 물음이라 모델에게 다시 묻지 않는다
 
 
-@pytest.mark.parametrize("data", [{}, {"change_needed": "예", "reason": "x"},
-                                  {"change_needed": True, "reason": " "}])  # fmt: skip
+def _check(what: str, command: str = "", problem: str = "", left_out: str = "") -> dict[str, str]:
+    return {"what": what, "command": command, "problem": problem, "left_out": left_out}
+
+
+@pytest.mark.parametrize(
+    ("checks", "missing"),
+    [
+        ([], ""),
+        ([_check("빌드", "npm run build"), _check("단위", "npm test")], ""),
+        ([_check("빌드", "npm run build"), _check("서버 pytest"), _check("화면 vitest")],
+         "서버 pytest, 화면 vitest"),
+        ([_check("단위", "npm test", problem="vitest를 설치하지 않음")], "단위"),
+        ([_check("실제 결제", left_out="비밀값이 있어야 함")], ""),
+        ([_check("단위", "  ")], "단위"),
+    ],
+)  # fmt: skip
+def test_a_check_that_nothing_runs_needs_another_environment(
+    checks: list[dict[str, str]], missing: str
+) -> None:
+    """무엇이 도는지는 모델이 하나씩 적고, 환경을 바꿀지는 그것에서 계산한다."""
+    needed, reason = changes_pure.parse({"checks": checks, "reason": "새 테스트를 더하지 않음"})
+    assert needed is bool(missing)
+    assert reason == "새 테스트를 더하지 않음" + (f" (돌지 않는 것: {missing})" if missing else "")
+
+
+@pytest.mark.parametrize("data", [
+    {}, {"checks": "없음", "reason": "x"}, {"checks": [], "reason": " "},
+    {"checks": ["단위"], "reason": "x"}, {"checks": [{"what": "단위"}], "reason": "x"},
+    {"checks": [_check(" ", "npm test")], "reason": "x"},
+])  # fmt: skip
 def test_an_answer_of_the_wrong_shape_is_refused(data: dict[str, object]) -> None:
     with pytest.raises(ValueError):
         changes_pure.parse(data)

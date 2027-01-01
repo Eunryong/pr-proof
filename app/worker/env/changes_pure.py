@@ -10,11 +10,23 @@ from app.worker.core.prompt_text_pure import load
 from app.worker.env.history_pure import HISTORY_DIR
 
 SYSTEM_PROMPT: Final = load(__file__, "changes", history_dir=HISTORY_DIR)
+_CHECK: Final = ("what", "command", "problem", "left_out")
 SCHEMA: Final[Mapping[str, object]] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["change_needed", "reason"],
-    "properties": {"change_needed": {"type": "boolean"}, "reason": {"type": "string"}},
+    "required": ["checks", "reason"],
+    "properties": {
+        "checks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": list(_CHECK),
+                "properties": {name: {"type": "string"} for name in _CHECK},
+            },
+        },
+        "reason": {"type": "string"},
+    },
 }
 PROMPT_VERSION: Final = prompt_version(SYSTEM_PROMPT, SCHEMA, "1")
 
@@ -24,7 +36,7 @@ def key(
     reads: Mapping[str, str], model: str,
 ) -> str:  # fmt: skip
     """처방, PR이 더하고 고치고 지운 파일의 목록, 처방이 기댄 파일의 내용이 같으면 같은 물음이다.
-    이미 바뀐 파일을 또 고친 커밋에서는 다시 묻지 않는다."""
+    PR이 이미 바꾼 파일을 또 고친 커밋에서는 다시 묻지 않는다."""
     asked = {"changes": [list(c) for c in changed], "recipe": recipe, "reads": dict(reads)}
     return model_cache_key("env", model, PROMPT_VERSION, asked)
 
@@ -45,8 +57,20 @@ def build_prompt(
 
 
 def parse(data: Mapping[str, object]) -> tuple[bool, str]:
-    """(환경을 바꿔야 하는지, 이유). 모양이 틀리면 ValueError."""
-    needed, reason = data.get("change_needed"), data.get("reason")
-    if not isinstance(needed, bool) or not isinstance(reason, str) or not reason.strip():
-        raise ValueError("change_needed와 reason이 있어야 함")
-    return needed, reason.strip()
+    """(환경을 바꿔야 하는지, 이유). PR의 코드에 있는 빌드와 테스트 중 처방이 돌리지 않고 일부러 뺀
+    이유도 없는 것이 하나라도 있으면 바꿔야 한다. 모양이 틀리면 ValueError."""
+    checks, reason = data.get("checks"), data.get("reason")
+    if not isinstance(checks, list) or not isinstance(reason, str) or not reason.strip():
+        raise ValueError("checks와 reason이 있어야 함")
+    missing = []
+    for check in checks:
+        if not isinstance(check, dict) or not all(isinstance(check.get(n), str) for n in _CHECK):
+            raise ValueError("checks의 줄마다 what, command, problem, left_out이 있어야 함")
+        what, command, problem, left_out = (check[n].strip() for n in _CHECK)
+        if not what:
+            raise ValueError("checks의 what이 비어 있음")
+        if not left_out and (problem or not command):
+            missing.append(what)
+    if not missing:
+        return False, reason.strip()
+    return True, f"{reason.strip()} (돌지 않는 것: {', '.join(missing)})"

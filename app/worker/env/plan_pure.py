@@ -404,8 +404,9 @@ def pr_change_note(plan_id: int | None, reason: str) -> str:
     """지금 처방이 PR이 바꾼 것에 맞지 않는다는 글."""
     now = "지금은 처방이 없다" if plan_id is None else f"저장한 처방 #{plan_id}이 직전 답이다"
     return (
-        f"{now}. PR이 바꾼 것을 보니 그것으로는 모자란다. PR의 코드가 모두 빌드되고 테스트되게 "
-        f"처방을 쓴다. 바꿀 까닭이 없는 층은 글자 그대로 둔다.\n모자란 것: {reason}"
+        f"{now}. PR의 코드를 보니 그것으로는 모자란다. PR의 코드가 모두 빌드되고 테스트되게 "
+        f"처방을 쓴다. PR 전부터 있던 것도 돌지 않으면 넣는다. "
+        f"바꿀 까닭이 없는 층은 글자 그대로 둔다.\n모자란 것: {reason}"
     )
 
 

@@ -670,7 +670,7 @@ def _tell_stopped(job: PRJob, deps: Deps, refs: PullRefs) -> None:
     deps.store.cancel_unfinished(job.repo, job.pr_number)
     found = deps.github.result_comment(job.repo, job.pr_number)
     if found is None:
-        return
+        return _end_status(job, deps, refs)
     owner, me = read_owner(found.marker), deps.github.server
     if owner is not None and me is not None and owner.server_id != me.id:
         return
@@ -682,6 +682,19 @@ def _tell_stopped(job: PRJob, deps: Deps, refs: PullRefs) -> None:
             job.repo, job.pr_number, stopped, found.id, head_sha=head_sha, search=False,
             status=report.closed_status(merged=refs.merged),
         )  # fmt: skip
+    _end_status(job, deps, refs, found.id)
+
+
+def _end_status(job: PRJob, deps: Deps, refs: PullRefs, comment_id: int | None = None) -> None:
+    """닫힌 PR의 마지막 커밋에 남은 진행 중 상태를 끝낸다. 결과가 있는 커밋을 다시 검사할 때는
+    코멘트를 두고 상태만 바꾸므로 코멘트로는 알 수 없다. 앞서 나온 결과가 있으면 그것으로
+    되돌린다."""
+    statuses = deps.github.statuses(job.repo, refs.head_sha)
+    if not statuses or statuses[0].state != "pending":
+        return
+    ended = next((s for s in statuses if s.state != "pending"), None)
+    status = ended or report.closed_status(merged=refs.merged)
+    deps.github.set_status(job.repo, job.pr_number, refs.head_sha, status, comment_id)
 
 
 def process_close(job: PRJob, deps: Deps) -> str:
