@@ -127,10 +127,12 @@ class Store:
     # --- SQLite ---
 
     def start_run(
-        self, job: PRJob, kind: str | None = None, *, author: Author | None = None
-    ) -> int:
+        self, job: PRJob, kind: str | None = None, *, author: Author | None = None,
+        base: str | None = None,
+    ) -> int:  # fmt: skip
         """kind는 기본으로 작업 종류. /fix 재개는 "fix"로 남긴다. author는 워커가 GitHub에서 읽은
-        PR 작성자이고, 작업에 실린 값과 함께 남긴다 (8.6)."""
+        PR 작성자이고, 작업에 실린 값과 함께 남긴다 (8.6). base는 합쳐 볼 대상 브랜치와 그 끝
+        (`db_pure.base_at`)이다."""
         now = _now()
         run = Run(
             repo=job.repo,
@@ -147,6 +149,7 @@ class Store:
             author_login=author.login if author else None,
             job_author_association=job.author_association,
             job_author_login=job.author_login,
+            base=base,
         )
         with Session(self.engine) as session:
             session.add(run)
@@ -186,6 +189,12 @@ class Store:
                 Approval.repo == repo, Approval.pr_number == pr_number
             )
             return set(session.exec(stmt))
+
+    def run_base(self, run_id: int) -> str | None:
+        """그 검사가 합쳐 보는 대상 브랜치와 그 끝 (`db_pure.base_at`)."""
+        with Session(self.engine) as session:
+            run = session.get(Run, run_id)
+            return run.base if run is not None else None
 
     def set_comment(self, run_id: int, comment_id: int | None) -> None:
         """끝나지 않은 검사의 코멘트. 다음 묶음이 이어서 고친다."""

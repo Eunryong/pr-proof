@@ -89,6 +89,10 @@ class FakeGh:
         review = re.fullmatch(r"repos/o/r/pulls/(\d+)/reviews", path or args[2])
         if review:
             return self._review(int(review.group(1)), method, args, stdin)
+        if "state=closed" in args or "repos/o/r/pulls?state=open&per_page=100" in args:
+            return ""  # 다른 PR이 없다
+        if "/git/ref/heads/" in path:
+            return f"{self.base}\n"
         if path.startswith("repos/o/r/pulls?"):
             branch = path.split("head=o:")[1]
             found = [

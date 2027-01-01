@@ -9,6 +9,7 @@ from typing import Any, Final
 
 from app.shared import notify, ops_alert_pure, state_keys_pure, version
 from app.shared.comment_pure import read_owner
+from app.shared.db_pure import base_at
 from app.shared.job_pure import PRJob
 from app.shared.other_server_pure import (
     DEFER_WAIT,
@@ -370,6 +371,21 @@ def _start_freed(job: PRJob, deps: Deps, found: Divided, *, merged: bool = False
             deps.push_next(_job_of(job.repo, pr), held=False)
 
 
+def _start_stacked(job: PRJob, deps: Deps, refs: PullRefs) -> None:
+    """닫힌 PR과 쌓여 있던 PR 중 결과가 달라질 것을 다시 검사한다 (4.15 "쌓인 PR"): 머지됐으면 그
+    브랜치를 대상으로 하는 PR, 머지되지 않았으면 그 PR까지 합쳐야 통과하던 아래의 PR."""
+    if refs.head_repo != job.repo:
+        return
+    for pr in deps.github.open_prs(job.repo):
+        on_top, below = pr.base_ref == refs.head_ref, pr.head_ref == refs.base_ref
+        if not (on_top if refs.merged else below) or pr.head_ref.startswith(BRANCH_PREFIX):
+            continue
+        runs = [r for r in deps.store.runs(job.repo, pr.number, pr.head_sha) if r.kind == "update"]
+        if runs and runs[-1].state == "done":
+            if refs.merged or runs[-1].test_status in ahead.BAD:
+                deps.push_next(_job_of(job.repo, pr), held=False)
+
+
 def run_admitted(
     job: PRJob, deps: Deps, refs: PullRefs, *, carry: bool = True, claim: bool = False
 ) -> str:
@@ -395,6 +411,7 @@ def run_admitted(
     try:
         found = github.result_comment(job.repo, job.pr_number) if looked else None
         verdict = other_server(job, deps, found, claim=claim)
+        tip = github.branch_tip(job.repo, refs.base_ref) if refs.base_ref else ""
     except retry.EnvironmentFailure:
         if final:
             store.release(job)  # 아직 runs 기록 전이다 (admit과 같다)
@@ -405,7 +422,7 @@ def run_admitted(
         store.finish_run(store.start_run(job, author=guard.author(refs)), state)
         return state
     run_id = (store.running_run(job) if resume else None) or store.start_run(
-        job, author=guard.author(refs)
+        job, author=guard.author(refs), base=base_at(refs.base_ref, tip) if tip else None
     )
     if looked:
         last_id = found.id if found is not None else None
@@ -695,6 +712,7 @@ def process_close(job: PRJob, deps: Deps) -> str:
             found = _lanes(job.repo, refs.base_ref, deps)
             _start_freed(job, deps, found, merged=refs.merged)
             _start_ahead(job, deps, found)
+            _start_stacked(job, deps, refs)
     except Exception:
         if final:
             deps.store.release(job)

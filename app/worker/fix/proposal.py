@@ -505,6 +505,10 @@ def open_feedback_proposal(
     )
 
 
+def _checked_by(tests: int) -> str:
+    return f"✅ 빌드와 테스트 {tests}개 통과" if tests else "✅ 빌드 통과, ⚠️ 실행된 테스트가 없음"
+
+
 def conflict_comment(conflict: Conflict, fix: ConflictFix, commit: str) -> str:
     """충돌 해결 커밋을 올린 뒤 원래 PR에 다는 코멘트 (4.12). 모델의 글은 코드 울타리 안에 둔다."""
     if not conflict.files:
@@ -518,7 +522,7 @@ def conflict_comment(conflict: Conflict, fix: ConflictFix, commit: str) -> str:
         f"커밋 {commit}",
         "",
         f"- 고친 파일: {files}",
-        f"- 올리기 전 빌드·테스트: ✅ 통과 (테스트 {fix.tests}개)",
+        f"- 올리기 전 확인: {_checked_by(fix.tests)}",
     ]
     if fix.cause:
         lines.append(f"- 합친 뒤 깨진 것도 고침: {inline_code(fix.cause, 500)}")
@@ -563,7 +567,7 @@ def test_fix_comment(fix: TestFix, commit: str) -> str:
         "",
         f"- 원인: {inline_code(fix.cause, 500)}",
         f"- 고친 파일: {files}",
-        f"- 고친 뒤 테스트: ✅ {fix.tests}개 통과 ({fix.attempts}번째 시도)",
+        f"- 고친 뒤 확인: {_checked_by(fix.tests)} ({fix.attempts}번째 시도)",
     ]
     fence = code_fence(fix.explanation)
     return "\n".join([*lines, "", f"{fence}text", fix.explanation, fence]) + "\n"

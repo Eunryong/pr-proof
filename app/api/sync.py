@@ -23,6 +23,7 @@ from app.shared import github_auth, state_keys_pure, version
 from app.shared import notify as macos
 from app.shared.comment_pure import command_in_comment
 from app.shared.config import PipelineConfig
+from app.shared.db_pure import base_at
 from app.shared.feedback_pure import feedback_in_comment
 from app.shared.job_pure import PRJob
 from app.shared.ops_alert_pure import Kind
@@ -52,6 +53,7 @@ def run_once(
     head_time: Callable[[str, str], str] = github.head_commit_time,
     list_comments: Callable[[str, int, str], list[github.PRComment]] = github.list_comments_since,
     list_feedback: Callable[[str, int], list[github.FeedbackItem]] = github.list_feedback,
+    branch_tip: Callable[[str, str], str] = github.branch_tip,
     auth_ok: Callable[[], bool] = github.auth_ok,
     auth_kind: Callable[[], Kind] = github_auth.alert_kind,
     now: datetime | None = None,
@@ -85,6 +87,7 @@ def run_once(
             job = PRJob(repo=repo, pr_number=number, kind="resolve", source="sync")
             if queue.enqueue(redis, job) == "queued":
                 result.enqueued.append((repo, number, "awaiting_resolve"))
+        tips: dict[str, str] = {}  # 대상 브랜치 → 이름과 지금 끝. 브랜치마다 한 번 조회한다
         # GitHub은 최신 PR부터 돌려준다. 먼저 열린 PR부터 넣어 큐가 PR이 들어온 순서를 따르게 한다
         for pr in sorted(prs, key=lambda p: p.number):
             if pr.head_ref.startswith(PIPELINE_BRANCH_PREFIX):
@@ -102,9 +105,15 @@ def run_once(
                     _unhandled_feedback(repo, pr, redis, history, result, list_feedback)
                 except github.GitHubReadError as e:
                     log.warning("동기화: %s#%s 코멘트 조회 실패: %s", repo, pr.number, e)
+            if pr.base_ref and pr.base_ref not in tips:
+                try:
+                    tips[pr.base_ref] = base_at(pr.base_ref, branch_tip(repo, pr.base_ref))
+                except github.GitHubReadError as e:
+                    log.warning("동기화: %s의 %s 조회 실패: %s", repo, pr.base_ref, e)
+                    tips[pr.base_ref] = ""
             reason = enqueue_reason(
                 runs, now, env_error_backoff=backoff, heartbeat_timeout=heartbeat_timeout,
-                pipeline_commit=pipeline_commit,
+                pipeline_commit=pipeline_commit, base=tips.get(pr.base_ref, ""),
             )  # fmt: skip
             if reason is None:
                 continue

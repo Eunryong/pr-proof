@@ -35,6 +35,7 @@ class History:
                     heartbeat_at=r.heartbeat_at,
                     finished_at=r.finished_at,
                     pipeline_commit=r.pipeline_commit,
+                    base=r.base,
                 )
                 for r in session.exec(stmt)
             ]

@@ -30,6 +30,11 @@ RunState = Literal[
 ProposalState = Literal["open", "merged", "superseded", "rejected", "closed_with_pr"]
 
 
+def base_at(base_ref: str, tip: str) -> str:
+    """대상 브랜치와 그 끝 커밋을 한 글로. `Run.base`에 남기고 동기화가 지금 것과 견준다."""
+    return f"{base_ref}@{tip}"
+
+
 class Proposal(SQLModel, table=True):
     """제안 PR (DESIGN.md F10). 머지 여부는 커밋 메시지가 아니라 이 번호로 GitHub에서 확인한다."""
 
@@ -133,6 +138,9 @@ class Run(SQLModel, table=True):
     stage_seconds: str | None = None
     # state가 waiting이면 먼저 머지되거나 닫혀야 하는 PR (DESIGN 4.15)
     waits_for: int | None = None
+    # 합쳐 본 대상 브랜치와 그 끝 커밋 `이름@커밋` (`base_at`, DESIGN 4.1). 대상이나 그 끝이 바뀌면
+    # 같은 커밋도 다시 검사한다. 이 열이 생기기 전의 줄과 미리 한 검사는 NULL
+    base: str | None = None
     # PR 작성자 (8.6). 판단에 쓴 값은 워커가 GitHub의 PR 조회에서 읽은 것이고, `job_` 쪽은 작업을
     # 만든 경로가 `PRJob`에 실은 기록용 값이다. 둘이 다르면 여기서 알 수 있다
     author_association: str | None = None

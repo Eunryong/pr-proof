@@ -26,6 +26,7 @@ from app.worker.fix.model_fix import FIX_CALL_BUDGET_USD, MAX_FILE_BYTES, file_h
 from app.worker.fix.model_fix_pure import Written, written_from_json, written_to_json
 from app.worker.fix.proposal_pure import SECRET_BLOCKED
 from app.worker.git import repo
+from app.worker.git.git_pure import TEMPORARY_AUTHOR
 from app.worker.model import mcp_pure
 from app.worker.model.loop import (
     HEAVY_AFTER_FAILURES,
@@ -49,7 +50,6 @@ from app.worker.store.call_budget_pure import Denied, PrScope
 from app.worker.store.state import Store
 
 MAX_COMMITS: Final = 30  # 한쪽마다 모델에게 보이는 커밋 수
-_TEMPORARY: Final = ("pr-proof", "pr-proof@localhost")
 
 log = logging.getLogger(__name__)
 
@@ -113,7 +113,7 @@ def _text_at(worktree: Path, commit: str, path: str) -> str:
 def merged_worktree(worktree: Path, head_sha: str, base_sha: str) -> Iterator[tuple[Path, str]]:
     """충돌 표시가 든 합친 코드의 worktree와 그 임시 커밋."""
     tree = repo.merge_tree(worktree, head_sha, base_sha).tree
-    sha = repo.commit_tree(worktree, tree, (head_sha, base_sha), "merge", _TEMPORARY)
+    sha = repo.commit_tree(worktree, tree, (head_sha, base_sha), "merge", TEMPORARY_AUTHOR)
     with repo.side_worktree(worktree, sha) as side:
         yield side, sha
 

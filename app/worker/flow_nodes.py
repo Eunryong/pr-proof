@@ -18,7 +18,8 @@ from langgraph.types import interrupt
 
 from app.shared.job_pure import PRJob
 from app.worker import records
-from app.worker.config.access_pure import is_trusted
+from app.worker.config.access_pure import Author, is_trusted
+from app.worker.core.diff_pure import same_changes
 from app.worker.env import cache_dir, default_limits, missing, use
 from app.worker.env.plan import EnvPlan, EnvUnplanned, plan_environment
 from app.worker.env.plan_pure import MAX_ROUNDS
@@ -72,7 +73,9 @@ from app.worker.flow_state import (
     progress,
     rag_switch,
 )
-from app.worker.git import repo
+from app.worker.git import repo, stack, stack_pure
+from app.worker.git.git_pure import TEMPORARY_AUTHOR
+from app.worker.git.lanes_pure import OpenPull
 from app.worker.lang import python
 from app.worker.model.model_backend import PipelineTool, fix_unavailable
 from app.worker.report import report
@@ -696,6 +699,7 @@ def render(ctx: FlowContext, state: FlowState) -> report.Result:
         issues=state.get("linked_issues"),
         env=use.view(ctx.store, state["test_run"].env),
         since=since.shown if since is not None else None,
+        landed=state.get("landed"),
     )
 
 
@@ -788,16 +792,19 @@ def find_conflict(ctx: FlowContext, state: FlowState) -> FlowState:
     refs = ctx.github.pr_refs(job.repo, job.pr_number)
     if not refs.base_ref:
         return {"conflict": None}
+    gone = None if ctx.predicted else stack.landed(ctx.github, job.repo, refs)
+    landed = (gone.number, gone.base_ref) if gone is not None else None
     found = conflict.find(ctx.worktree, job.head_sha, refs.base_ref)
     if found is None:
-        return {"conflict": None}
+        return {"conflict": None, "landed": landed}
     why = found.unsupported or fix_unavailable(ctx.backend)
     if refs.head_repo != job.repo:
         why = proposal.FORK_NO_PR
     if not why:
-        return {"conflict": found}
+        return {"conflict": found, "landed": landed}
     log.info("충돌을 풀지 않음 %s#%s: %s", job.repo, job.pr_number, why)
-    return {"conflict": found, "conflict_fix": ConflictFix("refused", found.files, why)}
+    refused = ConflictFix("refused", found.files, why)
+    return {"conflict": found, "conflict_fix": refused, "landed": landed}
 
 
 def fix_conflict(
@@ -879,10 +886,58 @@ def deliver_conflict(ctx: FlowContext, state: FlowState) -> FlowState:
     return out
 
 
-def fix_tests(ctx: FlowContext, state: FlowState, *, shell_for: ShellFn) -> FlowState:
+def _passes_with(
+    ctx: FlowContext, job: PRJob, env: EnvRef | None, pr: OpenPull, build_for: BuildFn
+) -> bool:
+    """대상 브랜치에 이 PR과 위에 쌓인 pr까지 합친 코드가 빌드와 테스트를 통과하는지."""
+    sha = repo.fetch_branch(ctx.worktree, pr.head_ref)
+    if not repo.is_ancestor(ctx.worktree, job.head_sha, sha):
+        merged = repo.merge_tree(ctx.worktree, sha, job.head_sha)
+        if merged.files or merged.problems:
+            return False
+        parents = (sha, job.head_sha)
+        sha = repo.commit_tree(ctx.worktree, merged.tree, parents, "merge", TEMPORARY_AUTHOR)
+    # 이 커밋을 돌리는 동안에도 이 PR의 head가 바뀌었는지를 본다
+    ctx.store.stands_for[sha] = ctx.store.pr_head(job)
+    with repo.side_worktree(ctx.worktree, sha) as side:
+        ctx.merged_on = (side, sha, base_tip(ctx, job))
+        try:
+            built = build_for(ctx, job.model_copy(update={"head_sha": sha}), env)
+            try:
+                run = built.test()
+            finally:
+                built.close()
+        finally:
+            ctx.merged_on = None
+    log.info("#%s까지 합친 코드: %s", pr.number, run.status)
+    return run.status in ("passed", "no_tests")
+
+
+def _passing_above(ctx: FlowContext, state: FlowState, build_for: BuildFn) -> int:
+    """위에 쌓인 PR 중 거기까지 합치면 통과하는 가장 가까운 것의 번호. 없으면 0. 환경 처방으로 도는
+    저장소만 합친 코드를 돌릴 수 있다."""
+    job = state["job"]
+    if not _commands(ctx, state.get("env")):
+        return 0
+    doc_runtime(ctx, state)  # 호출 상한은 합친 커밋이 아니라 이 PR의 커밋으로 센다
+    prs = ctx.github.open_prs(job.repo)
+    me = next((p for p in prs if p.number == job.pr_number), None)
+    for pr in stack_pure.above(prs, me.head_ref) if me is not None else ():
+        author = Author(pr.author_association, pr.author_login)
+        if not is_trusted(author, ctx.base.access) or ctx.store.is_stale(job):
+            return 0
+        fixing(ctx, state, f"위에 쌓인 #{pr.number}까지 합쳐 빌드와 테스트")
+        if _passes_with(ctx, job, state.get("env"), pr, build_for):
+            return pr.number
+    return 0
+
+
+def fix_tests(
+    ctx: FlowContext, state: FlowState, *, shell_for: ShellFn, build_for: BuildFn
+) -> FlowState:
     """실패한 빌드·테스트의 원인을 모델이 찾아 한 회차 고친다 (4.13). 다음은 빌드 node이고, 거기나
     테스트 node에서 또 실패하면 여기로 돌아온다. 회차마다의 실패와 원인이 상태와 `test_fix_tries`에
-    남는다."""
+    남는다. 빠진 것이 위에 쌓인 PR에 있으면 고치지 않는다. 사람이 `/fix`로 시키면 고친다."""
     job, env, work = state["job"], state.get("env"), state.get("test_work")
     ensure_checkout(ctx, job)
     if work is None:
@@ -893,6 +948,9 @@ def fix_tests(ctx: FlowContext, state: FlowState, *, shell_for: ShellFn) -> Flow
             failed = test_fix_pure.failed_names(run, format_test_line(run))
             return {"test_fix": TestFix("refused", failed, detail=why)}
         fresh_worktree(ctx, job)
+        if not state.get("tests_requested") and (n := _passing_above(ctx, state, build_for)):
+            failed = test_fix_pure.failed_names(run, format_test_line(run))
+            return {"test_fix": TestFix("stacked", failed, above=n)}
         base = fix_base(ctx, job, merge=bool(_commands(ctx, env)))
         code = open_fix_code(ctx, state, base=base, shell_for=shell_for)
         work = test_fix.start(
@@ -969,6 +1027,8 @@ def open_fix_code(
         if work is not None and work.patch:
             repo.apply_patch(worktree, work.patch.encode())
             scope.track_changes(worktree)  # 새로 만든 파일도 diff에 나온다
+            if not same_changes(repo.head_diff(worktree), work.patch):
+                raise RuntimeError("저장한 수정을 다시 적용한 코드가 저장한 것과 다름")
 
         def close() -> None:
             stack.close()

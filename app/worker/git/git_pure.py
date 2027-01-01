@@ -11,6 +11,7 @@ from typing import Final, Literal
 REGULAR_FILE_MODES: Final = frozenset({"100644", "100755"})
 MAX_FETCHED_ISSUES: Final = 10  # GitHub에서 받는 연결된 이슈 수 (다른 저장소의 이슈 포함)
 MAX_FETCHED_COMMENTS: Final = 50  # 이슈마다 받는 댓글 수 (최근 것부터)
+TEMPORARY_AUTHOR: Final = ("pr-proof", "pr-proof@localhost")  # 올리지 않는 임시 커밋의 작성자
 
 
 @dataclass(frozen=True)
