@@ -1,8 +1,8 @@
 """환경 처방을 PR이 바꾼 것에 맞춘다 (DESIGN 4.5 "PR에 맞추기").
 
-모델이 환경의 이력과 PR의 변경을 읽고 지금 처방으로 충분한지 정한다. 충분하지 않으면 처방을 고쳐
-PR의 코드에서 돌려 확인한다(`plan.plan_environment`의 pr). PR의 코드는 읽기 도구와 네트워크가 없는
-실행 단계에만 들어간다. 부르는 쪽이 믿는 작성자의 PR에만 부른다(위협 T40).
+모델이 PR의 코드에 있는 빌드와 테스트를 찾아 지금 처방이 모두 돌리는지 본다. 빠진 것이 있으면
+처방을 고쳐 PR의 코드에서 돌려 확인한다(`plan.plan_environment`의 pr). PR의 코드는 읽기 도구와
+네트워크가 없는 실행 단계에만 들어간다. 부르는 쪽이 믿는 작성자의 PR에만 부른다(위협 T40).
 """
 
 import json
@@ -100,7 +100,8 @@ def _ask(
     key = _key(store, worktree, plan_id, span[1], changed, model)
     if (entry := store.cached_result(key)) is not None:
         budget.record_hit(PrScope(), stage="env", tier="light", model=model)
-        return changes_pure.parse(json.loads(entry.result_json))
+        kept = json.loads(entry.result_json)
+        return kept["change_needed"], kept["reason"]
     call = budget.begin(PrScope(), stage="env", tier="light", model=model)
     if isinstance(call, Denied):
         raise _NotAnswered(call.reason)

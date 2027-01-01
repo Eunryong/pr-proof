@@ -6,14 +6,14 @@ import re
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, cast, get_args
 
 from app.shared import config, github_auth
 from app.shared.comment_pure import COMMENT_MARKER, REPLY_MARKER, result_marker
 from app.shared.feedback_pure import FEEDBACK_MARKER
 from app.shared.other_server_pure import Server
 from app.worker.git import git_pure
-from app.worker.git.git_pure import CommitStatus, Linked
+from app.worker.git.git_pure import CommitState, CommitStatus, Linked
 from app.worker.git.lanes_pure import OpenPull
 from app.worker.git.stack_pure import MergedPull
 
@@ -598,6 +598,29 @@ class GitHub:
             log.warning("커밋 상태를 달지 못함 %s#%s %s (토큰에 Commit statuses 쓰기 권한이 "
                         "있는지 확인): %s", repo, pr_number, sha[:7], e)  # fmt: skip
         self._statuses[repo, sha] = status
+
+    def statuses(self, repo: str, sha: str) -> list[CommitStatus]:
+        """이 계정이 커밋에 단 검사 상태, 최근 것부터. 읽지 못하면 빈 목록이다."""
+        jq = (
+            f'.[] | select(.context == "{STATUS_CONTEXT}") '
+            '| [.state, .creator.login, (.description // "")] | @tsv'
+        )
+        try:
+            out = self._run(
+                ["api", "--paginate", f"repos/{repo}/commits/{sha}/statuses", "--jq", jq], None
+            )
+        except GitHubError as e:
+            if not any(text in str(e) for text in _STATUS_REFUSED):
+                raise
+            return []
+        me, found = self.login(), []
+        for line in out.splitlines():
+            state, author, text = (line.split("\t") + ["", ""])[:3]
+            if author == me and state in get_args(CommitState):
+                found.append(CommitStatus(cast(CommitState, state), text))
+        if found:  # 다른 워커가 단 것이 이 객체가 단 것보다 새로울 수 있다
+            self._statuses[repo, sha] = found[0]
+        return found
 
     def _write_comment(
         self, repo: str, pr_number: int, body: str, comment_id: int | None, head_sha: str,

@@ -14,11 +14,14 @@ MAX_FETCHED_COMMENTS: Final = 50  # 이슈마다 받는 댓글 수 (최근 것�
 TEMPORARY_AUTHOR: Final = ("pr-proof", "pr-proof@localhost")  # 올리지 않는 임시 커밋의 작성자
 
 
+CommitState = Literal["pending", "success", "failure", "error"]
+
+
 @dataclass(frozen=True)
 class CommitStatus:
     """PR의 머지 화면에 보이는 커밋 상태. description은 그 옆에 보이는 글이다."""
 
-    state: Literal["pending", "success", "failure", "error"]
+    state: CommitState
     description: str
 
 
