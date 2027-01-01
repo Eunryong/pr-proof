@@ -380,3 +380,16 @@ def test_untrusted_text_cannot_leave_its_code_span() -> None:
     rule = config_rule(RuffConfig("pyproject.toml", "[tool.ruff]\n", "b" * 40))
     text = render_result(PASSED, HEAD, doc_rules=_found(RuleChecked(rule, REF), violations=(v,)))
     assert f"   - ``{nasty}:3`` `` `x` @team <b>bad</b> ``" in text
+
+
+@pytest.mark.parametrize(
+    ("run", "state"),
+    [
+        (TestRun(unplanned="환경을 정하지 못함"), "failure"),
+        (TestRun(unplanned="문서만 있음", nothing_to_run=True), "success"),
+        (pytest_run(124, None, timed_out=True), "failure"),
+        (pytest_run(137, None), "failure"),
+    ],
+)
+def test_what_did_not_run_is_not_shown_as_passed(run: TestRun, state: str) -> None:
+    assert report.render_result(run, "a" * 40).status.state == state

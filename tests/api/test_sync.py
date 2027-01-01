@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final
@@ -47,12 +48,13 @@ def _comment(cid: int, body: str, assoc: str = "MEMBER", at: str = "2026-11-17T1
     return PRComment(id=cid, author_association=assoc, created_at=at, body=body)
 
 
-def _sync(env, prs, now=None, comments=(), feedback=()):
+def _sync(env, prs, now=None, comments=(), feedback=(), tip=lambda repo, branch: ""):
     return sync.run_once(
         env["settings"], env["redis"], env["history"], list_prs=lambda repo: prs,
         head_time=lambda repo, sha: HEAD_TIME,
         list_comments=lambda repo, n, since: [c for c in comments if c.created_at >= since],
         list_feedback=lambda repo, n: list(feedback),
+        branch_tip=tip,
         now=now,
     )  # fmt: skip
 
@@ -489,3 +491,30 @@ def test_not_accepted_comment_is_not_awaiting_resolve(env) -> None:
     _handle(env, "review_comment", 1, verdict="rejected")
     _sync(env, [_pr()])
     assert _jobs(env, "resolve") == []
+
+
+def test_moved_target_branch_is_looked_up_once_and_queues_its_prs(env) -> None:
+    for number in (1, 2):
+        job = _job().model_copy(update={"pr_number": number})
+        run = env["store"].start_run(job, base="main@old")
+        env["store"].finish_run(run, "done", test_status="passed")
+    prs = [replace(_pr(n), base_ref="main") for n in (1, 2)]
+    asked: list[str] = []
+
+    def tip(repo: str, branch: str) -> str:
+        asked.append(branch)
+        return "new"
+
+    assert _sync(env, prs, tip=lambda *_: "old").enqueued == []
+    assert _sync(env, prs, tip=tip).enqueued == [("o/r", n, "base_moved") for n in (1, 2)]
+    assert asked == ["main"]
+
+
+def test_target_branch_that_cannot_be_read_queues_nothing(env) -> None:
+    run = env["store"].start_run(_job(), base="main@old")
+    env["store"].finish_run(run, "done", test_status="passed")
+
+    def broken(repo: str, branch: str) -> str:
+        raise GitHubReadError("끊김")
+
+    assert _sync(env, [replace(_pr(), base_ref="main")], tip=broken).enqueued == []

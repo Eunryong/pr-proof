@@ -11,6 +11,7 @@ from app.worker.core.diff_pure import (
     hunk_around,
     line_after,
     new_files,
+    same_changes,
     touches,
 )
 
@@ -336,3 +337,10 @@ def test_line_after_other_files_and_whole_file_changes() -> None:
         "diff --git a/y.py b/y.py\n--- a/y.py\n+++ b/y.py\n@@ -1 +1,2 @@\n-old\n+-- a/x.py\n++new\n"
     )
     assert line_after(tricky, "x.py", 3) == 3
+
+
+def test_same_changes_ignores_only_the_blob_hashes() -> None:
+    diff = "diff --git a/x b/x\nindex 11..22 100644\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
+    assert same_changes(diff, diff.replace("11..22", "1111..2222"))
+    assert not same_changes(diff, diff.replace("+b\n", "+c\n"))
+    assert not same_changes(diff, "")
