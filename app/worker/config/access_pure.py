@@ -139,7 +139,7 @@ def parse_access(text: str | None) -> tuple[AccessSettings, tuple[str, ...]]:
     if section is None:
         return AccessSettings(), ()
     if not isinstance(section, dict):
-        return AccessSettings(), ("`access`가 매핑이 아니라 기본값을 씀",)
+        return AccessSettings(), ("`access`가 매핑이 아니어서 기본값을 썼습니다.",)
     notes: list[str] = []
     trusted = _trusted(section.get("trusted"), notes)
     bots = _bots(section.get("bots"), notes)
@@ -148,7 +148,7 @@ def parse_access(text: str | None) -> tuple[AccessSettings, tuple[str, ...]]:
 
 def _strings(value: Any, key: str, notes: list[str]) -> list[str] | None:
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        notes.append(f"`access.{key}`가 문자열 목록이 아니라 기본값을 씀")
+        notes.append(f"`access.{key}`가 문자열 목록이 아니어서 기본값을 썼습니다.")
         return None
     return [v.strip() for v in value]
 
@@ -163,7 +163,9 @@ def _trusted(value: Any, notes: list[str]) -> frozenset[str]:
     # 값은 코멘트에 옮기지 않는다 (T10). 개수만 알린다
     unknown = [v for v in upper if v not in ASSOCIATIONS]
     if unknown:
-        notes.append(f"`access.trusted`의 GitHub이 쓰지 않는 값 {len(unknown)}개는 쓰지 않음")
+        notes.append(
+            f"`access.trusted`의 GitHub이 쓰지 않는 값 {len(unknown)}개는 쓰지 않았습니다."
+        )
     return frozenset(v for v in upper if v in ASSOCIATIONS)
 
 
@@ -177,7 +179,7 @@ def _bots(value: Any, notes: list[str]) -> frozenset[str]:
     if not_bots:
         notes.append(
             f"`access.bots`에는 `{BOT_SUFFIX}`로 끝나는 봇 계정만 적습니다. "
-            f"그렇지 않은 {len(not_bots)}개는 쓰지 않음"
+            f"그렇지 않은 {len(not_bots)}개는 쓰지 않았습니다."
         )
     return frozenset(v for v in items if _is_bot_login(v))
 

@@ -199,9 +199,9 @@ class _NoTools(ClaudeCliBackend):
 
 
 def test_fix_unavailable_names_what_the_backend_cannot_do() -> None:
-    assert fix_unavailable(_NoEdit()) == "모델 구현 claude-cli은 코드를 고치지 못한다"
+    assert fix_unavailable(_NoEdit()) == "모델 구현 claude-cli은 코드를 고치지 못합니다."
     assert fix_unavailable(_NoTools()) == (
-        "모델 구현 claude-cli은 고치는 동안 규칙 검사·테스트 도구를 주지 못한다"
+        "모델 구현 claude-cli은 고치는 동안 규칙 검사·테스트 도구를 주지 못합니다."
     )
 
 

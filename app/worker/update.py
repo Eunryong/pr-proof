@@ -253,7 +253,7 @@ def _promote(job: PRJob, deps: Deps, refs: PullRefs, found: Divided) -> bool:
         log.warning("미리 고친 커밋을 올리지 못해 다시 검사함 %s#%s: %s", name, number, e)
         return False
     deps.github.set_status(name, number, commit, report.QUEUED)
-    deps.github.reply(name, number, f"✅ 미리 고쳐 둔 것을 올림: 커밋 {commit}\n\n"
+    deps.github.reply(name, number, f"✅ 미리 고쳐 둔 내용을 커밋으로 올렸습니다: {commit}\n\n"
                       + "\n".join(f"- {n}" for n in state.notes))  # fmt: skip
     base_sha = deps.github.pr_refs(name, number).base_sha
     deps.push_next(job.model_copy(update={"head_sha": commit, "base_sha": base_sha}), held=False)

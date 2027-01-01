@@ -37,7 +37,7 @@ from app.worker.fix import (
     test_fix,
     test_fix_pure,
 )
-from app.worker.fix.conflict_pure import ConflictFix, merge_title
+from app.worker.fix.conflict_pure import ConflictFix
 from app.worker.fix.fix_decision_pure import SafetyNet, open_targets
 from app.worker.fix.model_fix_pure import Picked
 from app.worker.fix.proposal_pure import ProposalResult
@@ -301,7 +301,7 @@ def pr_check_rules(ctx: FlowContext, state: FlowState) -> FlowState:
     if not rules_:
         return {}
     ensure_checkout(ctx, job)
-    progress(ctx, job, "PR 단위 확인")
+    progress(ctx, job, "PR 전체에 걸린 규칙 확인")
     rt = doc_runtime(ctx, state)
     read = state.get("rules_read")
     scope = RulesetScope(read.key, len(read.rules)) if read is not None else RulesetScope("pr")
@@ -411,7 +411,7 @@ def plan_env(ctx: FlowContext, state: FlowState, *, builtin: BuiltinFn) -> FlowS
     job = state["job"]
     ensure_checkout(ctx, job)
     if failure := state.get("env_failure"):
-        fixing(ctx, state, "설치되지 않은 것이 있어 환경을 다시 만듦")
+        fixing(ctx, state, "빠진 패키지를 넣어 환경 다시 만들기")
         used = state.get("env_rounds", 0)
         env = state["env"]
         target = PrTarget(
@@ -614,7 +614,7 @@ def test(ctx: FlowContext, state: FlowState, *, build_for: BuildFn) -> FlowState
     doc = out.get("doc_rules", doc)
     if isinstance(doc, Found) and run_check_pure.run_rules(doc):
         # 실행 결과의 규칙은 테스트와 정적 검사의 결과를 보고 모델이 정한다 (4.5)
-        progress(ctx, job, "실행 결과의 규칙")
+        progress(ctx, job, "테스트 결과로 규칙 확인")
         runs = run_check.judge_runs(
             doc, run, doc_runtime(ctx, state),
             is_stale=lambda: ctx.store.is_stale(job),
@@ -897,7 +897,7 @@ def deliver_conflict(ctx: FlowContext, state: FlowState) -> FlowState:
     out: FlowState = {"proposals": proposals, "test_work": None}
     if result.commit:  # 나머지 검사는 올린 커밋에서 한다
         if not ctx.predicted:
-            progress(ctx, job, f"{merge_title(found)}: 커밋 {result.commit}. 그 커밋을 검사합니다")
+            progress(ctx, job, f"충돌을 푼 커밋 {result.commit} 검사")
         out["stopped"] = "pushed"
     return out
 
@@ -942,7 +942,7 @@ def _passing_above(ctx: FlowContext, state: FlowState, build_for: BuildFn) -> in
         author = Author(pr.author_association, pr.author_login)
         if not is_trusted(author, ctx.base.access) or ctx.store.is_stale(job):
             return 0
-        fixing(ctx, state, f"위에 쌓인 #{pr.number}까지 합쳐 빌드와 테스트")
+        fixing(ctx, state, f"뒤에 이어지는 #{pr.number}까지 합쳐 빌드와 테스트")
         if _passes_with(ctx, job, state.get("env"), pr, build_for):
             return pr.number
     return 0

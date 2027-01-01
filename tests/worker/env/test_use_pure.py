@@ -17,7 +17,7 @@ INPUTS = ("vcpkg.json", "ports/onnxruntime/portfile.cmake")
 
 def test_nothing_to_run_quotes_the_model_reason_in_a_code_span() -> None:
     text = unplanned_reason("nothing_to_run", "문서만 있음 @team `x`", rounds=1, last_round="")
-    assert text.startswith("모델이 base 커밋을 읽고 돌릴 빌드·테스트가 없다고 답함: ")
+    assert text.startswith("이 저장소에는 실행할 빌드나 테스트가 없습니다. 모델의 설명: ")
     assert text.endswith("`` 문서만 있음 @team `x` ``")  # 백틱이 든 글도 코드 스팬을 닫지 못한다
     assert "Python뿐" not in text
 
@@ -30,24 +30,24 @@ def test_unverified_names_the_rounds_and_the_last_failing_step() -> None:
         last_round="층 system 구움, base 실행 build_failed (build)",
     )
     assert text == (
-        "모델이 쓴 환경 처방이 base 커밋에서 3회 안에 통과하지 못함 "
-        "(마지막 회차: `층 system 구움, base 실행 build_failed (build)`)"
+        "테스트할 환경을 3번 만들어 봤지만 제대로 돌지 않았습니다. "
+        "마지막 결과: `층 system 구움, base 실행 build_failed (build)`"
     )
     assert "출력 끝" not in text  # 출력은 줄에 넣지 않는다
 
 
 def test_unverified_without_a_round_says_only_the_count() -> None:
     assert unplanned_reason("unverified", "", rounds=0, last_round="") == (
-        "모델이 쓴 환경 처방이 base 커밋에서 0회 안에 통과하지 못함"
+        "테스트할 환경을 만들지 못했습니다."
     )
 
 
 def test_cap_and_model_failure_say_what_stopped_the_plan() -> None:
     assert unplanned_reason("cap", "저장소당 하루 10회", rounds=0, last_round="") == (
-        "환경 처방을 정하는 모델 호출이 상한에 걸림 (저장소당 하루 10회)"
+        "테스트할 환경을 정하다 모델 호출 한도를 넘었습니다 (저장소당 하루 10회)."
     )
     failed = unplanned_reason("model_failed", "timeout: 600초", rounds=0, last_round="")
-    assert failed == "환경 처방을 정하는 모델 호출이 실패함: `timeout: 600초`"
+    assert failed == "테스트할 환경을 정하는 모델을 호출하다 오류가 났습니다: `timeout: 600초`"
 
 
 @pytest.mark.parametrize(
@@ -75,7 +75,8 @@ def test_head_inputs_are_baked_only_for_a_trusted_author(
 def test_ignored_inputs_are_named_only_when_the_author_was_not_trusted() -> None:
     ignored = EnvUse(1, inputs="base", changed_inputs=("vcpkg.json",))
     assert (
-        ignored_inputs_note(ignored) == "PR이 바꾼 `vcpkg.json`는 쓰지 않음 (신뢰된 작성자가 아님)"
+        ignored_inputs_note(ignored)
+        == "등록되지 않은 작성자의 PR이라, 바뀐 파일(`vcpkg.json`) 대신 원래 파일로 설치했습니다."
     )
     assert ignored_inputs_note(EnvUse(1, inputs="head", changed_inputs=("vcpkg.json",))) is None
     assert ignored_inputs_note(EnvUse(1)) is None
@@ -86,7 +87,8 @@ def test_a_failed_head_inputs_bake_is_unrunnable_with_the_step_and_output() -> N
     run = bake_failed_run(BakeFailed("deps", "deps.commands[1]", 1, "error: no port"), use)
     assert run.status == "unrunnable"
     assert run.unrunnable_reason == (
-        "PR이 바꾼 의존성 입력으로 환경을 준비하지 못함 (`deps.commands[1]`, 종료 코드 1)"
+        "이 PR에서 바뀐 패키지 목록으로는 설치가 되지 않습니다. "
+        "`deps.commands[1]` 단계가 종료 코드 1로 끝났습니다."
     )
     assert run.output == "error: no port" and run.env == use
 
@@ -96,7 +98,8 @@ def test_a_failed_base_bake_does_not_blame_the_pr() -> None:
                           EnvUse(1))  # fmt: skip
     assert run.status == "unrunnable"
     assert run.unrunnable_reason == (
-        "base에서 확인한 환경을 다시 준비하지 못함 (`system.commands[0]`, 시간 상한을 넘음)"
+        "테스트할 환경을 다시 만들지 못했습니다. "
+        "`system.commands[0]` 단계가 제한 시간을 넘었습니다."
     )
     unreadable = bake_failed_run(BakeFailed("deps", "deps.inputs", None, "없음"), EnvUse(1))
-    assert "입력을 읽지 못함" in unreadable.unrunnable_reason
+    assert "설치할 목록 파일을 읽지 못했습니다" in unreadable.unrunnable_reason

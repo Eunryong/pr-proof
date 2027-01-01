@@ -71,27 +71,30 @@ def unplanned_reason(kind: UnplannedKind, reason: str, *, rounds: int, last_roun
     회차의 요약(프로그램이 쓴 글이지만 단계 이름이 들어 있다)이다."""
     match kind:
         case "nothing_to_run":
-            return "모델이 base 커밋을 읽고 돌릴 빌드·테스트가 없다고 답함: " + inline_code(
-                reason, MAX_REASON_CHARS
-            )
+            said = inline_code(reason, MAX_REASON_CHARS)
+            return f"이 저장소에는 실행할 빌드나 테스트가 없습니다. 모델의 설명: {said}"
         case "unverified":
             last = inline_code(last_round, MAX_REASON_CHARS)
-            last = f" (마지막 회차: {last})" if last_round else ""
-            return f"모델이 쓴 환경 처방이 base 커밋에서 {rounds}회 안에 통과하지 못함{last}"
+            last = f" 마지막 결과: {last}" if last_round else ""
+            if not rounds:
+                return f"테스트할 환경을 만들지 못했습니다.{last}"
+            return f"테스트할 환경을 {rounds}번 만들어 봤지만 제대로 돌지 않았습니다.{last}"
         case "cap":
-            return f"환경 처방을 정하는 모델 호출이 상한에 걸림 ({reason})"
+            return f"테스트할 환경을 정하다 모델 호출 한도를 넘었습니다 ({reason})."
         case "model_failed":
-            return "환경 처방을 정하는 모델 호출이 실패함: " + inline_code(reason, MAX_REASON_CHARS)
+            said = inline_code(reason, MAX_REASON_CHARS)
+            return f"테스트할 환경을 정하는 모델을 호출하다 오류가 났습니다: {said}"
         case _:
             assert_never(kind)
 
 
 def not_fitted_reason(why: str) -> str:
-    return "테스트 환경을 이 PR에 맞추지 못함: " + inline_code(why, MAX_REASON_CHARS)
+    said = inline_code(why, MAX_REASON_CHARS)
+    return f"이 PR이 바꾼 내용을 모두 테스트할 환경을 만들지 못했습니다: {said}"
 
 
 def unreadable_reason(plan_id: int) -> str:
-    return f"저장한 환경 처방 #{plan_id}을 지금의 처방 검사로 읽지 못함"
+    return f"저장해 둔 테스트 환경(#{plan_id})을 읽지 못했습니다."
 
 
 def choose_inputs(
@@ -108,7 +111,7 @@ def ignored_inputs_note(use: EnvUse) -> str | None:
     if use.inputs == "head" or not use.changed_inputs:
         return None
     paths = ", ".join(inline_code(p, MAX_PATH_CHARS) for p in use.changed_inputs)
-    return f"PR이 바꾼 {paths}는 쓰지 않음 (신뢰된 작성자가 아님)"
+    return f"등록되지 않은 작성자의 PR이라, 바뀐 파일({paths}) 대신 원래 파일로 설치했습니다."
 
 
 def bake_failed_run(failed: BakeFailed, use: EnvUse) -> TestRun:
@@ -118,15 +121,15 @@ def bake_failed_run(failed: BakeFailed, use: EnvUse) -> TestRun:
     처방을 지금 다시 굽지 못한 것이다(받는 곳이 바뀜 등).
     """
     if failed.timed_out:
-        what = "시간 상한을 넘음"
+        what = "제한 시간을 넘었습니다"
     elif failed.exit_code is None:
-        what = "입력을 읽지 못함"
+        what = "설치할 목록 파일을 읽지 못했습니다"
     else:
-        what = f"종료 코드 {failed.exit_code}"
+        what = f"종료 코드 {failed.exit_code}로 끝났습니다"
     if use.inputs == "head":
-        source = "PR이 바꾼 의존성 입력으로 환경을 준비하지 못함"
+        source = "이 PR에서 바뀐 패키지 목록으로는 설치가 되지 않습니다"
     else:
-        source = "base에서 확인한 환경을 다시 준비하지 못함"
-    why = f"{source} ({inline_code(failed.step, MAX_PATH_CHARS)}, {what})"
+        source = "테스트할 환경을 다시 만들지 못했습니다"
+    why = f"{source}. {inline_code(failed.step, MAX_PATH_CHARS)} 단계가 {what}."
     step = StepRun(failed.step, failed.exit_code, output=failed.output_tail)
     return TestRun(test=step, verdict="unrunnable", unrunnable_why=why, env=use)

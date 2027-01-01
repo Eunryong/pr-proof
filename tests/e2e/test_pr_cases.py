@@ -227,7 +227,7 @@ def test_case_files_are_well_formed() -> None:
 def test_pr_flagged_reads_places_from_the_section() -> None:
     commits = ["a" * 40, "b" * 40]
     section = (
-        "1. 규칙 위반: `x`\n   - 커밋 `bbbbbbb` `update`\n   - PR 본문\n"
-        "2. 규칙 위반: `y`\n   - `a/b.py:3`\n"
+        "1. 규칙을 어겼습니다: `x`\n   - 커밋 `bbbbbbb` `update`\n   - PR 본문\n"
+        "2. 규칙을 어겼습니다: `y`\n   - `a/b.py:3`\n"
     )
     assert pr_flagged(section, commits) == ["commit:1", "pr_body"]

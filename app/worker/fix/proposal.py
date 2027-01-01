@@ -48,7 +48,9 @@ REVIEW_BODY: Final = (
     "모델이 바꾼 줄마다 규칙과 이유를 남겼습니다. 이유는 모델이 쓴 글이니 diff와 같이 확인해 "
     "주세요."
 )
-FORK_NO_PR: Final = "포크에서 온 PR이라 수정안 PR을 열 수 없음 (수정 내용은 결과 코멘트에)"
+FORK_NO_PR: Final = (
+    "포크에서 온 PR이라 수정안 PR을 열 수 없습니다. 고친 내용은 결과 코멘트에 적습니다."
+)
 
 log = logging.getLogger(__name__)
 
@@ -352,7 +354,7 @@ def open_model_proposal(
     if refs.head_repo != job.repo:
         return ProposalResult(reason=FORK_NO_PR)
     if refs.head_sha != job.head_sha:
-        return ProposalResult(reason="그 사이 새 커밋이 올라옴")
+        return ProposalResult(reason="그사이 새 커밋이 올라왔습니다.")
     secrets = list(pipeline_secrets() if secrets is None else secrets)
     blocker = proposal_pure.push_blocker(
         patch, fix.changed_files, secrets, [t.file for t in fix.generated if t.accepted]
@@ -469,7 +471,7 @@ def open_feedback_proposal(
     if refs.head_repo != job.repo:
         return ProposalResult(reason=FORK_NO_PR)
     if refs.head_sha != job.head_sha:
-        return ProposalResult(reason="그 사이 새 커밋이 올라옴")
+        return ProposalResult(reason="그사이 새 커밋이 올라왔습니다.")
     secrets = list(pipeline_secrets() if secrets is None else secrets)
     blocker = proposal_pure.push_blocker(
         patch, fix.changed_files, secrets, [t.file for t in fix.generated if t.accepted]
@@ -598,7 +600,7 @@ def _push_commit(
     if refs.head_repo != job.repo:
         return ProposalResult(reason=FORK_NO_PR)
     if refs.head_sha != job.head_sha:
-        return ProposalResult(reason="그 사이 새 커밋이 올라옴")
+        return ProposalResult(reason="그사이 새 커밋이 올라왔습니다.")
     secrets = list(pipeline_secrets() if secrets is None else secrets)
     kind = find_secret(patch, secrets) or find_secret_in_text(explanation, secrets)
     if kind is not None:
@@ -612,7 +614,7 @@ def _push_commit(
         repo.push_commit(worktree, commit, refs.head_ref)
     except repo.GitError as e:
         log.warning("커밋을 올리지 못함 %s#%s: %s", job.repo, job.pr_number, e)
-        return ProposalResult(reason="PR 브랜치에 커밋을 올리지 못함")
+        return ProposalResult(reason="GitHub이 커밋을 받지 않았습니다.")
     return ProposalResult(commit=commit)
 
 
@@ -685,7 +687,7 @@ def open_mechanical_proposal(
     if refs.head_repo != job.repo:
         return ProposalResult(reason=FORK_NO_PR)
     if refs.head_sha != job.head_sha:
-        return ProposalResult(reason="그 사이 새 커밋이 올라옴")
+        return ProposalResult(reason="그사이 새 커밋이 올라왔습니다.")
     blocker = proposal_pure.push_blocker(
         patch, fix.changed_files, pipeline_secrets() if secrets is None else secrets
     )

@@ -56,14 +56,14 @@ def push_blocker(
     찾는다.
     """
     if not files or not patch.strip():
-        return "바뀐 내용이 없음"
+        return "바뀐 내용이 없습니다."
     tests = frozenset(test_files)
     code_files = [f for f in files if f not in tests]
     if len(code_files) > MAX_FILES:
-        return f"바뀐 파일이 {len(code_files)}개로 상한({MAX_FILES}개)을 넘음"
+        return f"바뀐 파일이 {len(code_files)}개여서 한도({MAX_FILES}개)를 넘었습니다."
     lines = changed_line_count(patch, tests)
     if lines > MAX_CHANGED_LINES:
-        return f"바뀐 줄이 {lines}줄로 상한({MAX_CHANGED_LINES}줄)을 넘음"
+        return f"바뀐 줄이 {lines}줄이어서 한도({MAX_CHANGED_LINES}줄)를 넘었습니다."
     kind = find_secret(patch, literals)
     if kind is not None:
         return f"{SECRET_BLOCKED} ({kind})"

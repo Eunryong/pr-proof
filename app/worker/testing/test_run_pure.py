@@ -238,8 +238,8 @@ class TestRun:
         if self.status != "unrunnable":
             return None
         if self.memory_exceeded:
-            return "메모리 한도를 넘어 종료됨"
-        return self.unrunnable_why or "테스트 결과를 읽지 못함"
+            return "메모리 한도를 넘어 중간에 멈췄습니다."
+        return self.unrunnable_why or "테스트 결과를 읽지 못했습니다."
 
     @property
     def memory_exceeded(self) -> bool:

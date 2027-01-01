@@ -20,22 +20,30 @@ Lines = Mapping[str, frozenset[int]]  # 파일 → 줄 번호
 
 @dataclass(frozen=True)
 class Problem:
-    """결과 코멘트의 고칠 것 하나. key는 줄 번호와 개수를 뺀 글이고 같은 것인지 가리는 데 쓴다."""
+    """결과 코멘트의 고칠 것 하나. key는 같은 것인지 가리는 데 쓴다 (`problem`)."""
 
     key: str
     title: str
 
 
 _LINE_NO: Final = re.compile(r"(?<=:)\d+(?=`)")
-_COUNT: Final = re.compile(r" \d+개")
+# 글에서 PR과 저장소의 내용을 옮긴 부분: 코드로 적은 글과 이슈·PR의 번호
+_QUOTED: Final = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|#\d+")
+# 고칠 것이 하나뿐이라 확인의 이름만으로 같은 것인지 아는 확인
+_SINGLE: Final = frozenset({"충돌", "대상 브랜치", "테스트 환경"})
+_TESTED: Final = re.compile(r"(.*?)(빌드|테스트)")
 
 
 def problem(section: str, title: str) -> Problem:
-    """테스트는 실패한 테스트의 이름이 바뀌어도 같은 고칠 것이다."""
-    same = _LINE_NO.sub("", title)
+    """같은 것인지는 파이프라인이 쓴 글이 아니라 옮겨 적은 내용으로 가린다. 테스트는 실패한 테스트의
+    이름이 바뀌어도, 같은 묶음의 같은 단계면 같은 고칠 것이다."""
+    if section in _SINGLE:
+        return Problem(section, title)
     if section == "테스트":
-        same = _COUNT.sub("", same).partition(":")[0]
-    return Problem(f"{section}|{same}", title)
+        found = _TESTED.match(title)
+        return Problem(f"{section}|{found[0] if found else title}", title)
+    quoted = "|".join(m[0] for m in _QUOTED.finditer(_LINE_NO.sub("", title)))
+    return Problem(f"{section}|{quoted or title}", title)
 
 
 @dataclass(frozen=True)
@@ -88,6 +96,8 @@ class Compared:
 
 
 def compare(before: Sequence[Problem], now: Sequence[Problem]) -> Compared:
+    """저장한 before의 key는 다시 만든다. 저장한 뒤에 만드는 방법이 바뀌었을 수 있다."""
+    before = [problem(p.key.partition("|")[0], p.title) for p in before]
     old, keys = {p.key for p in before}, {p.key for p in now}
     new = tuple(i for i, p in enumerate(now) if p.key not in old)
     left = tuple(i for i, p in enumerate(now) if p.key in old)

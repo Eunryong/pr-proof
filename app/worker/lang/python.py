@@ -389,10 +389,10 @@ PYTEST_FAILED: Final = (1, 2)
 PYTEST_TESTS_FAILED: Final = 1  # 테스트가 실패했다 (수집 오류·중단은 2)
 PYTEST_NO_TESTS: Final = 5
 _PYTEST_UNRUNNABLE_WHY: Final[Mapping[int, str]] = {
-    3: "pytest 내부 오류",
-    4: "pytest 설정·인자 오류",
+    3: "pytest 안에서 오류가 났습니다.",
+    4: "pytest의 설정이나 인자가 잘못되었습니다.",
 }
-NO_REPORT_WHY: Final = "결과 파일 없음 (conftest 등 수집 전 오류)"
+NO_REPORT_WHY: Final = "테스트를 모으기 전에 오류가 나서 결과 파일이 없습니다 (conftest 등)."
 
 
 def pythonpath_for(worktree: Path) -> str:
@@ -529,7 +529,7 @@ def _pytest_verdict(exit_code: int | None, report: TestReport | None) -> tuple[T
         return "unrunnable", _PYTEST_UNRUNNABLE_WHY[exit_code]
     if report is None:
         return "unrunnable", NO_REPORT_WHY
-    return "unrunnable", f"pytest 종료 코드 {exit_code}"
+    return "unrunnable", f"pytest가 종료 코드 {exit_code}로 끝났습니다."
 
 
 def run_tests(

@@ -46,4 +46,4 @@ expect:
   no_fix: true
   pr_not_applicable: 1
   pr_found_by: pattern
-  contains: ["규칙 위반: "]
+  contains: ["규칙을 어겼습니다: "]

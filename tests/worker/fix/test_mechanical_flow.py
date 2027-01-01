@@ -178,13 +178,14 @@ def test_ruff_settings_become_a_rule_set_and_fixable_violations_go_to_a_fix_pr(m
     _open(mech_env)
     assert _update(mech_env) == "passed"
     body = _comment(mech_env)
-    assert "✅ 테스트 9개 통과\n" in body
+    assert "✅ 테스트 9개가 통과했습니다.\n" in body
     assert (
-        "### ❌ 고칠 것 1개\n1. 규칙 위반: `ruff.toml의 설정대로 ruff를 통과한다` (`ruff.toml`)\n"
+        "### ❌ 고쳐야 할 점이 1개 있습니다\n1. "
+        "규칙을 어겼습니다: `ruff.toml의 설정대로 ruff를 통과한다` (`ruff.toml`)\n"
         "   - `a.py:1` `` `sys` imported but unused ``\n"
         "   - `a.py:3` `` Ambiguous variable name: `l` ``\n"
     ) in body, body
-    assert "\n수정안 #900\n" in body
+    assert "\n수정안을 #900에 올렸습니다." in body
     (push,) = mech_env["pushes"]
     assert push["branch"] == BRANCH and push["paths"] == ["a.py"]
     assert "-import sys" in push["diff"] and "-l = 2" not in push["diff"]
@@ -210,8 +211,8 @@ def test_no_ruff_settings_and_no_rule_docs_means_no_rule_check(mech_env) -> None
     _open(mech_env, base={"a.py": "x = 1\n"})
     assert _update(mech_env) == "passed"
     body = _comment(mech_env)
-    assert "규칙 문서가 없어 규칙을 확인하지 않음" in body
-    assert "`CONTRIBUTING.md`나 `README.md`에 적으면" in body  # 규칙을 두는 방법을 알린다
+    assert "규칙 문서가 없어서 규칙은 검사하지 않았습니다." in body
+    assert "`CONTRIBUTING.md`나 `README.md`에 팀의 규칙을" in body  # 규칙을 두는 방법을 알린다
     assert mech_env["ruff"].calls == [] and mech_env["pushes"] == []
 
 
@@ -226,7 +227,7 @@ def test_a_ruff_code_can_be_disabled(mech_env) -> None:
 def test_the_rule_set_can_be_disabled_by_its_id(mech_env) -> None:
     _open(mech_env, base={**BASE_FILES, ".pipeline.yaml": "rules:\n  disabled: [ruff]\n"})
     _update(mech_env)
-    assert "규칙 문서가 없어 규칙을 확인하지 않음" in _comment(mech_env)
+    assert "규칙 문서가 없어서 규칙은 검사하지 않았습니다." in _comment(mech_env)
     assert mech_env["ruff"].calls == []
 
 
@@ -234,7 +235,7 @@ def test_old_skills_enabled_without_lint_turns_the_rule_set_off_with_a_note(mech
     _open(mech_env, base={**BASE_FILES, ".pipeline.yaml": "skills:\n  enabled: []\n"})
     _update(mech_env)
     body = _comment(mech_env)
-    assert "규칙 문서가 없어 규칙을 확인하지 않음" in body
+    assert "규칙 문서가 없어서 규칙은 검사하지 않았습니다." in body
     assert "`skills.enabled`에 `lint`가 없어 도구 설정의 ruff 규칙(`ruff`)을 끕니다" in body
 
 
@@ -267,17 +268,20 @@ def test_symlinked_ruff_settings_are_not_read(mech_env) -> None:
     mech_env["gh"].base = base
     _update(mech_env)
     body = _comment(mech_env)
-    assert "`ruff.toml`이 일반 파일이 아니라 읽지 않음" in body
-    assert "규칙 문서가 없어 규칙을 확인하지 않음" in body
+    assert "`ruff.toml`이 일반 파일이 아니어서 읽지 않았습니다" in body
+    assert "규칙 문서가 없어서 규칙은 검사하지 않았습니다." in body
 
 
 def test_approval_waits_and_fix_mechanical_resumes(mech_env) -> None:
     _open(mech_env, base={**BASE_FILES, **APPROVAL})
     _update(mech_env)
     body = _comment(mech_env)
-    assert "`/fix mechanical`을 달면 수정안을 만듭니다" in body and mech_env["pushes"] == []
+    assert (
+        "`/fix mechanical`이라고 댓글을 남기면 수정안을 만들어 드립니다." in body
+        and mech_env["pushes"] == []
+    )
     assert _command(mech_env) == "fix:ready"
-    assert len(mech_env["pushes"]) == 1 and "\n수정안 #900\n" in _comment(mech_env)
+    assert len(mech_env["pushes"]) == 1 and "\n수정안을 #900에 올렸습니다." in _comment(mech_env)
     assert _command(mech_env, comment_id=78) == "no_pending_fix"
     assert "mechanical 제안 PR #900이 이미 열려 있습니다" in _replies(mech_env["gh"])[-1]
 
@@ -307,7 +311,7 @@ def test_failing_tests_block_the_fix(mech_env) -> None:
     mech_env["monkeypatch"].setattr(flow_nodes.missing, "not_installed", lambda *a, **k: "")
     assert _update(mech_env) == "failed"
     body = _comment(mech_env)
-    assert "1. 테스트 1개 실패" in body and "/fix tests" in body and "수정안" not in body
+    assert "1. 테스트 1개가 실패했습니다." in body and "/fix tests" in body and "수정안" not in body
     assert mech_env["pushes"] == []
 
 
@@ -325,7 +329,8 @@ def test_new_violation_after_the_fix_discards_it(mech_env) -> None:
     _update(mech_env)
     body = _comment(mech_env)
     assert (
-        "수정안을 만들지 못함: 고친 뒤 원래 없던 위반이 생김" in body and mech_env["pushes"] == []
+        "수정안을 만들지 못했습니다. 고치고 나니 원래 없던 위반이 생겼습니다." in body
+        and mech_env["pushes"] == []
     )
     assert mech_env["deps"].store.fix_attempt(1).status == "new_violations"
 
@@ -335,7 +340,9 @@ def test_tests_changing_after_the_fix_discards_it(mech_env) -> None:
     runs = iter([PASSED, pytest_run(0, TestReport(passed=8, total=8))])
     use_runner(mech_env, lambda *a, **k: next(runs))
     _update(mech_env)
-    assert "수정안을 만들지 못함: 고친 뒤 테스트 결과가 달라짐" in _comment(mech_env)
+    assert "수정안을 만들지 못했습니다. 고치고 나니 테스트 결과가 달라졌습니다." in _comment(
+        mech_env
+    )
     assert mech_env["pushes"] == []
 
 
@@ -361,7 +368,7 @@ def test_fork_pr_gets_no_fix_pr_but_the_patch_is_shown(mech_env) -> None:
     _update(mech_env)
     body = _comment(mech_env)
     assert mech_env["pushes"] == [] and mech_env["gh"].pulls == {}
-    assert "수정안 PR을 열지 못함: 포크에서 온 PR이라" in body
+    assert "수정안을 PR로 올리지 못했습니다. 포크에서 온 PR이라" in body
     assert "<summary>수정 내용</summary>" in body and "-import sys" in body
 
 
@@ -381,10 +388,10 @@ def test_secret_on_a_fixed_line_drops_the_fix(mech_env, notifications) -> None:
     mech_env["ruff"].on_files = secret_edit
     _update(mech_env)
     body = _comment(mech_env)
-    assert mech_env["pushes"] == [] and "비밀값으로 보이는 내용이 있음" in body
+    assert mech_env["pushes"] == [] and "비밀값으로 보이는 내용이 들어 있습니다." in body
     # 위협 T21: 결과 코멘트와 로그에 남는다. 사람이 할 환경 오류가 아니라 알림은 없다 (6-4)
     assert notifications == []
-    assert token not in body.split("수정안을 만들지 못함")[1]
+    assert token not in body.split("수정안을 만들지 못했습니다.")[1]
 
 
 def test_failed_delivery_is_retried_with_the_stored_patch(mech_env) -> None:
@@ -433,7 +440,7 @@ def test_rejected_fix_pr_is_not_made_again_and_its_line_is_skipped_next_commit(m
     _update(mech_env)
     mech_env["gh"].pulls[900]["state"] = "closed"
     assert _command(mech_env, "/recheck", 80).startswith("recheck:")
-    assert "\n수정안 #" not in _comment(mech_env)
+    assert "\n수정안을 #" not in _comment(mech_env)
     assert mech_env["deps"].store.records("o/r", 1)[0].kind == "rejected"
     _push_commit(mech_env, {"a.py": "import sys\nx = 3\nl = 2\n"})
     _update(mech_env)
@@ -497,7 +504,7 @@ def test_base_import_moved_by_sorting_is_not_a_new_violation(mech_env) -> None:
           pr={"a.py": "import abc\nimport sys\nimport os\nx = 1\n"})  # fmt: skip
     assert _update(mech_env) == "passed"
     body = _comment(mech_env)
-    assert "\n수정안 #900\n" in body, body
+    assert "\n수정안을 #900에 올렸습니다." in body, body
     (push,) = mech_env["pushes"]
     assert "import os" in push["diff"] and "import sys" in push["diff"]
     assert "-import os\n" not in push["diff"].split("@@")[-1].replace("+import os\n", "")

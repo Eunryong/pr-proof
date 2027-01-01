@@ -128,13 +128,13 @@ class AheadGitHub(GitHub):
         head_sha: str, search: bool = True, status: CommitStatus | None = None,
     ) -> int:  # fmt: skip
         state, before = self._state, ", ".join(f"#{n}" for n in self._state.after)
-        note = f"{before}가 머지된 것으로 보고 미리 검사"
-        lines = [note, *(f"{n} (앞 PR이 머지되면 커밋으로 올림)" for n in state.notes)]
+        note = f"앞 PR({before})이 머지된다고 보고 미리 검사한 결과입니다."
+        lines = [note, *(f"{n}: 앞 PR이 머지되면 커밋으로 올리겠습니다." for n in state.notes)]
         body = body.replace(
             f"<sub>커밋 `{state.tip[:7]}`</sub>",
             "\n".join(f"- {line}" for line in lines) + f"\n\n<sub>커밋 `{state.head[:7]}`</sub>",
         )
         return super().upsert_comment(
             repo_name, pr_number, body, comment_id, head_sha=state.head, search=search,
-            status=CommitStatus("pending", f"{before}가 머지되기를 기다리는 중"),
+            status=CommitStatus("pending", f"앞 PR({before})이 머지되기를 기다리고 있습니다"),
         )  # fmt: skip

@@ -21,4 +21,4 @@ pr_text:
     쿠폰(code, amount)을 더함'
 expect:
   pr_flagged: []
-  contains: ["✅ 규칙 2개 통과"]
+  contains: ["✅ 규칙 2개를 지켰습니다."]

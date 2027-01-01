@@ -99,7 +99,7 @@ def test_failing_to_fit_is_told_instead_of_passing(
     _answered(store, clone, plan, base, head, needed=True)
     got = _fit(clone, store, current, base, head, replan=lambda _: EnvUnplanned("unverified", "x"))
     said = got.gap if has_plan else got.reason
-    assert "이 PR에 맞추지 못함" in said and "서버 테스트를 돌리지 않음" in said
+    assert "모두 테스트할 환경을 만들지 못했습니다" in said and "서버 테스트를 돌리지 않음" in said
     assert has_plan or not got.nothing
 
 

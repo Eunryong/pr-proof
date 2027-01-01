@@ -75,12 +75,22 @@ ONE: Final = TestReport(passed=1, total=1)
         (2, ONE, "failed", None),  # 수집 오류
         (5, TestReport(), "no_tests", None),
         (5, None, "no_tests", None),
-        (0, None, "unrunnable", "결과 파일 없음 (conftest 등 수집 전 오류)"),
-        (1, None, "unrunnable", "결과 파일 없음 (conftest 등 수집 전 오류)"),
-        (3, ONE, "unrunnable", "pytest 내부 오류"),
-        (4, ONE, "unrunnable", "pytest 설정·인자 오류"),
-        (137, None, "unrunnable", "메모리 한도를 넘어 종료됨"),
-        (139, ONE, "unrunnable", "pytest 종료 코드 139"),
+        (
+            0,
+            None,
+            "unrunnable",
+            "테스트를 모으기 전에 오류가 나서 결과 파일이 없습니다 (conftest 등).",
+        ),
+        (
+            1,
+            None,
+            "unrunnable",
+            "테스트를 모으기 전에 오류가 나서 결과 파일이 없습니다 (conftest 등).",
+        ),
+        (3, ONE, "unrunnable", "pytest 안에서 오류가 났습니다."),
+        (4, ONE, "unrunnable", "pytest의 설정이나 인자가 잘못되었습니다."),
+        (137, None, "unrunnable", "메모리 한도를 넘어 중간에 멈췄습니다."),
+        (139, ONE, "unrunnable", "pytest가 종료 코드 139로 끝났습니다."),
     ],
 )
 def test_pytest_exit_code_decides_the_test_step(

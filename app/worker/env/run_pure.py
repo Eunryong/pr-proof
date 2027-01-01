@@ -31,7 +31,7 @@ def judge_test(
             if cases is None:
                 return (
                     "unrunnable",
-                    f"결과 파일 {report_path}을 읽지 못함 (종료 코드 {exit_code})",
+                    f"결과 파일 {report_path}을 읽지 못했습니다 (종료 코드 {exit_code}).",
                     None,
                 )
             report = summarize(cases, files)
@@ -41,7 +41,7 @@ def judge_test(
                 return "failed", "", report
             if exit_code == 0:
                 return "passed", "", report
-            why = f"결과 파일에는 실패가 없는데 테스트 명령이 종료 코드 {exit_code}로 끝남"
+            why = f"결과 파일에는 실패가 없는데 테스트 명령이 종료 코드 {exit_code}로 끝났습니다."
             return "unrunnable", why, report
         case _:
             assert_never(kind)

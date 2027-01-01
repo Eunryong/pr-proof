@@ -68,8 +68,8 @@ log = logging.getLogger(__name__)
 MAX_ITEMS_PER_RUN: Final = 30
 MAX_COMMITS: Final = 30
 MAX_SOURCE_BYTES: Final = 1024 * 1024
-NEW_COMMIT: Final = "그 사이 새 커밋이 올라옴"
-FORK_NO_PR: Final = "포크에서 온 PR이라 수정안 PR을 열 수 없음"
+NEW_COMMIT: Final = "그사이 새 커밋이 올라왔습니다."
+FORK_NO_PR: Final = "포크에서 온 PR이라 수정안 PR을 열 수 없습니다."
 
 
 def collect(github: GitHub, store: Store, repo: str, pr_number: int, head_sha: str) -> list[Item]:

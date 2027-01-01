@@ -219,4 +219,4 @@ def test_a_target_that_was_already_merged_is_something_to_fix(env) -> None:
     job = PRJob(repo="o/r", pr_number=1, kind="update", source="sync", head_sha=env["gh"].head,
                 base_sha="b" * 40)  # fmt: skip
     update.process_update(job, env["deps"])
-    assert "1. 대상 브랜치를 바꿔야 함 (바꿀 곳: `main`)" in bodies(env["gh"])[-1]
+    assert "1. 이 PR의 대상 브랜치를 바꿔 주세요: `main`." in bodies(env["gh"])[-1]

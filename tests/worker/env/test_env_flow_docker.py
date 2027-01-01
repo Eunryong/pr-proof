@@ -138,7 +138,7 @@ def test_a_pr_that_breaks_the_build_shows_the_failing_step(flow_env, remote) -> 
     run = state["test_run"]
     assert run.status == "build_failed" and run.failed_build.name == "build"
     assert "src.txt:1: error: expected ok" in run.output
-    assert "1. 빌드 실패: `build`\n" in body
+    assert "1. 빌드가 실패했습니다: `build`\n" in body
     assert all(c.counted == 0 for c in _env_calls(flow_env))
 
 

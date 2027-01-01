@@ -183,9 +183,9 @@ def test_rules_case(case_path: Path, eval_repo: Path, deps_for, tmp_path: Path) 
     found = flagged(section)
     assert found == sorted(expect["violations"]), section
     assert not set(found) & set(expect.get("not_flagged", ())), section
-    assert ("규칙 위반: " in section) == bool(expect["violations"]), section
+    assert ("규칙을 어겼습니다: " in section) == bool(expect["violations"]), section
     if not expect["violations"]:
-        assert "✅ 규칙" in section or "관련 있는 규칙 없음" in section, section
+        assert "✅ 규칙" in section or "관련 있는 규칙이 없습니다" in section, section
     check_values(expect, final_values(deps, remote))
     for text in expect.get("contains", ()):
         assert text in section, (text, section)
@@ -226,12 +226,12 @@ def _check_fix(expect: dict, section: str, gh: FakeGh, remote: dict, deps: Deps)
             assert "수정안" not in section, section
             assert not [c for c in deps.store.model_calls(REPO, 1) if c.stage == "fix"]
         elif expect["fix"] == "budget":
-            assert "수정안을 만들지 못함: 모델 호출 상한" in section, section
+            assert "수정안을 만들지 못했습니다. 모델 호출 한도를 넘었습니다." in section, section
         else:
-            assert "⚠️ 수정안을 만들지 못함" in section, section
+            assert "수정안을 만들지 못했습니다." in section, section
         return
     ((number, pull),) = gh.pulls.items()
-    assert f"수정안 #{number}\n" in section, section
+    assert f"수정안을 #{number}에 올렸습니다." in section, section
     assert (pull["base"], pull["head"]) == ("feature", BRANCH)
     pushed = _git(remote["path"], "rev-parse", BRANCH)
     assert _git(remote["path"], "rev-parse", f"{pushed}^") == remote["head"]
@@ -266,7 +266,7 @@ def test_case_files_are_well_formed() -> None:
 
 def test_flagged_reads_locations_from_section() -> None:
     section = (
-        "1. 규칙 위반: `x`\n   - `a/b.py:3`\n   - ``a`b.py:4`` `` `m` ``\n   - 외 2개\n"
-        "2. 규칙 위반: `y`\n   - 커밋 `bbbbbbb` `wip:1`\n"
+        "1. 규칙을 어겼습니다: `x`\n   - `a/b.py:3`\n   - ``a`b.py:4`` `` `m` ``\n   - 외 2개\n"
+        "2. 규칙을 어겼습니다: `y`\n   - 커밋 `bbbbbbb` `wip:1`\n"
     )
     assert flagged(section) == ["a/b.py:3", "a`b.py:4"]
