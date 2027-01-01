@@ -10,6 +10,7 @@ import json
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -101,10 +102,11 @@ def view(store: Store, use: EnvUse | None) -> EnvView | None:
     """결과 코멘트의 환경 블록. 처방으로 돌리지 않았으면 None."""
     if use is None:
         return None
-    found = stored(store, use.plan_id)
-    if found is None or isinstance(found[0], Builtin):
+    found, entry = stored(store, use.plan_id), store.env_plan(use.plan_id)
+    if found is None or entry is None or isinstance(found[0], Builtin):
         return None
-    return EnvView(found[0], found[1], use)
+    day = entry.created_at.replace(tzinfo=UTC).astimezone().date()
+    return EnvView(found[0], found[1], day, use)
 
 
 def layers_for(
