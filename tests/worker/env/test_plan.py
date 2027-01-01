@@ -41,6 +41,7 @@ def _git(cwd: Path, *args: str) -> str:
 
 def _commit(clone: Path, files: dict[str, str]) -> str:
     for name, text in files.items():
+        (clone / name).parent.mkdir(parents=True, exist_ok=True)
         (clone / name).write_text(text)
     _git(clone, "add", "-A")
     _git(clone, "commit", "-q", "-m", "c")
@@ -99,7 +100,7 @@ def _plan(  # noqa: ANN202
                             bake_and_run=runs or _Runs(BAKE_FAILED))  # fmt: skip
 
 
-def _save(store: Store, clone: Path, base: str, **fields: str) -> int:
+def _save(store: Store, clone: Path, base: str, **fields: object) -> int:
     reads = {"Makefile": _git(clone, "rev-parse", f"{base}:Makefile")}
     entry = {"repo": "o/r", "model": "sonnet", "prompt_version": PROMPT_VERSION,
              "recipe_json": json.dumps(RECIPE), "reads_json": json.dumps(reads),

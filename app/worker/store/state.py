@@ -16,6 +16,7 @@ from app.shared.db_pure import (
     CallGrant,
     CheckerEntry,
     CommandRecord,
+    EnvHistoryEntry,
     EnvPlanEntry,
     EvalRun,
     Feedback,
@@ -428,6 +429,18 @@ class Store:
     def env_plan(self, plan_id: int) -> EnvPlanEntry | None:
         with Session(self.engine) as session:
             return session.get(EnvPlanEntry, plan_id)
+
+    def add_env_history(self, entry: EnvHistoryEntry) -> None:
+        entry.created_at = _now()
+        with Session(self.engine) as session:
+            session.add(entry)
+            session.commit()
+
+    def env_history(self, repo: str) -> list[EnvHistoryEntry]:
+        """그 저장소의 환경을 정하며 한 일, 오래된 것부터."""
+        with Session(self.engine) as session:
+            stmt = select(EnvHistoryEntry).where(EnvHistoryEntry.repo == repo)
+            return list(session.exec(stmt.order_by(EnvHistoryEntry.id)))
 
     # --- 수정 시도, 위반, 과거 기록 (fix_attempts, violations, records) ---
 

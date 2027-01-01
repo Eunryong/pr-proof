@@ -21,8 +21,9 @@ from app.worker import records
 from app.worker.config.access_pure import Author, is_trusted
 from app.worker.core.diff_pure import same_changes
 from app.worker.env import cache_dir, default_limits, missing, use
-from app.worker.env.plan import EnvPlan, EnvUnplanned, plan_environment
-from app.worker.env.plan_pure import MAX_ROUNDS
+from app.worker.env.changes import fit_to_pr
+from app.worker.env.plan import EnvPlan, EnvUnplanned, PrTarget, plan_environment
+from app.worker.env.plan_pure import MAX_ROUNDS, pr_failure_note
 from app.worker.env.recipe_pure import EnvRecipe
 from app.worker.env.use_pure import EnvPlanned, EnvRef
 from app.worker.fix import (
@@ -412,7 +413,12 @@ def plan_env(ctx: FlowContext, state: FlowState, *, builtin: BuiltinFn) -> FlowS
     if failure := state.get("env_failure"):
         fixing(ctx, state, "설치되지 않은 것이 있어 환경을 다시 만듦")
         used = state.get("env_rounds", 0)
-        plan = _plan(ctx, state, builtin, failure=tuple(failure), max_rounds=MAX_ROUNDS - used)
+        env = state["env"]
+        target = PrTarget(
+            job.pr_number, job.head_sha, env.plan_id,
+            pr_failure_note(env.plan_id, *failure),
+        )  # fmt: skip
+        plan = _plan(ctx, state, builtin, pr=target, max_rounds=MAX_ROUNDS - used)
         if isinstance(plan, EnvUnplanned):  # 회차를 다 썼다. 지금 환경에서 코드를 고치러 간다
             log.warning("환경을 다시 만들지 못함: %s", plan.reason)
             return {"env_rounds": MAX_ROUNDS}
@@ -456,16 +462,25 @@ def _not_installed(ctx: FlowContext, state: FlowState, run: TestRun) -> FlowStat
 
 
 def environment_for(ctx: FlowContext, state: FlowState, *, builtin: BuiltinFn) -> EnvRef:
-    """이 작업의 base를 돌릴 환경의 참조. 상태에 정해 둔 것이 있으면 그것이고, 정하지
-    못했던 것(호출 상한 등)은 다시 정한다."""
+    """이 작업을 돌릴 환경의 참조. base의 환경을 정하고, 믿는 작성자의 PR이면 PR이 바꾼 것에 맞춘다.
+    상태에 정해 둔 것이 있으면 그것이고, 정하지 못했던 것(호출 상한 등)은 다시 정한다."""
     if isinstance(known := state.get("env"), EnvPlanned):
         return known
-    return use.ref_of(_plan(ctx, state, builtin))
+    job, env = state["job"], use.ref_of(_plan(ctx, state, builtin))
+    if not is_trusted(ctx.author, ctx.base.access):  # PR의 글로 설치할 것을 정하지 않는다 (T40)
+        return env
+    rt = doc_runtime(ctx, state)
+    with keep_alive(ctx):
+        return fit_to_pr(
+            ctx.worktree, env, number=job.pr_number, base_sha=job.base_sha, head_sha=job.head_sha,
+            store=rt.store, budget=rt.budget, model=rt.models.env, read_code=rt.backend.reading,
+            replan=lambda target: _plan(ctx, state, builtin, pr=target),
+        )  # fmt: skip
 
 
 def _plan(
     ctx: FlowContext, state: FlowState, builtin: BuiltinFn, *,
-    failure: tuple[str, str] | None = None, max_rounds: int = MAX_ROUNDS,
+    pr: PrTarget | None = None, max_rounds: int = MAX_ROUNDS,
 ) -> EnvPlan:  # fmt: skip
     job, rt = state["job"], doc_runtime(ctx, state)
     # 같은 저장소의 PR이 나란히 오면 하나만 정하고 나머지는 저장된 답을 쓴다
@@ -475,7 +490,7 @@ def _plan(
             ctx.worktree, job.base_sha, store=rt.store, budget=rt.budget, model=rt.models.env,
             read_code=rt.backend.reading, limits=default_limits(), builtin=builtin,
             names=ctx.sandbox_names, cache=cache_dir(ctx.data_dir, job.repo),
-            failure=failure, max_rounds=max_rounds,
+            pr=pr, max_rounds=max_rounds,
         )  # fmt: skip
 
 
@@ -700,6 +715,7 @@ def render(ctx: FlowContext, state: FlowState) -> report.Result:
         env=use.view(ctx.store, state["test_run"].env),
         since=since.shown if since is not None else None,
         landed=state.get("landed"),
+        env_gap=env.gap if isinstance(env := state.get("env"), EnvPlanned) else "",
     )
 
 

@@ -160,7 +160,7 @@ def test_bake_feedback_names_the_layer_step_exit_code_and_output_tail() -> None:
 def test_run_feedback_shows_steps_counts_failed_tests_and_the_failing_output() -> None:
     run = TestRun(BUILT, _step("test", 8, output="t.one FAILED"), "failed", report=FAILED)
     text = p.run_feedback(run)
-    assert "base에서 돌린 결과: failed" in text
+    assert "돌린 결과: failed" in text
     assert "- configure: 종료 코드 0, 1.5초" in text and "- test: 종료 코드 8, 1.5초" in text
     assert "테스트: 전체 2, 통과 1, 실패 1" in text and "- 실패: t.one" in text
     assert text.endswith("test의 출력 끝:\nt.one FAILED")

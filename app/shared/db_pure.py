@@ -288,6 +288,25 @@ class EnvPlanEntry(SQLModel, table=True):
     reads_json: str  # {저장소 기준 경로: base에서의 git 객체 해시}
     base_run_json: str  # plan_pure.BaseRun (base에서 돌린 결과, base가 빨갛다는 모델의 까닭)
     created_at: datetime
+    # PR의 코드에 맞춰 고친 처방이면 그 PR. 기댄 경로에 그 PR이 바꾼 것이 들어 있어, 머지된 뒤의
+    # base에서만 그대로 다시 쓰인다
+    pr_number: int | None = None
+
+
+class EnvHistoryEntry(SQLModel, table=True):
+    """환경을 정하며 한 일 하나와 그 결과 (DESIGN.md 4.5 "환경의 이력"). 실패한 시도도 남긴다.
+    다음에 환경을 정하는 모델이 읽는다. 저장소의 글이 들어 있어 믿지 않는 자료다."""
+
+    __tablename__ = "env_history"
+
+    id: int | None = Field(default=None, primary_key=True)
+    repo: str = Field(index=True)
+    pr_number: int | None  # base의 환경을 정한 일이면 None
+    commit_sha: str  # 환경을 돌려 본 커밋
+    summary: str
+    detail: str  # 돌려 본 결과나 답의 이유
+    answer_json: str  # 그때 모델이 낸 답. 없으면 ""
+    created_at: datetime
 
 
 class FixAttempt(SQLModel, table=True):

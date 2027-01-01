@@ -393,3 +393,13 @@ def test_untrusted_text_cannot_leave_its_code_span() -> None:
 )
 def test_what_did_not_run_is_not_shown_as_passed(run: TestRun, state: str) -> None:
     assert report.render_result(run, "a" * 40).status.state == state
+
+
+def test_an_environment_that_does_not_cover_the_pr_is_a_failure() -> None:
+    shown = report.render_result(
+        TestRun(test=StepRun("t", 0), verdict="passed"),
+        "a" * 40,
+        env_gap="환경을 맞추지 못함",
+    )
+    assert shown.status.state == "failure" and "1. 환경을 맞추지 못함" in shown.body
+    assert "모두 통과했습니다" not in shown.body

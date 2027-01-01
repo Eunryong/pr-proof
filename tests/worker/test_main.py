@@ -249,9 +249,9 @@ def _fails_until_replanned(env, kind: str) -> list[object]:
     replanned: list[object] = []
     planned = flow_nodes.plan_environment
 
-    def plan(*args, failure=None, **kwargs):
-        if failure is not None:
-            replanned.append(failure)
+    def plan(*args, pr=None, **kwargs):
+        if pr is not None:
+            replanned.append(pr.note)
         return planned(*args, **kwargs)
 
     def install(*args, **kwargs):
@@ -268,8 +268,8 @@ def _fails_until_replanned(env, kind: str) -> list[object]:
 def test_resolution_failure_rebuilds_the_environment(env) -> None:
     replanned = _fails_until_replanned(env, "resolution")
     assert main.handle(_payload(), env["deps"]) == "passed"
-    ((why, output),) = replanned
-    assert why == "x가 없음" and "No matching distribution found for x" in output
+    (note,) = replanned
+    assert "x가 없음" in note and "No matching distribution found for x" in note
     assert "실행하지 못함" not in bodies(env["gh"])[-1]
 
 

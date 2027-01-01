@@ -15,6 +15,7 @@ from typing import Final, Literal, assert_never, get_args
 
 from app.worker.core.cache_key_pure import prompt_version, text_hash
 from app.worker.core.prompt_text_pure import load
+from app.worker.env.history_pure import HISTORY_DIR
 from app.worker.env.install_pure import BakeFailed
 from app.worker.env.recipe_pure import (
     BUILTIN_JSON,
@@ -156,6 +157,7 @@ SYSTEM_PROMPT: Final = load(
     overlay_dir=OVERLAY_DIR,
     out_dir=OUT_DIR,
     cache_dir=CACHE_DIR,
+    history_dir=HISTORY_DIR,
 )
 
 _STR: Final[Mapping[str, object]] = {"type": "string"}
@@ -210,12 +212,14 @@ ANSWER_SCHEMA: Final[Mapping[str, object]] = _object({
 
 
 def build_prompt(
-    round_no: int, root: Sequence[str], platform: Platform, previous: Previous | None
-) -> str:
+    round_no: int, root: Sequence[str], platform: Platform, previous: Previous | None, *,
+    events: int = 0, pr: int | None = None,
+) -> str:  # fmt: skip
     """표준 입력으로 넘기는 사용자 메시지. 경계 줄은 자료 전체의 해시로 표시한다.
 
     자료가 자기 해시를 담을 수는 없으므로, 파일 이름이나 빌드 출력이 경계 줄을 흉내 내어 블록을 닫을
-    수 없다. root는 base 루트의 항목이다(폴더는 끝에 /).
+    수 없다. root는 처방을 확인할 커밋의 루트의 항목이다(폴더는 끝에 /). events는 환경의 이력의
+    수이고, pr은 처방을 맞출 PR이다(없으면 base의 처방).
     """
     shown = [f"- {_escaped(name)}" for name in root[:MAX_ROOT_ENTRIES]]
     if len(root) > MAX_ROOT_ENTRIES:
@@ -226,8 +230,10 @@ def build_prompt(
         f"메모리 {platform.memory_gb:g}GB",
         f"시간 상한: 층 하나 {platform.install_timeout_s}초, "
         f"실행 단계 하나 {platform.step_timeout_s}초",
+        f"환경의 이력: {events}건",
+        f"확인할 코드: {'base 커밋' if pr is None else f'PR #{pr}'}",
         "",
-        "저장소 루트 (base 커밋):",
+        "저장소 루트:",
         *(shown or ["- (비어 있음)"]),
     ]
     if previous is not None:
@@ -259,7 +265,9 @@ _FRAME_PLATFORM: Final = Platform("aarch64", 1, 4.0, 3600, 600)
 PROMPT_VERSION: Final = prompt_version(
     SYSTEM_PROMPT,
     ANSWER_SCHEMA,
-    build_prompt(2, ("a",), _FRAME_PLATFORM, Previous({}, "f", may_choose_red=True, may_keep=True)),
+    build_prompt(
+        2, ("a",), _FRAME_PLATFORM, Previous({}, "f", may_choose_red=True, may_keep=True), pr=1
+    ),
 )
 
 
@@ -384,12 +392,20 @@ def failing_step(run: TestRun) -> StepRun | None:
 
 
 def pr_failure_note(plan_id: int, missing: str, output: str) -> str:
-    """base에서는 통과한 처방이 PR의 코드에서 설치되지 않은 것 때문에 실패했다는 글."""
+    """저장한 처방이 PR의 코드에서 설치되지 않은 것 때문에 실패했다는 글."""
     return (
         f"저장한 처방 #{plan_id}으로 PR의 코드를 돌렸더니 설치되지 않은 것 때문에 실패했다. 이것이 "
-        "설치되도록 처방을 고친다. 바꿀 까닭이 없는 층은 글자 그대로 둔다. PR이 더한 파일은 작업 "
-        f"폴더(base)에 없을 수 있다.\n설치되지 않은 것: {missing}\n"
-        f"PR에서 실패한 출력의 끝:\n{output}"
+        "설치되도록 처방을 고친다. 바꿀 까닭이 없는 층은 글자 그대로 둔다.\n"
+        f"설치되지 않은 것: {missing}\nPR에서 실패한 출력의 끝:\n{output}"
+    )
+
+
+def pr_change_note(plan_id: int | None, reason: str) -> str:
+    """지금 처방이 PR이 바꾼 것에 맞지 않는다는 글."""
+    now = "지금은 처방이 없다" if plan_id is None else f"저장한 처방 #{plan_id}이 직전 답이다"
+    return (
+        f"{now}. PR이 바꾼 것을 보니 그것으로는 모자란다. PR의 코드가 모두 빌드되고 테스트되게 "
+        f"처방을 쓴다. 바꿀 까닭이 없는 층은 글자 그대로 둔다.\n모자란 것: {reason}"
     )
 
 
@@ -404,12 +420,12 @@ def bake_feedback(failed: BakeFailed) -> str:
 
 
 def run_feedback(run: TestRun) -> str:
-    """base에서 돌린 결과. 단계마다 종료 코드와 시간, 테스트 수, 실패한 단계의 출력 끝. 묶음이
+    """돌린 결과. 단계마다 종료 코드와 시간, 테스트 수, 실패한 단계의 출력 끝. 묶음이
     여럿이면 묶음마다 적는다."""
     if run.units:
         parts = [f"묶음 {u.unit}\n{run_feedback(u)}" for u in run.units]
-        return "\n\n".join([f"base에서 돌린 결과: {run.status}", *parts])
-    lines = [f"base에서 돌린 결과: {run.status}"]
+        return "\n\n".join([f"돌린 결과: {run.status}", *parts])
+    lines = [f"돌린 결과: {run.status}"]
     for step in run.steps:
         notes = [n for n, on in (("시간 상한을 넘음", step.timed_out),
                                  ("메모리 한도로 종료됨", step.oom_killed)) if on]  # fmt: skip
@@ -495,7 +511,7 @@ def review_reasons(
     if plan.model != model:
         reasons.append(f"처방을 정하는 모델이 바뀌었다 ({plan.model} → {model})")
     changed = [p for p, sha in sorted(plan.reads.items())
-               if found.get(p) != sha and p not in install_inputs]  # fmt: skip
+               if found.get(p, "") != sha and p not in install_inputs]  # fmt: skip
     if changed:
         shown = ", ".join(p if p in found else f"{p} (없어짐)" for p in changed)
         reasons.append(f"처방이 기댄 파일이 바뀌었다: {shown}")
@@ -517,7 +533,7 @@ def is_fresh(
 ) -> bool:
     """저장한 처방을 지금 base에 다시 써도 되는지. blobs는 plan.reads의 경로 중 지금 base에 있는
     것 → git 객체 해시다. 모델과 프롬프트 판이 같고 모든 경로가 같은 객체여야 한다. 없어진 경로는
-    바뀐 것이다."""
+    바뀐 것이다. 해시가 빈 경로는 PR이 지운 파일이라 없어야 같다."""
     if plan.model != model or plan.prompt_version != prompt_version or not plan.reads:
         return False
-    return all(blobs.get(path) == sha for path, sha in plan.reads.items())
+    return all(blobs.get(path, "") == sha for path, sha in plan.reads.items())

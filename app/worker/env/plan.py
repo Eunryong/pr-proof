@@ -6,7 +6,12 @@ claude 구현은 Read·Grep·Glob, 8.4). 그리고 같은 커밋의 복사본이
 돌려 본다(`workbench.py`): 저장소의 글대로 설치하고 빌드·테스트해 보고, 된 방법을 처방으로 쓴다.
 읽을 파일은 모델이 스스로 찾는다. 프로그램이 "빌드 파일 이름"을 골라 주면 그것이 새 고정 목록이
 되고, 명령이 문서나 스크립트에만 적힌 저장소에서 명령을 놓친다.
-PR의 diff, 설명, 코멘트는 이 단계에 주지 않는다.
+base의 환경을 정할 때는 PR의 diff, 설명, 코멘트를 주지 않는다. 믿는 작성자의 PR에 맞출 때만(`pr`)
+모델이 PR의 코드를 읽고, 처방을 PR의 커밋에서 돌려 확인한다. 그때도 네트워크가 닿는 작업대에는
+base의 코드만 있다.
+
+회차마다 한 일과 결과는 실패한 것까지 `env_history`에 남기고, 다음에 환경을 정하는 모델이 읽는다
+(`history.py`).
 
 회차는 공용 틀(`model/loop.py`)의 write → verify다. write는 모델 호출 하나, verify는 처방 검사, 층
 굽기(`install.ensure_layers`), base에서 빌드·테스트(`run.run_recipe`)다. 확인한 처방은
@@ -25,10 +30,12 @@ PR의 diff, 설명, 코멘트는 이 단계에 주지 않는다.
 import json
 import logging
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from app.shared.db_pure import EnvPlanEntry
+from app.worker.env import history
 from app.worker.env.install import Limits, ensure_layers
 from app.worker.env.install_pure import BakeFailed
 from app.worker.env.plan_pure import (
@@ -60,7 +67,6 @@ from app.worker.env.plan_pure import (
     is_fresh,
     judge_run,
     plan_reads,
-    pr_failure_note,
     problems_feedback,
     read_answer,
     reads_problems,
@@ -109,6 +115,18 @@ class Round:
     number: int
     summary: str
     feedback: str = ""
+    answer: Mapping[str, object] | None = None  # 그 회차에 모델이 낸 답
+
+
+@dataclass(frozen=True)
+class PrTarget:
+    """처방을 맞출 PR. plan_id는 지금의 처방(없으면 None), note는 첫 회차에 보일, 처방을
+    고칠 이유다."""
+
+    number: int
+    head_sha: str
+    plan_id: int | None
+    note: str
 
 
 @dataclass(frozen=True)
@@ -148,7 +166,7 @@ def plan_environment(
     names: docker_cli.Names = docker_cli.DEFAULT_NAMES,
     bake_and_run: "BakeAndRun | None" = None,
     cache: Path | None = None,
-    failure: tuple[str, str] | None = None,
+    pr: PrTarget | None = None,
     max_rounds: int = MAX_ROUNDS,
 ) -> EnvPlan:
     """base_sha의 처방을 돌려준다. worktree는 그 저장소의 worktree(base의 side worktree를 여기서
@@ -156,32 +174,50 @@ def plan_environment(
     가장 최근 처방을 새 base에서 먼저 돌려 보고, 설치 입력 말고 바뀐 것이 있으면 모델이 다시
     본다. builtin은 그 폴더를 파이프라인의 Python 실행 방법으로 돌리는 함수다(모델이 처방 대신 고를
     수 있다). bake_and_run은 처방을 굽고 돌리는 함수다(기본은 docker로). cache는 의존성 층을 굽는
-    동안 붙일 저장소의 캐시 폴더다. failure는 저장한 처방이 PR의 코드에서
-    실패했을 때의 (설치되지 않은 것, 실패한 출력)이다. 있으면 저장한 것을 그대로 쓰지 않고 모델이
-    max_rounds회 안에 고친다.
+    동안 붙일 저장소의 캐시 폴더다. pr이 있으면 저장한 것을 그대로 쓰지 않고
+    모델이 pr.plan_id의 처방을 max_rounds회 안에 고치고, PR의 커밋에서 확인한다.
 
     docker나 네트워크가 실패하면 SandboxError, git이 실패하면 GitError를 올린다.
     """
+    planned = _planned(
+        worktree, base_sha, store=store, budget=budget, model=model, read_code=read_code,
+        limits=limits, builtin=builtin, names=names, bake_and_run=bake_and_run, cache=cache,
+        pr=pr, max_rounds=max_rounds,
+    )  # fmt: skip
+    for r in planned.rounds:
+        history.add(store, budget.repo, pr_number=pr.number if pr else None,
+                    commit_sha=pr.head_sha if pr else base_sha, summary=r.summary,
+                    detail=r.feedback, answer=r.answer)  # fmt: skip
+    return planned
+
+
+def _planned(
+    worktree: Path, base_sha: str, *, store: Store, budget: CallBudget, model: str,
+    read_code: ReadCode, limits: Limits, builtin: "Callable[[Path], TestRun]",
+    names: docker_cli.Names, bake_and_run: "BakeAndRun | None", cache: Path | None,
+    pr: PrTarget | None, max_rounds: int,
+) -> EnvPlan:  # fmt: skip
     scope = EnvScope(budget.repo)
-    saved = _saved(worktree, base_sha, store=store, repo_name=budget.repo, model=model)
-    if saved is not None and failure is None:
+    saved = None
+    if pr is None:
+        saved = _saved(worktree, base_sha, store=store, repo_name=budget.repo, model=model)
+    if saved is not None:
         budget.record_hit(scope, stage="env", tier="light", model=model)
         return saved
     run_recipe = bake_and_run or _docker_bake_and_run(limits, names, cache, builtin)
-    latest = _latest(store, budget.repo)
+    latest = _latest(store, worktree, base_sha, budget.repo) if pr is None else None
     if latest is None:
         denied = budget.decide(scope, "light")
         if isinstance(denied, Denied):
             return EnvUnplanned("cap", denied.reason)
     start: _Start | None = None
-    if latest is not None and failure is not None:
-        note = pr_failure_note(latest.plan_id, *failure)
-        previous = Previous(latest.raw, note, may_choose_red=False)
-        start = _Start(previous, None, Round(0, "PR에서 설치되지 않은 것이 있음", note),
-                       latest.plan_id)  # fmt: skip
-        denied = budget.decide(scope, "light")
-        if isinstance(denied, Denied):
-            return EnvUnplanned("cap", denied.reason, (start.round,))
+    current: EnvPlanEntry | None = None
+    if pr is not None:
+        current = store.env_plan(pr.plan_id) if pr.plan_id is not None else None
+        read = _read(current) if current is not None else None
+        previous = Previous(read.raw if read else None, pr.note, may_choose_red=False)
+        why = f"PR #{pr.number}에 맞게 고치러 감"
+        start = _Start(previous, None, Round(0, why, pr.note), pr.plan_id or 0)
     elif latest is not None:
         with repo.side_worktree(worktree, base_sha) as side:
             tried = _retry_latest(latest, side, base_sha, run_recipe, store=store,
@@ -194,7 +230,8 @@ def plan_environment(
         if isinstance(denied, Denied):
             unplanned = EnvUnplanned("cap", denied.reason, (start.round,))
             return _unreviewed(start, unplanned) if start.keepable is not None else unplanned
-    root = _root_listing(repo.base_root_entries(worktree, base_sha))
+    target = pr.head_sha if pr is not None else base_sha
+    root = _root_listing(repo.base_root_entries(worktree, target))
     platform = Platform(
         arch=docker_cli.run("info", "--format", "{{.Architecture}}").stdout.strip(),
         cpus=limits.cpus,
@@ -205,14 +242,25 @@ def plan_environment(
     # 회차마다 모델 호출 하나와 층 둘의 굽기, 실행 단계들이 있다
     round_s = THINKING_TIMEOUT_S + 4 * limits.install_timeout_s
     commands = ToolLimits(calls=MAX_COMMANDS, seconds=limits.install_timeout_s)
-    with (
-        repo.side_worktree(worktree, base_sha) as side,
-        open_workbench(side, limits, lifetime_s=MAX_ROUNDS * round_s, names=names) as bench,
-        read_code(side, command=bench.run, limits=commands) as ask,
-    ):
-        planner = _Planner(side, base_sha, ask, root, platform, store=store, budget=budget,
+    with ExitStack() as stack:
+        side = stack.enter_context(repo.side_worktree(worktree, target))
+        # 네트워크가 닿는 작업대에는 PR의 코드를 넣지 않는다
+        bench_side = side
+        if pr is not None:
+            bench_side = stack.enter_context(repo.side_worktree(worktree, base_sha))
+        bench = stack.enter_context(
+            open_workbench(bench_side, limits, lifetime_s=MAX_ROUNDS * round_s, names=names)
+        )
+        span = None
+        if pr is not None:
+            span = (repo.merge_base(worktree, base_sha, pr.head_sha), pr.head_sha)
+        events = history.lay_out(side, store, budget.repo, changes=span)
+        ask = stack.enter_context(read_code(side, command=bench.run, limits=commands))
+        repo.reset_worktree(side)  # 이력은 모델이 읽는 폴더에만 남긴다
+        planner = _Planner(side, target, ask, root, platform, store=store, budget=budget,
                            model=model, run_recipe=run_recipe, start=start,
-                           max_rounds=max_rounds)  # fmt: skip
+                           max_rounds=max_rounds, pr=pr, current=current,
+                           events=events, span=span)  # fmt: skip
         planned = planner.run()
     if (
         isinstance(planned, EnvUnplanned) and planned.kind != "nothing_to_run"
@@ -283,24 +331,35 @@ class _Start:
     keepable: "_Verified | None" = None
 
 
-def _latest(store: Store, repo_name: str) -> _Latest | None:
-    """그 저장소의 가장 최근 처방. 모델·프롬프트 판은 여기서 보지 않는다(`_retry_latest`가 본다)."""
+def _latest(store: Store, worktree: Path, base_sha: str, repo_name: str) -> _Latest | None:
+    """그 저장소의 가장 최근 처방. 모델·프롬프트 판은 여기서 보지 않는다(`_retry_latest`가 본다).
+    PR에 맞춘 처방은 기댄 파일이 base에 모두 있을 때만, 곧 머지된 뒤에만 본다."""
     for entry in store.env_plans(repo_name):
-        plan = stored_plan(
-            model=entry.model, prompt_version=entry.prompt_version, recipe_json=entry.recipe_json,
-            reads_json=entry.reads_json, base_run_json=entry.base_run_json,
-        )  # fmt: skip
-        if plan is None:
+        read = _read(entry)
+        if read is None:
             continue
-        recipe = validate(plan.recipe)
-        if isinstance(recipe, list):
-            continue
-        raw = (
-            {"kind": "python_builtin", "recipe": None} if plan.recipe == BUILTIN_JSON
-            else {"kind": "recipe", "recipe": recipe_json(recipe)}
-        ) | {"reads": list(plan.reads)}  # fmt: skip
-        return _Latest(entry.id, recipe, raw, plan)
+        if entry.pr_number is not None:
+            found = _blobs(worktree, base_sha, read.reads)
+            if any((path in found) != bool(sha) for path, sha in read.stored.reads.items()):
+                continue
+        return read
     return None
+
+
+def _read(entry: EnvPlanEntry) -> _Latest | None:
+    """저장한 한 줄. 깨졌거나 지금의 처방 검사를 지나지 못하면 None."""
+    plan = stored_plan(
+        model=entry.model, prompt_version=entry.prompt_version, recipe_json=entry.recipe_json,
+        reads_json=entry.reads_json, base_run_json=entry.base_run_json,
+    )  # fmt: skip
+    recipe = validate(plan.recipe) if plan is not None else []
+    if plan is None or isinstance(recipe, list):
+        return None
+    raw = (
+        {"kind": "python_builtin", "recipe": None} if plan.recipe == BUILTIN_JSON
+        else {"kind": "recipe", "recipe": recipe_json(recipe)}
+    ) | {"reads": list(plan.reads)}  # fmt: skip
+    return _Latest(entry.id, recipe, raw, plan)
 
 
 def _retry_latest(
@@ -353,11 +412,23 @@ def _retry_latest(
     return _Start(previous, choosable, Round(0, summary, note), latest.plan_id)
 
 
-def _saved(
-    worktree: Path, base_sha: str, *, store: Store, repo_name: str, model: str
+def saved_for_pr(
+    worktree: Path, head_sha: str, *, store: Store, repo_name: str, model: str
 ) -> EnvReady | None:
-    """그 저장소의 처방 중 최신부터, 모델·프롬프트 판이 같고 기댄 경로가 모두 그대로인 것."""
+    """PR에 맞춘 처방 중 그것이 기댄 파일이 이 커밋에 모두 그대로 있는 것. 같은 PR의 앞 커밋이나
+    아래에 쌓인 PR에서 맞춘 것이다."""
+    return _saved(worktree, head_sha, store=store, repo_name=repo_name, model=model, of_prs=True)
+
+
+def _saved(
+    worktree: Path, base_sha: str, *, store: Store, repo_name: str, model: str,
+    of_prs: bool = False,
+) -> EnvReady | None:  # fmt: skip
+    """그 저장소의 처방 중 최신부터, 모델·프롬프트 판이 같고 기댄 경로가 모두 그대로인 것. of_prs면
+    PR에 맞춘 것만 본다."""
     for entry in store.env_plans(repo_name):
+        if of_prs and entry.pr_number is None:
+            continue
         plan = stored_plan(
             model=entry.model, prompt_version=entry.prompt_version, recipe_json=entry.recipe_json,
             reads_json=entry.reads_json, base_run_json=entry.base_run_json,
@@ -408,8 +479,13 @@ class _Planner:
     def __init__(
         self, side: Path, base_sha: str, ask: AskModel, root: tuple[str, ...], platform: Platform,
         *, store: Store, budget: CallBudget, model: str, run_recipe: BakeAndRun,
-        start: _Start | None, max_rounds: int = MAX_ROUNDS,
+        start: _Start | None, max_rounds: int = MAX_ROUNDS, pr: PrTarget | None = None,
+        current: EnvPlanEntry | None = None, events: int = 0,
+        span: tuple[str, str] | None = None,
     ) -> None:  # fmt: skip
+        # pr이면 처방을 PR의 커밋(side, base_sha)에서 확인한다. current는 그때 고치던 처방이고,
+        # span은 PR의 (갈라진 커밋, head)다
+        self.pr, self.current, self.events, self.span = pr, current, events, span
         self.side, self.base_sha, self.ask = side, base_sha, ask
         self.root, self.platform = root, platform
         self.store, self.budget, self.model = store, budget, model
@@ -456,7 +532,14 @@ class _Planner:
         if isinstance(call, Denied):
             raise _Stop(EnvUnplanned("cap", call.reason))
         result = self.ask(
-            build_prompt(number, self.root, self.platform, self.previous),
+            build_prompt(
+                number,
+                self.root,
+                self.platform,
+                self.previous,
+                events=self.events,
+                pr=self.pr.number if self.pr is not None else None,
+            ),
             system_prompt=SYSTEM_PROMPT,
             schema=ANSWER_SCHEMA,
             model=self.model,
@@ -493,21 +576,22 @@ class _Planner:
         answer, raw = self.answers[state["artifact"]]
         match answer:
             case NothingToRun(reason=reason):
-                self.rounds.append(Round(number, f"돌릴 것이 없다고 답함: {reason}"))
+                self.rounds.append(Round(number, f"돌릴 것이 없다고 답함: {reason}", answer=raw))
                 return Verdict("drop", detail=reason)
             case BaseIsRed(reason=reason):
                 if self.choosable is None:
                     return self._retry(number, raw, "고를 수 없는 회차에 base_is_red를 고름",
                                        RED_NOT_ALLOWED, choosable=None)  # fmt: skip
                 self.ready = (self.choosable, reason)
-                self.rounds.append(Round(number, f"base가 빨갛다고 답함: {reason}"))
+                self.rounds.append(Round(number, f"base가 빨갛다고 답함: {reason}", answer=raw))
                 return Verdict("pass")
             case Keep(reason=reason):
                 if self.keepable is None:
                     return self._retry(number, raw, "고를 수 없는 회차에 keep을 고름",
                                        KEEP_NOT_ALLOWED, choosable=None)  # fmt: skip
                 self.ready = (self.keepable, "")
-                self.rounds.append(Round(number, f"저장한 처방을 그대로 두라고 답함: {reason}"))
+                said = f"저장한 처방을 그대로 두라고 답함: {reason}"
+                self.rounds.append(Round(number, said, answer=raw))
                 return Verdict("pass")
             case RecipeAnswer():
                 return self._try_recipe(number, answer, raw)
@@ -531,11 +615,16 @@ class _Planner:
         verified = _Verified(recipe, run, found)
         failing = failing_step(run) if not run.ok else None
         where = f" ({failing.name})" if failing is not None else ""
-        summary = f"base 실행 {run.status}{where}"
-        match judge_run(run, recipe):
+        at = f"PR #{self.pr.number}" if self.pr is not None else "base"
+        summary = f"{at} 실행 {run.status}{where}"
+        verdict = judge_run(run, recipe)
+        if self.pr is not None and verdict == "choose":
+            # PR의 코드 탓인지 빠진 설치 탓인지는 뒤의 빌드·테스트 단계가 가려 고친다 (4.13)
+            verdict = "proven"
+        match verdict:
             case "proven":
                 self.ready = (verified, "")
-                self.rounds.append(Round(number, summary))
+                self.rounds.append(Round(number, summary, answer=raw))
                 return Verdict("pass")
             case "choose":
                 return self._retry(number, raw, summary, run_feedback(run), choosable=verified)
@@ -554,18 +643,36 @@ class _Planner:
         choosable: _Verified | None,
     ) -> None:  # fmt: skip
         log.info("환경 처방 %d회차: %s", number, summary)
-        self.rounds.append(Round(number, summary, feedback))
+        self.rounds.append(Round(number, summary, feedback, answer))
         self.previous = Previous(answer, feedback, may_choose_red=choosable is not None,
                                  may_keep=self.keepable is not None)  # fmt: skip
         self.choosable = choosable
 
     def _save(self, verified: _Verified, base_is_red: str) -> EnvReady:
         base_run = base_run_of(verified.run, base_is_red)
+        reads = verified.reads
+        if self.pr is not None:
+            # base_run은 PR 전의 코드의 결과다. PR의 실행으로 바꾸지 않는다
+            before = _read(self.current) if self.current is not None else None
+            base_run = before.stored.base_run if before else BaseRun("no_tests", (), None)
+            reads = self._reads_of_pr(reads)
         plan_id = self.store.save_env_plan(EnvPlanEntry(
             repo=self.budget.repo, model=self.model, prompt_version=PROMPT_VERSION,
             recipe_json=json.dumps(recipe_json(verified.recipe), ensure_ascii=False),
-            reads_json=json.dumps(dict(verified.reads), sort_keys=True),
+            reads_json=json.dumps(dict(reads), sort_keys=True),
             base_run_json=base_run_to_json(base_run),
+            pr_number=self.pr.number if self.pr is not None else None,
         ))  # fmt: skip
-        return EnvReady(plan_id, verified.recipe, base_run, verified.reads, cached=False,
+        return EnvReady(plan_id, verified.recipe, base_run, reads, cached=False,
                         rounds=tuple(self.rounds))  # fmt: skip
+
+    def _reads_of_pr(self, reads: Mapping[str, str]) -> Mapping[str, str]:
+        """PR이 바꾼 파일이 하나라도 든 기댄 경로. 그래야 머지되기 전의 base에서 쓰이지 않는다.
+        모델이 하나도 적지 않았으면 PR이 바꾼 파일을 모두 더한다. 지운 파일은 빈 값이다."""
+        assert self.span is not None
+        changed = [p for _, p in repo.name_status(self.side, *self.span)]
+        before = _blobs(self.side, self.span[0], tuple(reads))
+        if any(before.get(path) != sha for path, sha in reads.items()):
+            return reads
+        now = _blobs(self.side, self.base_sha, changed)
+        return {**reads, **{path: now.get(path, "") for path in changed}}

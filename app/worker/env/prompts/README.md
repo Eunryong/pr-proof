@@ -6,6 +6,7 @@
 | 단계 | 파일 | 읽는 모듈 (`app/worker/env/`) |
 | --- | --- | --- |
 | 환경 처방 정하기 | `plan_env.md` | `plan_pure.py` |
+| 환경이 PR이 바꾼 것에 맞는지 정하기 | `changes.md` | `changes_pure.py` |
 | 바뀐 파일에 닿는 테스트 고르기 | `subset.md` | `subset_pure.py` |
 | 실패가 설치되지 않은 패키지 탓인지 정하기 | `missing.md` | `missing_pure.py` |
 

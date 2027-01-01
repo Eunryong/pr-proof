@@ -28,9 +28,11 @@ STATE_TYPES: Final = (
 
 @dataclass(frozen=True)
 class EnvPlanned:
-    """base에서 확인한 처방의 id. 처방 본문은 env_plans에서 다시 읽는다."""
+    """확인한 처방의 id. 처방 본문은 env_plans에서 다시 읽는다. gap은 이 처방을 PR이 바꾼 것에
+    맞추지 못했을 때 결과 코멘트에 적는 글이다."""
 
     plan_id: int
+    gap: str = ""
 
 
 @dataclass(frozen=True)
@@ -82,6 +84,10 @@ def unplanned_reason(kind: UnplannedKind, reason: str, *, rounds: int, last_roun
             return "환경 처방을 정하는 모델 호출이 실패함: " + inline_code(reason, MAX_REASON_CHARS)
         case _:
             assert_never(kind)
+
+
+def not_fitted_reason(why: str) -> str:
+    return "테스트 환경을 이 PR에 맞추지 못함: " + inline_code(why, MAX_REASON_CHARS)
 
 
 def unreadable_reason(plan_id: int) -> str:

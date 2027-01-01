@@ -115,7 +115,12 @@ QUEUED: Final = CommitStatus("pending", "검사 대기 중")
 FIXING: Final = CommitStatus("pending", "고치는 중")
 RETRYING: Final = CommitStatus("pending", "오류가 나서 잠시 뒤 다시 검사")
 NOT_CHECKED: Final = CommitStatus("error", "오류로 검사를 끝내지 못함")
-_BLOCKING: Final = ("테스트", "규칙", "대상 브랜치")  # 실패하면 커밋 상태도 실패인 확인
+_BLOCKING: Final = (
+    "테스트",
+    "규칙",
+    "대상 브랜치",
+    "테스트 환경",
+)  # 실패하면 커밋 상태도 실패인 확인
 FixState = Literal["running", "approval", "merged", "open", "rejected", "done"]
 
 
@@ -895,9 +900,11 @@ def render_result(
     env: EnvView | None = None,
     since: Shown | None = None,
     landed: tuple[int, str] | None = None,
+    env_gap: str = "",
 ) -> Result:
     """결과 코멘트와 커밋 상태. fixes는 묶음마다 수정했으면 그 결과, 아니면 대기나 진행 중이다.
-    since가 있으면 그 커밋의 검사와 견주어 달라진 것을 적는다."""
+    since가 있으면 그 커밋의 검사와 견주어 달라진 것을 적는다. env_gap은 환경을
+    PR에 맞추지 못한 이유다."""
     views = fixes or {}
     ran = run_lines(run, base.memory_gb if base else MEMORY_LIMIT_GB, env)
     skipped = skipped_lines(run)
@@ -912,6 +919,7 @@ def render_result(
         "테스트": test_fix if fixed else [*ran, *skipped, *environment, *test_fix],
         "규칙": rules, "PR 설명": said, "이슈": issue, "충돌": conflict,
         "대상 브랜치": landed_lines(landed),
+        "테스트 환경": [f"{FAILED} {env_gap}"] if env_gap else [],
         "설정": _config_lines(base),
     }  # fmt: skip
     blocks = {name: _blocks(lines) for name, lines in checks.items()}

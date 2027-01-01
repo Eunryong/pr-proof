@@ -631,11 +631,13 @@ def commit_patch(worktree: Path, sha: str) -> str:
     return _tree_git(worktree, *_DIFF, f"{sha}^", sha)
 
 
-def track_new(worktree: Path, paths: Sequence[str]) -> None:
+def track_new(worktree: Path, paths: Sequence[str], *, ignored: bool = False) -> None:
     """새 파일을 diff에 보이게 한다(`git add -N`). 내용은 인덱스에 넣지 않는다. 수정 작성이 만든
-    테스트 파일을 수정안 패치와 재검사의 바뀐 줄에 넣는 데 쓴다."""
+    테스트 파일을 수정안 패치와 재검사의 바뀐 줄에 넣는 데 쓴다. ignored면 저장소가 무시하는 이름도
+    넣는다."""
     if paths:
-        _tree_git(worktree, "add", "--intent-to-add", "--", *paths)
+        force = ("--force",) if ignored else ()
+        _tree_git(worktree, "add", "--intent-to-add", *force, "--", *paths)
 
 
 def untrack(worktree: Path, path: str) -> None:
@@ -732,6 +734,23 @@ def path_commits(worktree: Path, old: str, new: str, paths: Sequence[str], limit
         worktree, "log", f"--max-count={limit}", "--format=- %s%n%w(0,2,2)%b", f"{old}..{new}",
         "--", *paths,
     ).strip()  # fmt: skip
+
+
+def commit_log(worktree: Path, old: str, new: str) -> str:
+    """old..new의 커밋마다 제목과 바꾼 파일 (오래된 것부터). 작성자의 글이다."""
+    return _tree_git(
+        worktree, "-c", "core.quotePath=false", "log", "--reverse", "--name-status",
+        "--format=%n커밋 %h %s", f"{old}..{new}",
+    ).strip()  # fmt: skip
+
+
+def name_status(worktree: Path, old: str, new: str) -> tuple[tuple[str, str], ...]:
+    """두 커밋에서 다른 파일의 (A·M·D·T, 경로). 이름을 바꾼 것은 지움과 더함으로 나온다."""
+    listed = _tree_git(
+        worktree, "-c", "core.quotePath=false", "diff", "--name-status", "-z", "--no-renames",
+        old, new,
+    ).split("\0")  # fmt: skip
+    return tuple(zip(listed[0:-1:2], listed[1::2], strict=True))
 
 
 def write_changes_diff(worktree: Path, merge_base_sha: str, head_sha: str) -> Path:
