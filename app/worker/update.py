@@ -280,9 +280,12 @@ def _run_ahead(job: PRJob, deps: Deps, refs: PullRefs, target: ahead.Target) -> 
         local, author=guard.author(refs)
     )
     github = ahead.AheadGitHub(deps.github, job, state)
-    ctx = flow_context(replace(deps, github=github), run_id,
-                       store.last_comment_id(name, number), guard.author(refs))  # fmt: skip
-    ctx.predicted = True
+    comment_id, finished = store.comment_to_edit(
+        name, number, refs.head_sha, store.last_comment_id(name, number)
+    )
+    ctx = flow_context(replace(deps, github=github), run_id, comment_id, guard.author(refs))
+    ctx.predicted, ctx.keep_comment = True, finished
+    ctx.previous = graph.previous(local, ctx)
     try:
         result = graph.run_flow(local, ctx, retry=attempt > 1, resume=resume, staged=True)
     except Exception as e:
@@ -297,6 +300,7 @@ def _run_ahead(job: PRJob, deps: Deps, refs: PullRefs, target: ahead.Target) -> 
     stopped = result.get("stopped")
     if stopped == "next":
         store.heartbeat(run_id)
+        store.set_comment(run_id, ctx.comment_id)
     elif stopped == "pushed":
         store.finish_run(run_id, "cancelled", comment_id=ctx.comment_id)
         kind, made = next((k, p) for k, p in result["proposals"].items() if p.commit)
@@ -334,11 +338,18 @@ def _wait_for(job: PRJob, deps: Deps, refs: PullRefs, first: int) -> str:
     runs = store.runs(job.repo, job.pr_number, job.head_sha)
     if runs and runs[-1].state == WAITING and runs[-1].waits_for == first:
         return WAITING
-    comment_id = deps.github.upsert_comment(
-        job.repo, job.pr_number, report.render_waiting(job.head_sha, first),
-        found.id if found is not None else None, head_sha=job.head_sha, search=False,
-        status=report.waiting_status(first),
-    )  # fmt: skip
+    comment_id, finished = store.comment_to_edit(
+        job.repo, job.pr_number, job.head_sha, found.id if found is not None else None
+    )
+    if finished:
+        deps.github.set_status(
+            job.repo, job.pr_number, job.head_sha, report.waiting_status(first), comment_id
+        )
+    else:
+        comment_id = deps.github.upsert_comment(
+            job.repo, job.pr_number, report.render_waiting(job.head_sha, first), comment_id,
+            head_sha=job.head_sha, search=False, status=report.waiting_status(first),
+        )  # fmt: skip
     run_id = store.start_run(job, author=guard.author(refs))
     store.finish_run(run_id, WAITING, comment_id=comment_id, waits_for=first)
     return WAITING
@@ -396,17 +407,22 @@ def run_admitted(
     run_id = (store.running_run(job) if resume else None) or store.start_run(
         job, author=guard.author(refs)
     )
-    # 결과 코멘트를 방금 찾았으면 그것을 고치고, 없었으면 다시 찾지 않고 단다
     if looked:
-        comment_id = found.id if found is not None else None
+        last_id = found.id if found is not None else None
     else:
-        comment_id = store.last_comment_id(job.repo, job.pr_number)
+        last_id = store.last_comment_id(job.repo, job.pr_number)
+    comment_id, finished = store.comment_to_edit(job.repo, job.pr_number, job.head_sha, last_id)
+    fresh = looked or last_id is not None  # 코멘트가 있는지 다시 찾지 않는다
     ctx = flow_context(deps, run_id, comment_id, guard.author(refs))
     try:
-        if not resume:
+        if carry:
+            ctx.previous, ctx.keep_comment = graph.previous(job, ctx), finished
+        if resume or ctx.keep_comment:
+            pass  # 적어 둔 결과나 진행 글을 그대로 둔다
+        else:
             ctx.comment_id = github.upsert_comment(
                 job.repo, job.pr_number, report.render_progress(job.head_sha, "체크아웃"),
-                comment_id, head_sha=job.head_sha, search=not looked, status=report.CHECKING,
+                comment_id, head_sha=job.head_sha, search=not fresh, status=report.CHECKING,
             )  # fmt: skip
         # 이전 커밋의 열린 제안을 정리한다. 머지됐는지도 여기서 알게 된다 (루프 방지에 쓴다)
         proposal.refresh(store, github, job.repo, job.pr_number)
@@ -430,6 +446,7 @@ def run_admitted(
 
     if result.get("stopped") == "next":
         store.heartbeat(run_id)
+        store.set_comment(run_id, ctx.comment_id)
         deps.push_next(job, held=True)
         return NEXT
     if result.get("stopped"):

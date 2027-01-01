@@ -505,7 +505,7 @@ class GitHub:
             raise GitHubError(f"스레드 해결 실패: {repo} {thread_id}: {errors}")
 
     def result_comment(self, repo: str, pr_number: int) -> ResultComment | None:
-        """이 계정이 단, 파이프라인 표시가 있는 결과 코멘트의 ID와 첫 줄(표시).
+        """이 계정이 단, 파이프라인 표시가 있는 마지막 결과 코멘트의 ID와 첫 줄(표시).
 
         다른 계정의 코멘트는 보지 않는다. 표시는 누구나 흉내 낼 수 있어, 다른 사람의 글이 이 서버를
         양보하게 만들지 못하게 한다.
@@ -517,12 +517,12 @@ class GitHub:
         out = self._run(
             ["api", "--paginate", f"repos/{repo}/issues/{pr_number}/comments", "--jq", jq], None
         )
-        me = self.login()
+        me, last = self.login(), None
         for line in out.splitlines():
             comment_id, author, marker = (line.split("\t") + ["", ""])[:3]
             if author == me:
-                return ResultComment(int(comment_id), marker)
-        return None
+                last = ResultComment(int(comment_id), marker)
+        return last
 
     def find_comment(self, repo: str, pr_number: int) -> int | None:
         """이 계정이 단, 파이프라인 표시가 있는 코멘트의 ID."""

@@ -4,7 +4,7 @@
 
 ```mermaid
 flowchart TD
-    S([START]) --> checkout["checkout<br/>worktree, merge-base, base 설정"]
+    S([START]) --> checkout["checkout<br/>worktree, merge-base, base 설정,<br/>지난 검사 뒤로 바뀐 것"]
     checkout --> findc{"find_conflict<br/>대상 브랜치와 충돌?"}
     findc -->|"있음"| conf[["fix_conflict<br/>충돌한 파일만 고침 (모델)"]]
     findc -->|"없음 · 승인 필요"| load_rules

@@ -62,6 +62,10 @@ def unexpected_error(
 def _show(job: PRJob, ctx: graph.FlowContext, body: str, final: bool) -> None:
     status = report.NOT_CHECKED if final else report.RETRYING
     try:
+        if ctx.keep_comment:  # 이 커밋의 결과가 이미 있다. 상태만 바꾼다
+            head = ctx.store.pr_head(job)
+            ctx.github.set_status(job.repo, job.pr_number, head, status, ctx.comment_id)
+            return
         ctx.comment_id = ctx.github.upsert_comment(
             job.repo, job.pr_number, body, ctx.comment_id, head_sha=job.head_sha, status=status
         )

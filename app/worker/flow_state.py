@@ -61,12 +61,14 @@ from app.worker.rules import (
     linked_issues_pure,
     pr_check_pure,
     pr_description_pure,
+    since_pure,
 )
 from app.worker.rules.doc_rules import Runtime as DocRuntime
 from app.worker.rules.doc_rules_pure import DocRules, RuleOutcome, RulesRead
 from app.worker.rules.linked_issues_pure import LinkedIssues
 from app.worker.rules.pr_check_pure import PrChecks, PrFacts
 from app.worker.rules.pr_description_pure import PrDescription
+from app.worker.rules.since_pure import Since
 from app.worker.sandbox import docker_cli
 from app.worker.store import memory, rag_pure, rag_switch_pure
 from app.worker.store.budget import CallBudget
@@ -157,12 +159,15 @@ _STATE_TYPES: Final = (
     *pr_check_pure.STATE_TYPES,
     *pr_description_pure.STATE_TYPES,
     *linked_issues_pure.STATE_TYPES,
+    *since_pure.STATE_TYPES,
     *use_pure.STATE_TYPES,
 )
 
 
 class FlowState(TypedDict, total=False):
     job: PRJob
+    # 지난번에 검사한 커밋 (4.5 "새 커밋의 검사"). 처음 검사하거나 이어지지 않으면 None
+    since: Since | None
     rules_read: RulesRead  # 규칙 읽기 → 검사 방법 정하기 → 위반 찾기 사이에만 쓴다
     rule_checks: tuple[RuleOutcome, ...]
     checker_retrievals: tuple[Retrieval, ...]  # 검사기 작성에 넣은 과거 기록 (Found로 옮긴다)
@@ -222,6 +227,15 @@ class FixCode:
     close: Callable[[], None]
 
 
+@dataclass(frozen=True)
+class Previous:
+    """이 PR에서 마지막으로 끝까지 간 검사: PR의 커밋, 그 검사가 본 커밋, 그래프 상태."""
+
+    sha: str
+    commit: str
+    values: FlowState
+
+
 @dataclass
 class FlowContext:
     store: Store
@@ -237,6 +251,9 @@ class FlowContext:
     stack: ExitStack = field(default_factory=ExitStack)
     worktree: Path | None = None
     merge_base: str | None = None  # PR이 바꾼 줄을 셀 기준 (repo.Checkout.merge_base)
+    previous: Previous | None = None  # 이번 검사가 견줄 지난 검사. 처음부터 볼 때는 None
+    # 이 커밋의 끝난 결과가 이미 코멘트에 있다. 다시 검사하는 동안 진행 글로 덮지 않는다
+    keep_comment: bool = False
     base: BaseConfig | None = None
     # 의존성 설치가 실패해도(그래프 밖 예외) 코멘트에 규칙 결과를 쓰려고 여기에도 둔다
     doc_rules: DocRules | None = None
@@ -342,8 +359,11 @@ def open_checkpointer(data_dir: Path, stack: ExitStack) -> SqliteSaver:
 
 def enter_checkout(ctx: FlowContext, job: PRJob) -> None:
     co = ctx.stack.enter_context(
-        repo.checkout(ctx.data_dir, job.repo, job.pr_number, job.head_sha, job.base_sha)
-    )
+        repo.checkout(
+            ctx.data_dir, job.repo, job.pr_number, job.head_sha, job.base_sha,
+            base_ref=ctx.github.pr_refs(job.repo, job.pr_number).base_ref,
+        )
+    )  # fmt: skip
     ctx.worktree = co.path
     ctx.merge_base = co.merge_base
     ctx.dirty = False
@@ -371,6 +391,11 @@ def fresh_worktree(ctx: FlowContext, job: PRJob) -> None:
 
 def progress(ctx: FlowContext, job: PRJob, step: str) -> None:
     if ctx.quiet:
+        return
+    if ctx.keep_comment:
+        ctx.github.set_status(
+            job.repo, job.pr_number, ctx.store.pr_head(job), report.CHECKING, ctx.comment_id
+        )
         return
     ctx.comment_id = ctx.github.upsert_comment(
         job.repo, job.pr_number, report.render_progress(job.head_sha, step), ctx.comment_id,

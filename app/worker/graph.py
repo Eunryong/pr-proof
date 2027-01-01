@@ -79,6 +79,7 @@ from app.worker.flow_state import (
     FlowContext,
     FlowState,
     PendingFix,
+    Previous,
     Route,
     doc_runtime,
     enter_checkout,
@@ -132,6 +133,7 @@ __all__ = [
     "FlowContext",
     "FlowState",
     "PendingFix",
+    "Previous",
     "Route",
     "_STATE_TYPES",
     "build_graph",
@@ -656,6 +658,15 @@ def finished_values(job: PRJob, ctx: FlowContext) -> tuple[Mapping[str, Any], bo
     return values, not snapshot.next and bool(values.get("commented"))
 
 
+def previous(job: PRJob, ctx: FlowContext) -> Previous | None:
+    """이 PR에서 마지막으로 끝까지 간 검사와 그 그래프 상태. 없으면 None."""
+    run = ctx.store.finished_run(job.repo, job.pr_number, ctx.run_id)
+    if run is None:
+        return None
+    values = checked_values(job.model_copy(update={"head_sha": run.head_sha}), ctx)
+    return Previous(run.pr_head or run.head_sha, run.head_sha, values) if values else None
+
+
 def carry_flow(job: PRJob, ctx: FlowContext, values: FlowState) -> FlowState:
     """수정안을 머지한 커밋에 검증한 결과(values)를 옮겨 적는다. 규칙 검사, 테스트, 수정, 모델
     호출은 하지 않는다 (4.9 "수정안 PR 상태 관리").
@@ -678,7 +689,7 @@ def carry_flow(job: PRJob, ctx: FlowContext, values: FlowState) -> FlowState:
             records.after_detect(
                 ctx.store, job, found, ctx.worktree, proposal.pipeline_secrets(), merged_fix=True
             )
-        config = flow.update_state(config, {**values, "job": job}, as_node=DECIDE)
+        config = flow.update_state(config, {**values, "job": job, "since": None}, as_node=DECIDE)
         result = flow.invoke(None, config)
     if not result.get("commented"):
         result.setdefault("stopped", "stale")

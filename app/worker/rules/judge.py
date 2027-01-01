@@ -77,6 +77,7 @@ from app.worker.rules.judge_pure import (
     undecided_to_json,
     verify_answer,
 )
+from app.worker.rules.since_pure import Narrowed, nearest
 from app.worker.store.budget import CallBudget
 from app.worker.store.call_budget_pure import Denied, PrScope
 from app.worker.store.state import Store
@@ -262,6 +263,7 @@ def judge(
     known: int = 0,
     is_stale: Callable[[], bool] = lambda: False,
     command: PipelineTool | None = None,
+    narrow: Narrowed | None = None,
 ) -> Judged:
     """rules를 PR이 바꾼 파일의 hunk에 대해 판단한다. model은 `model.judge`다. read_code는
     worktree의 코드를 읽을 수 있게 하고 묻는 폴더를 연다(`ModelBackend.reading`).
@@ -269,12 +271,13 @@ def judge(
     known은 이 검사에서 도구·검사기가 이미 찾은 위반 수다. PR 상한의 대상 위반 수에 더한다 (9.2).
     새 커밋이 와서 낡았으면 남은 파일은 묻지 않는다 (결과는 쓰이지 않는다). command는 샌드박스에서
     명령을 돌리는 함수다. 돌릴 환경이 없으면 None이고 모델은 읽기만 한다. 명령이
-    읽은 것은 저장소 전체를 훑은 것으로 적는다.
+    읽은 것은 저장소 전체를 훑은 것으로 적는다. narrow의 규칙은 지난 커밋 뒤로 바뀐 줄과 지난 위반의
+    줄만 묻는다. 그 뒤로 바뀐 것이 없으면 묻지 않고 지난 위반을 옮긴다.
     """
     with ExitStack() as stack:
         code = CodeReader(worktree, read_code, stack, command)
         return _judge(rules, worktree, changes_diff, store=store, budget=budget, model=model,
-                      code=code, known=known, is_stale=is_stale)  # fmt: skip
+                      code=code, known=known, is_stale=is_stale, narrow=narrow)  # fmt: skip
 
 
 def _judge(
@@ -288,11 +291,14 @@ def _judge(
     code: CodeReader,
     known: int,
     is_stale: Callable[[], bool],
+    narrow: Narrowed | None,
 ) -> Judged:
     run = _Run()
     hunks_seen = 0
     origin = Origin(pr_label(budget.repo, budget.pr_number), budget.head_sha)
     to_ask: list[Asked] = []
+    carried: list[Violation] = []
+    done = narrow.rules if narrow is not None else frozenset()
     # 파일의 종류로 거르지 않는다. 조금 바뀐 파일부터 물어, 크게 바뀐 생성 파일(잠금 파일 등)이
     # 호출 상한을 먼저 쓰지 않게 한다
     by_size = sorted(added_lines(changes_diff).items(), key=lambda item: (len(item[1]), item[0]))
@@ -314,8 +320,20 @@ def _judge(
         hunks_seen += len(hunks)
         for rule in file_rules:
             run.pairs[rule.id] = run.pairs.get(rule.id, 0) + len(hunks)
-        to_ask += _from_cache(file_rules, hunks, store=store, model=model, run=run, code=code,
-                              origin=origin)  # fmt: skip
+        whole = tuple(r for r in file_rules if r.id not in done)
+        groups = [(whole, hunks)]
+        if narrow is not None and len(whole) < len(file_rules):
+            old = _still_there(narrow.before, file, lines, changed)
+            if not narrow.moved:
+                carried += old
+            else:
+                asked = (narrow.lines.get(file, frozenset()) & changed) | {v.line for v in old}
+                groups.append((tuple(r for r in file_rules if r.id in done),
+                               hunks_for(file, lines, frozenset(asked))))  # fmt: skip
+        for group, places in groups:
+            if group and places:
+                to_ask += _from_cache(group, places, store=store, model=model, run=run, code=code,
+                                      origin=origin)  # fmt: skip
     chunks = batches(to_ask)
     lock = threading.Lock()  # run과 저장은 한 번에 하나만. 모델을 기다리는 동안은 놓는다
 
@@ -351,8 +369,22 @@ def _judge(
         models=tuple(sorted(set(run.models))), reasked=run.reasked, kept_prior=run.kept_prior,
         left_hunks=len(set().union(*run.left.values())), capped_hunks=len(run.left.get("cap", ())),
     )  # fmt: skip
-    return Judged(_violations(run.flags, rules, worktree), dict(run.gaps), usage,
+    return Judged((*carried, *_violations(run.flags, rules, worktree)), dict(run.gaps), usage,
                   dict(run.undecided), dict(run.pairs))  # fmt: skip
+
+
+def _still_there(
+    before: Sequence[Violation], file: str, lines: Sequence[str], changed: frozenset[int]
+) -> list[Violation]:
+    """이 파일의 지난 위반 가운데 그 줄이 PR이 바꾼 줄에 남아 있는 것. 줄 번호는 지금 것이다."""
+    out = []
+    for v in before:
+        if v.file != file:
+            continue
+        line = nearest(v.line_text or "", v.line, lines, changed)
+        if line is not None:
+            out.append(replace(v, line=line, covered=None, rejected_in=None))
+    return out
 
 
 def _from_cache(

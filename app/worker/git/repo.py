@@ -413,6 +413,14 @@ def merge_base(worktree: Path, base_sha: str, head_sha: str) -> str:
     return _tree_git(worktree, "merge-base", base_sha, head_sha).strip()
 
 
+def is_ancestor(worktree: Path, sha: str, head_sha: str) -> bool:
+    """head_sha가 sha에서 이어진 커밋인지. sha가 저장소 캐시에 없으면 아니다."""
+    try:
+        return merge_base(worktree, sha, head_sha) == sha
+    except GitError:
+        return False
+
+
 def crossed(worktree: Path, ours: str, theirs: str) -> bool:
     """두 커밋이 갈라진 커밋이 둘 이상이고, 그중 하나만 기준으로 합치면 충돌하는지. git은 여럿을
     같이 써서 깨끗이 합쳐도 GitHub은 하나만 써서 충돌로 본다."""
@@ -612,6 +620,11 @@ def commit_diff(worktree: Path, old: str, new: str, path: str) -> str:
     return _tree_git(worktree, *_DIFF, old, new, "--", path)
 
 
+def tree_diff(worktree: Path, old: str, new: str) -> str:
+    """두 트리나 커밋 사이의 diff."""
+    return _tree_git(worktree, *_DIFF, old, new)
+
+
 def commit_patch(worktree: Path, sha: str) -> str:
     """부모가 하나인 커밋 하나가 바꾼 내용 (`git diff sha^ sha`). PR 설명 확인이 파이프라인 수정안의
     커밋이 넣은 변경을 모델에 따로 보이는 데 쓴다 (4.5 끝)."""
@@ -754,9 +767,13 @@ def checkout(
     head_sha: str,
     base_sha: str,
     *,
+    base_ref: str = "",
     url: str | None = None,
 ) -> Iterator[Checkout]:
-    """PR head로 worktree를 만들고 changes.diff를 남긴다. 블록을 나가면 worktree를 지운다."""
+    """PR head로 worktree를 만들고 changes.diff를 남긴다. 블록을 나가면 worktree를 지운다.
+
+    PR이 바꾼 것은 대상 브랜치(base_ref)의 지금 끝에서 갈라진 곳부터 센다. base_sha는 PR이
+    마지막으로 바뀐 때의 것이라, 그 뒤 머지된 앞 PR의 변경까지 이 PR의 것으로 세게 된다."""
     bare = ensure_bare(data_dir, repo, url)
     fetch_pr(bare, pr_number, base_sha)
     path = (
@@ -766,7 +783,8 @@ def checkout(
     _git("worktree", "add", "--quiet", "--detach", str(path), head_sha, cwd=bare)
     try:
         record_git_dir(path)
-        fork_point = merge_base(path, base_sha, head_sha)
+        tip = fetch_branch(path, base_ref) if base_ref else base_sha
+        fork_point = merge_base(path, tip, head_sha)
         write_changes_diff(path, fork_point, head_sha)
         yield Checkout(path=path, head_sha=head_sha, base_sha=base_sha, merge_base=fork_point)
     finally:

@@ -60,6 +60,7 @@ BACKLOG.md 형식:
 
 - 원칙(DESIGN 2절): 모델이 일을 쥐고, 프로그램(저장소의 도구, 검사기, 샌드박스 테스트)은 모델이 필요할 때 부르는 도구다. 프로그램이 모델 밖에서 하는 것은 올리기 직전의 출구 검사와 경계(샌드박스, 허용 범위, 비밀값, 호출·시간·크기 상한)다. 머지는 사람이 한다.
 - PR 하나의 순서: 작성자 확인(가드레일) → 대상 브랜치와의 충돌 해결(있을 때만. 푼 코드가 빌드와 테스트를 통과하면 원래 PR의 브랜치에 커밋으로 올리고 끝낸다. 규칙은 올린 커밋에서 본다, DESIGN 4.12) → 규칙 읽기(모델, base의 문서와 도구 설정) → 규칙마다 확인 방법(저장소의 도구 / 모델이 쓴 검사기 / 모델 판단) → 위반 찾기(도구와 검사기) → 환경 준비(모델이 base를 읽고 샌드박스에서 돌려 보며 정한 환경, 저장한 것이 있으면 다시 씀) → 모델 판단 → 테스트 기준선(실패하면 원인을 찾아 최대 3번 고치고 원래 PR에 커밋, DESIGN 4.13) → 수정 판단(정해진 것은 프로그램, 나머지는 모델) → 수정 작성 → 출구 검사 → 수정안 PR과 결과 코멘트.
+- 커밋을 더하면 지난번에 검사한 커밋 뒤로 바뀐 것만 모델에 묻고 결과 코멘트를 새로 단다(DESIGN 4.5 "새 커밋의 검사", 4.9). 빌드와 테스트는 커밋마다 모두 돌린다.
 - 수정 작성(DESIGN 4.7)은 모델이 한 호출 안에서 한다: 있던 테스트가 위반 줄을 실행하지 않으면 테스트(`tests/test_pipeline_<이름>.py`)를 먼저 쓰고, 도구 `run_tests`(샌드박스)와 `check_rules`(검사기), 샌드박스의 명령 실행 `run_command`로 돌려 보며 고치고 다시 확인한다.
 - 테스트 기준선(DESIGN 4.5)은 `plan_env` node에서 모델이 정한 것으로 돈다. 언어나 파일 이름으로 프로그램이 길을 가르지 않는다. 모델이 파이프라인의 Python 실행 방법(`python_builtin`)을 고른 저장소는 `lang/python.py`(pytest, coverage.py)로 돌고, 나머지는 환경 처방의 층 위에서 묶음(`units`)마다 빌드·테스트한다(`env/use.py`). 의존성 층의 입력은 base의 것이고 믿는 작성자의 PR이 바꿨을 때만 PR의 것을 쓴다. 처방으로 돈 저장소는 린트 단계를 아직 돌리지 않는다(DESIGN 12.2). 수정은 같은 처방으로 확인하고, 실행한 줄을 잴 수 없어 만든 테스트가 고치기 전과 후에 모두 통과하면 받아들이고 "확인 못 함"을 적는다(DESIGN 4.8).
 - 빌드(`build`)와 테스트(`test`)는 메인 그래프의 따로 된 node다. 처음 검사, 충돌을 푼 코드, 실패를 고친 코드가 모두 같은 두 node를 지나고, 실패하면 `fix_tests`로 갔다가 `build`로 돌아온다(DESIGN 4.12, 4.13, 5절). 설치되지 않은 패키지 때문이면 `plan_env`로 돌아가 환경을 다시 만든다. 빌드는 항상 모든 단계를 돌리고 테스트는 바뀐 것에 닿는 것만 돌린다. 통과한 뒤에만 커밋을 올린다.
@@ -160,6 +161,8 @@ tests/          코드와 같은 이름의 폴더 (tests/api, tests/worker, test
 | `app/worker/evaluation/evaluation.py` | `app/worker/evaluation/eval_run_pure.py` |
 | `app/worker/rules/rules.py` | `app/worker/rules/rule_reading_pure.py`, `app/worker/rules/doc_sections_pure.py` |
 | `app/worker/rules/checkers.py` | `app/worker/rules/checker_authoring_pure.py`, `app/worker/rules/tool_choice_pure.py` |
+| `app/worker/flow_nodes.py` | `app/worker/rules/since_pure.py` |
+| `app/worker/rules/pr_description.py` | `app/worker/rules/pr_description_since_pure.py` |
 | `app/worker/git/repo.py`, `app/worker/git/github.py` | `app/worker/git/git_pure.py` |
 | `app/worker/lang/python.py` | `app/worker/lang/install_pure.py`, `app/worker/testing/coverage_pure.py` |
 | `app/worker/env/install.py`, `app/worker/env/run.py` | `app/worker/env/recipe_pure.py` |

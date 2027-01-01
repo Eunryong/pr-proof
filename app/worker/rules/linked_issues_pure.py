@@ -410,6 +410,11 @@ DIGEST_PROMPT_VERSION: Final = prompt_version(
 )  # fmt: skip
 
 
+# 새 커밋의 검사(4.5)에서 diff가 지난 커밋 뒤의 것일 때 위의 글 뒤에 붙인다
+SINCE_SYSTEM: Final = "\n" + load(__file__, "linked_issues.since")
+SINCE_VERSION: Final = prompt_version(SINCE_SYSTEM, {}, "")
+
+
 # --- 결과 ---
 
 Status = Literal["checked", "none", "unchecked"]
@@ -426,7 +431,8 @@ class LinkedIssues:
     status: checked(견줬다. 빠진 것이 없으면 해결함), none(연결된 이슈가 없어 모델을 부르지 않음),
     unchecked(견주지 못함, gap과 detail이 까닭). issues는 견준 이슈 번호, files·shown은 diff의 파일
     수와 바뀐 내용을 다 보인 파일 수다. 변경이 커서 묶음의 요약으로 견줬으면 batches가 묶음 수이고
-    left와 left_gaps가 읽지 않은 파일과 그 까닭이다. usage는 PR 설명 확인과 같은 모양이다."""
+    left와 left_gaps가 읽지 않은 파일과 그 까닭이다. usage는 PR 설명 확인과 같은 모양이다. text는
+    견준 이슈 글의 해시다."""
 
     status: Status
     issues: tuple[int, ...] = ()
@@ -444,6 +450,7 @@ class LinkedIssues:
     batches: int = 0  # diff를 나눈 묶음 수. diff를 그대로 보였으면 0
     left: tuple[str, ...] = ()  # 바뀐 내용을 읽지 않은 파일
     left_gaps: tuple[Gap, ...] = ()
+    text: str = ""
 
     @property
     def missing(self) -> tuple[IssueGap, ...]:
@@ -459,8 +466,17 @@ def from_shown(picked: Shown, status: Status = "checked", **changes: object) -> 
     base = LinkedIssues(
         status, issues=picked.numbers, other_repo=picked.other_repo, over=picked.over,
         unreadable=picked.unreadable, hidden=picked.hidden, text_cut=picked.cut,
+        text=shown_hash(picked),
     )  # fmt: skip
     return replace(base, **changes)  # type: ignore[arg-type]
+
+
+def same_issues(before: LinkedIssues | None, shown: Shown) -> bool:
+    """지난번에 같은 이슈 글을 PR 전체와 견주었다. 이번에는 그 뒤로 바뀐 것만 보면 된다."""
+    return (
+        before is not None and before.status == "checked" and not before.left
+        and before.text == shown_hash(shown)
+    )  # fmt: skip
 
 
 def issues_left(value: object) -> bool:

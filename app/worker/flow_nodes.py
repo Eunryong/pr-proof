@@ -93,6 +93,7 @@ from app.worker.rules import (
 from app.worker.rules.checker_authoring_pure import Checked
 from app.worker.rules.doc_rules_pure import DocRules, Found, RulesRead
 from app.worker.rules.pr_check_pure import PrFacts
+from app.worker.rules.since_pure import LastCheck, Since, shown_for
 from app.worker.store import rag_switch_pure
 from app.worker.store.call_budget_pure import RulesetScope
 from app.worker.store.locks import exclusive
@@ -129,7 +130,54 @@ def _pr_facts(ctx: FlowContext, job: PRJob) -> PrFacts | str:
 
 def checkout(ctx: FlowContext, state: FlowState) -> FlowState:
     enter_checkout(ctx, state["job"])
-    return {}
+    return {"since": _since(ctx, state["job"])}
+
+
+def _since(ctx: FlowContext, job: PRJob) -> Since | None:
+    """이번 검사가 견줄 지난 검사 (4.5 "새 커밋의 검사"). 지난 커밋에서 이어지지 않거나(강제 push)
+    대상 브랜치를 합칠 수 없으면 None이고 PR 전체를 본다."""
+    checked = _checked(ctx)
+    if checked is None or not repo.is_ancestor(ctx.worktree, checked.sha, job.head_sha):
+        return None
+    try:
+        merged = repo.merge_tree(ctx.worktree, checked.commit, ctx.merge_base)
+    except repo.GitError as e:
+        log.warning("지난 검사의 커밋을 읽지 못해 PR 전체를 봄: %s", e)
+        return None
+    if merged.files or merged.problems:
+        return None
+    files = len(repo.changed_paths(ctx.worktree, merged.tree, job.head_sha))
+    log.info("%s#%s %s: %s 뒤로 바뀐 파일 %d개만 봄", job.repo, job.pr_number, job.head_sha[:7],
+             checked.sha[:7], files)  # fmt: skip
+    return Since(checked, merged.tree, shown_for(checked, ctx.store.pr_head(job), files))
+
+
+def _checked(ctx: FlowContext) -> LastCheck | None:
+    found = ctx.previous
+    if found is None:
+        return None
+    values, since = found.values, found.values.get("since")
+    if not values.get("commented"):
+        # 같은 커밋을 다시 검사하다 멈췄다. 그 검사가 견주던 것을 쓴다
+        return since.checked if since is not None else None
+    return LastCheck(
+        found.sha, found.commit, values.get("doc_rules"), values.get("pr_description"),
+        values.get("linked_issues"), render(ctx, values).problems,
+        since.shown if since is not None else None,
+    )  # fmt: skip
+
+
+def _diff_since(ctx: FlowContext, state: FlowState) -> str | None:
+    """지난번에 검사한 커밋 뒤로 이 PR이 바꾼 것. 견줄 지난 검사가 없으면 None."""
+    since = state.get("since")
+    if since is None:
+        return None
+    return repo.tree_diff(ctx.worktree, since.tree, state["job"].head_sha)
+
+
+def _judged_before(ctx: FlowContext, state: FlowState) -> dict[str, Any]:
+    diff = _diff_since(ctx, state)
+    return {} if diff is None else {"before": state["since"].checked.doc_rules, "since": diff}
 
 
 def load_rules(ctx: FlowContext, state: FlowState) -> FlowState:
@@ -222,6 +270,7 @@ def judge_rules(ctx: FlowContext, state: FlowState, *, shell_for: ShellFn) -> Fl
             result = doc_rules.judge(
                 result, ctx.worktree, ctx.changes_diff, doc_runtime(ctx, state),
                 is_stale=lambda: ctx.store.is_stale(job), command=command,
+                **_judged_before(ctx, state),
             )  # fmt: skip
     return _judged(ctx, job, result)
 
@@ -266,8 +315,9 @@ def pr_check_rules(ctx: FlowContext, state: FlowState) -> FlowState:
     if not moved:
         return {"pr_checks": result}
     found = doc_rules.judge_moved(
-        found, moved, ctx.worktree, ctx.changes_diff, rt, is_stale=lambda: ctx.store.is_stale(job)
-    )
+        found, moved, ctx.worktree, ctx.changes_diff, rt,
+        is_stale=lambda: ctx.store.is_stale(job), **_judged_before(ctx, state),
+    )  # fmt: skip
     return {"pr_checks": result, **_judged(ctx, job, found)}
 
 
@@ -287,6 +337,10 @@ def describe_pr(ctx: FlowContext, state: FlowState) -> FlowState:
     rt, found = doc_runtime(ctx, state), state.get("doc_rules")
     facts = _pr_facts(ctx, job)
     pipeline = () if isinstance(facts, str) else pr_description.pipeline_diffs(ctx.worktree, facts)
+    before, diff = None, _diff_since(ctx, state)
+    if diff is not None:
+        checked = state["since"].checked
+        before = pr_description.Before(checked.sha, checked.description, diff)
     result = pr_description.check(
         facts, ctx.changes_diff.decode("utf-8", errors="replace"), ctx.worktree,
         pr_description.Tools(
@@ -294,7 +348,7 @@ def describe_pr(ctx: FlowContext, state: FlowState) -> FlowState:
             model=rt.models.judge, max_diff_chars=rt.backend.capabilities.max_diff_chars,
         ),
         pipeline=pipeline, known=len(found.violations) if isinstance(found, Found) else 0,
-        is_stale=lambda: ctx.store.is_stale(job),
+        is_stale=lambda: ctx.store.is_stale(job), before=before,
     )  # fmt: skip
     ctx.pr_description = result
     return {"pr_description": result}
@@ -317,6 +371,10 @@ def check_issues(ctx: FlowContext, state: FlowState) -> FlowState:
     # 연결된 이슈가 없으면 진행 글을 고치지 않는다 (GitHub 호출 하나를 아낀다)
     if not isinstance(linked, str) and linked.issues:
         progress(ctx, job, "이슈 확인")
+    before, diff = None, _diff_since(ctx, state)
+    if diff is not None:
+        checked = state["since"].checked
+        before = linked_issues.Before(checked.sha, checked.issues, diff)
     rt, found = doc_runtime(ctx, state), state.get("doc_rules")
     result = linked_issues.check(
         linked, job.repo,
@@ -326,7 +384,7 @@ def check_issues(ctx: FlowContext, state: FlowState) -> FlowState:
             model=rt.models.judge, max_diff_chars=rt.backend.capabilities.max_diff_chars,
         ),
         known=len(found.violations) if isinstance(found, Found) else 0,
-        is_stale=lambda: ctx.store.is_stale(job),
+        is_stale=lambda: ctx.store.is_stale(job), before=before,
     )  # fmt: skip
     ctx.linked_issues = result
     return {"linked_issues": result}
@@ -624,7 +682,7 @@ def awaiting(ctx: FlowContext, state: FlowState) -> list[str]:
 
 
 def render(ctx: FlowContext, state: FlowState) -> report.Result:
-    job = state["job"]
+    job, since = state["job"], state.get("since")
     return report.render_result(
         state["test_run"],
         job.head_sha,
@@ -637,6 +695,7 @@ def render(ctx: FlowContext, state: FlowState) -> report.Result:
         description=state.get("pr_description"),
         issues=state.get("linked_issues"),
         env=use.view(ctx.store, state["test_run"].env),
+        since=since.shown if since is not None else None,
     )
 
 
