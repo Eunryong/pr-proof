@@ -417,3 +417,13 @@ def touches(changed: ChangedLines, file: str, start: int, end: int) -> bool:
     if not lines:
         return False
     return any(n in lines for n in range(start, max(start, end) + 1))
+
+
+def same_changes(a: str, b: str) -> bool:
+    """두 diff가 같은 내용인지. 파일 해시의 줄은 뺀다: git이 줄여 적는 길이가 저장소의 크기에 따라
+    다르다."""
+
+    def content(diff: str) -> list[str]:
+        return [line for line in diff.splitlines() if not line.startswith("index ")]
+
+    return content(a) == content(b)

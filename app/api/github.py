@@ -11,7 +11,7 @@ from app.shared.feedback_pure import FeedbackKind
 
 GH_TIMEOUT: Final = 60
 _ENV_PASSTHROUGH: Final = ("PATH", "HOME", "GH_CONFIG_DIR")
-PR_FIELDS: Final = "number,headRefOid,baseRefOid,headRefName,isDraft,author"
+PR_FIELDS: Final = "number,headRefOid,baseRefOid,headRefName,baseRefName,isDraft,author"
 
 GhRunner = Callable[[list[str]], str]
 
@@ -30,6 +30,7 @@ class OpenPR:
     # PR 작성자의 로그인 이름. 기록용으로 `PRJob`에 싣는다 (8.6). `gh pr list`는
     # author_association을 주지 않아 동기화로 만든 작업에는 그 값이 없다
     author_login: str = ""
+    base_ref: str = ""  # 대상 브랜치 이름
 
 
 def run_gh(args: list[str]) -> str:
@@ -73,6 +74,11 @@ def head_commit_time(repo: str, head_sha: str, runner: GhRunner = run_gh) -> str
     """head 커밋의 커미터 시각 (ISO 8601). 놓친 명령은 이 시각 뒤에 달린 것만 처리한다."""
     out = runner(["api", f"repos/{repo}/commits/{head_sha}", "--jq", ".commit.committer.date"])
     return out.strip()
+
+
+def branch_tip(repo: str, branch: str, runner: GhRunner = run_gh) -> str:
+    """브랜치의 지금 끝 커밋. PR 목록의 base 커밋은 PR이 마지막으로 바뀐 때의 것이다."""
+    return runner(["api", f"repos/{repo}/git/ref/heads/{branch}", "--jq", ".object.sha"]).strip()
 
 
 def list_comments_since(
@@ -167,6 +173,7 @@ def list_open_prs(repo: str, runner: GhRunner = run_gh) -> list[OpenPR]:
             head_ref=pr["headRefName"],
             draft=pr["isDraft"],
             author_login=(pr.get("author") or {}).get("login") or "",
+            base_ref=pr.get("baseRefName") or "",
         )
         for pr in json.loads(out or "[]")
     ]

@@ -101,3 +101,28 @@ def test_other_server_states_are_not_results_of_old_code() -> None:
     """다른 서버 때문에 검사하지 않은 기록은 옛 코드의 결과가 아니다. 배포 뒤 다시 넣지 않는다."""
     assert _reason(_by("elsewhere", "old"), commit="new") is None
     assert _reason(_by("deferred", "old", ago=10), commit="new") is None
+
+
+def _on(base: str | None, state: str = "done") -> RunSnapshot:
+    return RunSnapshot(state, NOW, NOW, "new", base)
+
+
+@pytest.mark.parametrize(
+    ("runs", "base", "reason"),
+    [
+        ((_on("main@a"),), "main@a", None),
+        ((_on("main@a"),), "main@b", "base_moved"),  # 대상 브랜치가 나아감
+        ((_on("step@a"),), "main@a", "base_moved"),  # PR의 대상을 바꿈
+        ((_on("main@a", "error"),), "main@b", "base_moved"),
+        ((_on("main@a"), _on("main@b")), "main@b", None),  # 이미 다시 검사했다
+        ((_on("main@a"), _on(None)), "main@b", "base_moved"),  # 그 뒤의 `/fix`는 값이 없다
+        ((_on(None),), "main@b", None),  # 이 열이 생기기 전의 기록
+        ((_on("main@a"),), "", None),  # 지금 끝을 조회하지 못함
+        ((_on("main@a"), _on(None, "waiting")), "main@b", None),
+        ((_on("main@a"), _on("main@a", "running")), "main@b", None),
+        ((_on("main@a"), _on(None, "blocked")), "main@b", None),
+    ],
+)
+def test_result_is_for_one_state_of_the_target_branch(runs, base: str, reason) -> None:
+    assert enqueue_reason(runs, NOW, env_error_backoff=BACKOFF, heartbeat_timeout=HEARTBEAT,
+                          pipeline_commit="new", base=base) == reason  # fmt: skip

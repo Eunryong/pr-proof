@@ -12,8 +12,9 @@ from typing import Literal
 from app.shared.other_server_pure import DEFER_WAIT, DEFERRED, ELSEWHERE
 
 EnqueueReason = Literal[
-    "no_record", "env_error_backoff", "dead_worker", "cancelled", "new_pipeline", "deferred"
-]
+    "no_record", "env_error_backoff", "dead_worker", "cancelled", "new_pipeline", "deferred",
+    "base_moved",
+]  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,7 @@ class RunSnapshot:
     heartbeat_at: datetime
     finished_at: datetime | None
     pipeline_commit: str | None = None  # 그 검사를 돌린 파이프라인 코드의 커밋. 옛 기록은 None
+    base: str | None = None  # 합쳐 본 대상 브랜치와 그 끝 (`db_pure.base_at`). 모르면 None
 
 
 def _utc(value: datetime) -> datetime:
@@ -36,6 +38,7 @@ def enqueue_reason(
     env_error_backoff: timedelta,
     heartbeat_timeout: timedelta,
     pipeline_commit: str = "",
+    base: str = "",
 ) -> EnqueueReason | None:
     """같은 PR·head의 runs(오래된 것부터)를 보고, 다시 넣을 이유를 돌려준다. 넣지 않으면 None.
 
@@ -43,6 +46,9 @@ def enqueue_reason(
     커밋의 코드가 낸 것이면 `/recheck` 없이 다시 검사한다(배포 뒤 열린 PR의 결과가 옛 코드의 것으로
     남지 않게). 커밋을 모르면(빈 문자열) 이 규칙을 쓰지 않는다. 지금 코드로 한 번 끝나면 그 기록이
     남아 다시 넣지 않는다.
+
+    base는 대상 브랜치와 그 지금 끝이다. 결과는 대상 브랜치를 합친 코드의 것이라, 마지막으로 합쳐 본
+    것과 다르면 다시 검사한다. 모르면(빈 문자열) 이 규칙을 쓰지 않는다.
     """
     if not runs:
         return "no_record"
@@ -54,6 +60,9 @@ def enqueue_reason(
     stale = bool(settled) and by_old_code  # 끝난 결과가 있지만 모두 옛 코드의 것이다
     if stale and last.state in ("done", "error"):
         return "new_pipeline"
+    checked = next((run.base for run in reversed(settled) if run.base), "")
+    if base and checked and checked != base and last.state in ("done", "error"):
+        return "base_moved"
     if not stale and any(run.state == "done" for run in runs):
         return None  # 결과가 이미 있다. 새 커밋이 올 때만 검사한다
     if last.state == "blocked":

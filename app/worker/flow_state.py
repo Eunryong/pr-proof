@@ -180,6 +180,8 @@ class FlowState(TypedDict, total=False):
     # 이슈 확인의 결과 (4.5 끝). `.pipeline.yaml`로 끄지 않은 검사만. 알리기만 한다
     linked_issues: LinkedIssues
     fix_decisions: Decided  # 위반마다 수정 판단 (테스트 뒤, 4.6)
+    # 대상 브랜치를 이미 머지한 PR의 번호와 그 PR이 들어간 브랜치 (4.15 "쌓인 PR"). 없으면 None
+    landed: tuple[int, str] | None
     conflict: Conflict | None  # 대상 브랜치와의 충돌 (4.12). 없으면 None
     conflict_fix: ConflictFix | None  # 충돌 해결 묶음의 결과
     conflict_requested: bool

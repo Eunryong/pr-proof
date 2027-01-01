@@ -57,7 +57,8 @@ def ref_of(plan: EnvPlan) -> EnvRef:
             return EnvPlanned(plan_id)
         case EnvUnplanned(kind=kind, reason=reason, rounds=rounds):
             last = rounds[-1].summary if rounds else ""
-            return EnvSkipped(unplanned_reason(kind, reason, rounds=len(rounds), last_round=last))
+            why = unplanned_reason(kind, reason, rounds=len(rounds), last_round=last)
+            return EnvSkipped(why, nothing=kind == "nothing_to_run")
 
 
 def stored(store: Store, plan_id: int) -> tuple[Recipe, BaseRun] | None:

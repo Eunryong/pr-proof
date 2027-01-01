@@ -115,7 +115,7 @@ QUEUED: Final = CommitStatus("pending", "검사 대기 중")
 FIXING: Final = CommitStatus("pending", "고치는 중")
 RETRYING: Final = CommitStatus("pending", "오류가 나서 잠시 뒤 다시 검사")
 NOT_CHECKED: Final = CommitStatus("error", "오류로 검사를 끝내지 못함")
-_BLOCKING: Final = ("테스트", "규칙")  # 실패하면 커밋 상태도 실패인 확인
+_BLOCKING: Final = ("테스트", "규칙", "대상 브랜치")  # 실패하면 커밋 상태도 실패인 확인
 FixState = Literal["running", "approval", "merged", "open", "rejected", "done"]
 
 
@@ -206,15 +206,16 @@ def _unit_lines(run: TestRun, memory_gb: float, env: EnvView | None) -> list[str
         case "no_tests":
             return [f"{UNKNOWN} 실행된 테스트가 없음"]
         case "timeout":
-            return [f"{UNKNOWN} {name}테스트를 끝내지 못함: 시간 초과"]
+            return [f"{FAILED} {name}테스트를 끝내지 못함: 시간 초과"]
         case "cancelled":
             return ["새 커밋이 올라와 중단함"]
         case "unrunnable":
             why = f"메모리 한도 {memory_gb:g}GB 초과" if run.memory_exceeded else (
                 run.unrunnable_reason or "")  # fmt: skip
-            return [f"{UNKNOWN} {name}테스트를 실행하지 못함: {why}"]
+            return [f"{FAILED} {name}테스트를 실행하지 못함: {why}"]
         case "no_env":
-            return [f"{UNKNOWN} 테스트를 실행하지 못함: {run.unplanned}"]
+            mark = UNKNOWN if run.nothing_to_run else FAILED
+            return [f"{mark} 테스트를 실행하지 못함: {run.unplanned}"]
 
 
 def _files(run: TestRun) -> list[TestFile]:
@@ -638,6 +639,16 @@ def conflict_lines(view: FixView | None) -> list[str]:
     return [f"{FAILED} 충돌 해결 커밋을 올리지 못함: {proposal.reason}"]
 
 
+def landed_lines(landed: tuple[int, str] | None) -> list[str]:
+    """PR의 대상 브랜치가 이미 머지된 PR의 브랜치일 때 (4.15 "쌓인 PR")."""
+    if landed is None:
+        return []
+    number, into = landed
+    name = inline_code(into, MAX_TEXT_CHARS)
+    return [f"{FAILED} 대상 브랜치를 바꿔야 함 (바꿀 곳: {name}). 지금 대상은 이미 머지된 "
+            f"#{number}의 브랜치라, 머지해도 {name}에 들어가지 않음"]  # fmt: skip
+
+
 def test_fix_lines(view: FixView | None) -> list[str]:
     """실패한 테스트를 고친 결과 (4.13). 끝내 고치지 못했으면 원인을 적는다."""
     if view is None:
@@ -654,6 +665,9 @@ def test_fix_lines(view: FixView | None) -> list[str]:
         if proposal.commit:
             return [f"{OK} 실패한 테스트를 고침: 커밋 {proposal.commit}", cause]
         return [f"{FAILED} 고친 커밋을 올리지 못함: {proposal.reason}", cause]
+    if fix.status == "stacked":
+        return [f"{FAILED} 이 PR 위에 쌓인 #{fix.above}까지 합치면 통과함. #{fix.above}까지 함께 "
+                "머지해야 하고, 빠진 코드는 여기에 만들지 않음"]  # fmt: skip
     if not fix.tries:
         why = _FIX_FAILED["budget"] if fix.status == "budget" else fix.detail
         return [f"{FAILED} 고치지 못함: {inline_code(why, MAX_TEXT_CHARS)}"]
@@ -880,6 +894,7 @@ def render_result(
     issues: LinkedIssues | None = None,
     env: EnvView | None = None,
     since: Shown | None = None,
+    landed: tuple[int, str] | None = None,
 ) -> Result:
     """결과 코멘트와 커밋 상태. fixes는 묶음마다 수정했으면 그 결과, 아니면 대기나 진행 중이다.
     since가 있으면 그 커밋의 검사와 견주어 달라진 것을 적는다."""
@@ -896,6 +911,7 @@ def render_result(
     checks = {
         "테스트": test_fix if fixed else [*ran, *skipped, *environment, *test_fix],
         "규칙": rules, "PR 설명": said, "이슈": issue, "충돌": conflict,
+        "대상 브랜치": landed_lines(landed),
         "설정": _config_lines(base),
     }  # fmt: skip
     blocks = {name: _blocks(lines) for name, lines in checks.items()}

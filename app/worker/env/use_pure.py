@@ -35,9 +35,11 @@ class EnvPlanned:
 
 @dataclass(frozen=True)
 class EnvSkipped:
-    """처방이 없다. reason은 테스트 결과의 까닭(`TestRun.unplanned`)에 그대로 쓰는 글이다."""
+    """처방이 없다. reason은 테스트 결과의 까닭(`TestRun.unplanned`)에 그대로 쓰는 글이다.
+    nothing이면 환경을 정하지 못한 것이 아니라 저장소에 돌릴 것이 없다."""
 
     reason: str
+    nothing: bool = False
 
 
 EnvRef = EnvPlanned | EnvSkipped

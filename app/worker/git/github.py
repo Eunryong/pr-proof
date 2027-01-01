@@ -15,6 +15,7 @@ from app.shared.other_server_pure import Server
 from app.worker.git import git_pure
 from app.worker.git.git_pure import CommitStatus, Linked
 from app.worker.git.lanes_pure import OpenPull
+from app.worker.git.stack_pure import MergedPull
 
 GH_TIMEOUT: Final = 60
 _ENV_PASSTHROUGH: Final = ("PATH", "HOME", "GH_CONFIG_DIR")
@@ -42,6 +43,7 @@ class PullRefs:
     author_login: str = ""
     base_ref: str = ""  # PR이 들어갈 브랜치 이름
     merged: bool = False
+    created_at: str = ""  # PR을 연 시각 (ISO 8601, UTC)
 
 
 @dataclass(frozen=True)
@@ -226,18 +228,18 @@ class GitHub:
         jq = (
             '[.head.sha, .base.sha, .state, .head.ref, (.head.repo.full_name // ""), '
             '(.author_association // ""), (.user.login // ""), '
-            '(.base.ref // ""), (.merged // false)] | @tsv'
+            '(.base.ref // ""), (.merged // false), (.created_at // "")] | @tsv'
         )
         out = self._run(["api", f"repos/{repo}/pulls/{pr_number}", "--jq", jq], None)
-        fields = (out.rstrip("\n").split("\t") + [""] * 9)[:9]
-        head, base, state, head_ref, head_repo, association, login, base_ref, merged = fields
+        fields = (out.rstrip("\n").split("\t") + [""] * 10)[:10]
+        head, base, state, head_ref, head_repo, association, login, base_ref, merged, at = fields
         # 응답을 읽지 못한 것도 조회 실패다. 빈 head로 판단하거나 안내를 달지 않는다 (8.6)
         if not (_FULL_SHA.fullmatch(head) and _FULL_SHA.fullmatch(base)):
             raise GitHubError(f"PR 조회 응답을 읽지 못함: {repo}#{pr_number}")
         return PullRefs(
             head_sha=head, base_sha=base, open=state == "open", head_ref=head_ref,
             head_repo=head_repo, author_association=association, author_login=login,
-            base_ref=base_ref, merged=merged == "true",
+            base_ref=base_ref, merged=merged == "true", created_at=at,
         )  # fmt: skip
 
     def open_prs(self, repo: str) -> list[OpenPull]:
@@ -251,6 +253,21 @@ class GitHub:
         )
         rows = (line.split("\t") for line in out.splitlines() if line)
         return [OpenPull(int(number), *rest) for number, *rest in rows]
+
+    def branch_tip(self, repo: str, branch: str) -> str:
+        """브랜치의 지금 끝 커밋. PR 조회의 base 커밋은 PR이 마지막으로 바뀐 때의 것이다."""
+        path = f"repos/{repo}/git/ref/heads/{branch}"
+        return self._run(["api", path, "--jq", ".object.sha"], None).strip()
+
+    def merged_pulls(self, repo: str, *, head: str = "", base: str = "") -> list[MergedPull]:
+        """브랜치 head를 머지한 PR이나 브랜치 base에 머지된 PR (오래된 것부터 100개까지)."""
+        owner = repo.partition("/")[0]
+        args = ["api", "--method", "GET", f"repos/{repo}/pulls", "-f", "state=closed",
+                "-f", "sort=created", "-f", "direction=asc", "-f", "per_page=100"]  # fmt: skip
+        args += ["-f", f"head={owner}:{head}"] if head else ["-f", f"base={base}"]
+        jq = ".[] | select(.merged_at != null) | [.number, .base.ref, .merged_at] | @tsv"
+        rows = (line.split("\t") for line in self._run([*args, "--jq", jq], None).splitlines())
+        return [MergedPull(int(number), ref, at) for number, ref, at in rows]
 
     def pr_text(self, repo: str, pr_number: int) -> PullText:
         """PR의 제목·본문·브랜치 이름 (4.5 PR 사실). 작성자가 쓴 믿지 않는 글이다.

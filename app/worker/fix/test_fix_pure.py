@@ -12,7 +12,8 @@ from app.worker.fix.scope_pure import ScopePolicy
 from app.worker.model.mcp_pure import COMMAND_TOOL_NAME, TOOL_NAMES
 from app.worker.testing.test_run_pure import TestRun
 
-TestFixStatus = Literal["ready", "failed", "dropped", "budget", "refused"]
+# stacked: 위에 쌓인 PR까지 합치면 통과해 고치지 않았다 (DESIGN 4.13)
+TestFixStatus = Literal["ready", "failed", "dropped", "budget", "refused", "stacked"]
 Stage = Literal["build", "test"]
 
 STATE_TYPES: Final = (
@@ -63,6 +64,7 @@ class TestFix:
     attempts: int = 0
     attempt_id: int | None = None
     base: str = ""  # 이 대상 브랜치의 커밋을 합친 코드에서 고쳤다. 비면 PR의 코드 그대로다
+    above: int = 0  # stacked일 때 여기까지 합치면 통과하는 PR의 번호
 
     @property
     def ready(self) -> bool:

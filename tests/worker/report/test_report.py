@@ -107,10 +107,12 @@ def test_clean_result_names_what_was_checked() -> None:
         (pytest_run(0, TestReport(passed=747, skipped=14, total=761)),
          "✅ 테스트 747개 통과"),
         (pytest_run(5, TestReport()), "⚠️ 실행된 테스트가 없음"),
-        (pytest_run(124, None, timed_out=True), "⚠️ 테스트를 끝내지 못함: 시간 초과"),
+        (pytest_run(124, None, timed_out=True), "❌ 테스트를 끝내지 못함: 시간 초과"),
         (pytest_run(None, None, cancelled=True), "새 커밋이 올라와 중단함"),
-        (pytest_run(137, None), "⚠️ 테스트를 실행하지 못함: 메모리 한도 1.5GB 초과"),
-        (TestRun(unplanned="환경이 없음"), "⚠️ 테스트를 실행하지 못함: 환경이 없음"),
+        (pytest_run(137, None), "❌ 테스트를 실행하지 못함: 메모리 한도 1.5GB 초과"),
+        (TestRun(unplanned="환경이 없음"), "❌ 테스트를 실행하지 못함: 환경이 없음"),
+        (TestRun(unplanned="문서만 있음", nothing_to_run=True),
+         "⚠️ 테스트를 실행하지 못함: 문서만 있음"),
         (TestRun(build=(StepRun("npm run build", 2, output="x"),)),
          "❌ 빌드 실패: `npm run build`"),
         (TestRun(test=StepRun("t", 1), verdict="failed"), "❌ 테스트 실패"),
@@ -378,3 +380,16 @@ def test_untrusted_text_cannot_leave_its_code_span() -> None:
     rule = config_rule(RuffConfig("pyproject.toml", "[tool.ruff]\n", "b" * 40))
     text = render_result(PASSED, HEAD, doc_rules=_found(RuleChecked(rule, REF), violations=(v,)))
     assert f"   - ``{nasty}:3`` `` `x` @team <b>bad</b> ``" in text
+
+
+@pytest.mark.parametrize(
+    ("run", "state"),
+    [
+        (TestRun(unplanned="환경을 정하지 못함"), "failure"),
+        (TestRun(unplanned="문서만 있음", nothing_to_run=True), "success"),
+        (pytest_run(124, None, timed_out=True), "failure"),
+        (pytest_run(137, None), "failure"),
+    ],
+)
+def test_what_did_not_run_is_not_shown_as_passed(run: TestRun, state: str) -> None:
+    assert report.render_result(run, "a" * 40).status.state == state

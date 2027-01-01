@@ -21,7 +21,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Final
+from typing import Any
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
@@ -90,6 +90,7 @@ from app.worker.flow_state import (
     timed,
 )
 from app.worker.git import repo
+from app.worker.git.git_pure import TEMPORARY_AUTHOR
 from app.worker.lang import python
 from app.worker.lang.install_pure import install_failure_outcome
 from app.worker.model.model_backend import PipelineTool
@@ -167,9 +168,6 @@ def _python_mounts(
     return (venv_dir, python.VENV_IN_CONTAINER), (runtime.dir, python.RUNTIME_IN_CONTAINER)
 
 
-_TEMPORARY: Final = ("pr-proof", "pr-proof@localhost")  # 올리지 않는 임시 커밋의 작성자
-
-
 def run_pr_tests(
     worktree: Path,
     *,
@@ -192,7 +190,7 @@ def run_pr_tests(
     python.DependencyInstallError로 올라간다. 처리는 app/worker/update.py가 정한다.
     """
     if isinstance(env, EnvSkipped):
-        return TestRun(unplanned=env.reason)
+        return TestRun(unplanned=env.reason, nothing_to_run=env.nothing)
     if isinstance(env, PlannedRun):
         return use.run_planned(
             env, worktree, names=names, job_id=job_id, is_stale=is_stale, chooser=chooser
@@ -257,13 +255,13 @@ def _merged(ctx: FlowContext, job: PRJob) -> Iterator[tuple[Path, str, str]]:
     if patch:
         with TemporaryDirectory() as scratch:
             tree = repo.patched_tree(worktree, head, patch.encode(), Path(scratch))
-        head = repo.commit_tree(worktree, tree, (head,), "fix", _TEMPORARY)
+        head = repo.commit_tree(worktree, tree, (head,), "fix", TEMPORARY_AUTHOR)
     merged = repo.merge_tree(worktree, head, base)
     if merged.files or merged.problems:
         since = repo.merge_base(worktree, base, head)
     else:
         since = base
-        head = repo.commit_tree(worktree, merged.tree, (head, since), "merge", _TEMPORARY)
+        head = repo.commit_tree(worktree, merged.tree, (head, since), "merge", TEMPORARY_AUTHOR)
     with repo.side_worktree(worktree, head) as side:
         yield side, head, since
 
@@ -506,7 +504,7 @@ def build_graph(ctx: FlowContext, checkpointer: SqliteSaver | None = None):
         timed(
             ctx,
             FIX_TESTS,
-            lambda s: flow_nodes.fix_tests(ctx, s, shell_for=open_shell),
+            lambda s: flow_nodes.fix_tests(ctx, s, shell_for=open_shell, build_for=pr_build),
         ),
     )
     graph.add_node(
@@ -659,9 +657,13 @@ def finished_values(job: PRJob, ctx: FlowContext) -> tuple[Mapping[str, Any], bo
 
 
 def previous(job: PRJob, ctx: FlowContext) -> Previous | None:
-    """이 PR에서 마지막으로 끝까지 간 검사와 그 그래프 상태. 없으면 None."""
+    """이 PR에서 마지막으로 끝까지 간 검사와 그 그래프 상태. 없거나 그 뒤 PR의 대상이 다른
+    브랜치로 바뀌었으면 None이다: PR의 변경이 달라져 처음부터 본다."""
     run = ctx.store.finished_run(job.repo, job.pr_number, ctx.run_id)
     if run is None:
+        return None
+    before, now = run.base, ctx.store.run_base(ctx.run_id)
+    if before and now and before.rpartition("@")[0] != now.rpartition("@")[0]:
         return None
     values = checked_values(job.model_copy(update={"head_sha": run.head_sha}), ctx)
     return Previous(run.pr_head or run.head_sha, run.head_sha, values) if values else None

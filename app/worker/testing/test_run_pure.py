@@ -160,6 +160,7 @@ class TestRun:
     # 처음 실행에서 실패했다가 한 번 더 돌려 통과한 테스트 (DESIGN.md F8 flaky)
     flaky: tuple[str, ...] = ()
     unplanned: str = ""
+    nothing_to_run: bool = False  # unplanned 중, 저장소에 돌릴 빌드·테스트가 없는 경우
     env: EnvUse | None = None  # 환경 처방으로 돌렸으면 그 환경. Python 프로필이면 None
     unit: str = ""
     units: tuple["TestRun", ...] = ()
