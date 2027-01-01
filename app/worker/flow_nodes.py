@@ -968,6 +968,7 @@ def open_fix_code(
         ignored = scope.snapshot_ignored(worktree)
         if work is not None and work.patch:
             repo.apply_patch(worktree, work.patch.encode())
+            scope.track_changes(worktree)  # 새로 만든 파일도 diff에 나온다
 
         def close() -> None:
             stack.close()
