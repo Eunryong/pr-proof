@@ -7,6 +7,7 @@
 
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from datetime import date
 from typing import Final, assert_never
 
 from app.worker.core.markdown_pure import inline_code
@@ -52,10 +53,12 @@ class InputsChoice:
 
 @dataclass(frozen=True)
 class EnvView:
-    """결과 코멘트의 환경 블록이 그리는 값: 저장한 처방, 처방을 확인할 때의 base 실행, 이번 실행."""
+    """결과 코멘트의 환경 블록이 그리는 값: 저장한 처방, 처방을 확인할 때의 base 실행과 그
+    날짜, 이번 실행."""
 
     recipe: EnvRecipe
     base_run: BaseRun
+    base_day: date
     use: EnvUse
 
 

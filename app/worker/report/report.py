@@ -22,7 +22,6 @@ from app.worker.core.bundle_pure import CONFLICT_BUNDLE, TESTS_BUNDLE
 from app.worker.core.markdown_pure import code_fence, inline_code
 from app.worker.core.rule_pure import Rule
 from app.worker.core.violation_pure import Violation
-from app.worker.env.plan_pure import BaseRun
 from app.worker.env.use_pure import EnvView, ignored_inputs_note
 from app.worker.fix.conflict_pure import ConflictFix
 from app.worker.fix.fix_decision_pure import Decided
@@ -150,19 +149,39 @@ def _listed(items: Sequence[str], limit: int = MAX_LISTED) -> list[str]:
 # --- 테스트 ---------------------------------------------------------------------
 
 
-def run_lines(run: TestRun, memory_gb: float = MEMORY_LIMIT_GB) -> list[str]:
-    """테스트의 결과. 모두 통과했으면 합친 수이고, 아니면 통과하지 못한 묶음마다 한 줄이다."""
+def run_lines(
+    run: TestRun, memory_gb: float = MEMORY_LIMIT_GB, env: EnvView | None = None
+) -> list[str]:
+    """테스트의 결과. 모두 통과했으면 합친 수이고, 아니면 통과하지 못한 묶음마다 한 줄이다. 실패한
+    테스트와 빌드 단계가 env의 base 실행에서도 실패했으면 그 옆에 적는다."""
     if run.status == "passed" or not run.units:
-        return _unit_lines(run, memory_gb)
+        return _unit_lines(run, memory_gb, env)
     lines: list[str] = []
     for unit in run.units:
         if unit.status not in ("passed", "no_tests"):
-            lines += _unit_lines(unit, memory_gb)
+            lines += _unit_lines(unit, memory_gb, env)
     return lines
 
 
-def _unit_lines(run: TestRun, memory_gb: float) -> list[str]:
+def _failed_before(env: EnvView | None) -> frozenset[str]:
+    """처방을 확인할 때 base에서 실패한 테스트와 단계의 이름. 묶음이 여럿이면 앞에 묶음 이름이
+    있다."""
+    if env is None:
+        return frozenset()
+    base = env.base_run
+    steps = (s.name for s in base.steps if s.exit_code != 0)
+    return frozenset((*steps, *(base.report.failed_tests if base.report else ())))
+
+
+def _unit_lines(run: TestRun, memory_gb: float, env: EnvView | None) -> list[str]:
     report, name = run.report, f"{inline_code(run.unit, 100)} " if run.unit else ""
+    before = _failed_before(env)
+
+    def failure(what: str, limit: int) -> str:
+        known = env is not None and (f"{run.unit}: {what}" if run.unit else what) in before
+        day = f" ({env.base_day:%-m월 %-d일}에 원래 코드에서도 실패함)" if known else ""
+        return inline_code(what, limit) + day
+
     match run.status:
         case "passed":
             count = f" {run.passed_count}개" if report is not None else ""
@@ -175,12 +194,12 @@ def _unit_lines(run: TestRun, memory_gb: float) -> list[str]:
             failed = [t for t in (report.failed_tests if report else ()) if t not in run.flaky]
             bad = report.failed + report.errors - len(run.flaky) if report else 0
             if bad == 1 and len(failed) == 1:
-                return [f"{FAILED} {name}테스트 실패: {inline_code(failed[0], MAX_TEXT_CHARS)}"]
+                return [f"{FAILED} {name}테스트 실패: {failure(failed[0], MAX_TEXT_CHARS)}"]
             count = f" {bad}개" if bad > 0 else ""
             return [f"{FAILED} {name}테스트{count} 실패",
-                    *_listed([inline_code(t, MAX_TEXT_CHARS) for t in failed])]  # fmt: skip
+                    *_listed([failure(t, MAX_TEXT_CHARS) for t in failed])]  # fmt: skip
         case "build_failed":
-            steps = ", ".join(inline_code(s.name, 100) for s in run.failed_builds)
+            steps = ", ".join(failure(s.name, 100) for s in run.failed_builds)
             return [f"{FAILED} {name}빌드 실패{f': {steps}' if steps else ''}"]
         case "no_tests" if run.units and all(u.scope for u in run.units):
             return [f"{OK} 바뀐 파일에 닿는 테스트 없음"]
@@ -316,20 +335,10 @@ def _folded(title: str, blocks: Sequence[Sequence[str]], room: int) -> list[str]
     return [*lines, "", "</details>"]
 
 
-def base_is_red(base: BaseRun) -> bool:
-    """처방을 확인할 때 base도 통과하지 않았다(모델이 base가 빨갛다고 골랐다)."""
-    return bool(base.base_is_red) or base.status not in ("passed", "no_tests")
-
-
 def env_lines(view: EnvView | None) -> list[str]:
-    """테스트의 결과를 다르게 읽어야 하는 것만: base도 실패함, PR이 바꾼 의존성을 쓰지 않음."""
-    if view is None:
-        return []
-    lines = []
-    if base_is_red(view.base_run):
-        lines.append(f"{UNKNOWN} 이 PR 전의 base 커밋도 빌드·테스트에 실패함")
-    note = ignored_inputs_note(view.use)
-    return [*lines, f"{UNKNOWN} {note}"] if note is not None else lines
+    """PR이 바꾼 의존성을 쓰지 않고 돌렸다는 안내."""
+    note = ignored_inputs_note(view.use) if view is not None else None
+    return [f"{UNKNOWN} {note}"] if note is not None else []
 
 
 # --- 규칙 -----------------------------------------------------------------------
@@ -875,7 +884,7 @@ def render_result(
     """결과 코멘트와 커밋 상태. fixes는 묶음마다 수정했으면 그 결과, 아니면 대기나 진행 중이다.
     since가 있으면 그 커밋의 검사와 견주어 달라진 것을 적는다."""
     views = fixes or {}
-    ran = run_lines(run, base.memory_gb if base else MEMORY_LIMIT_GB)
+    ran = run_lines(run, base.memory_gb if base else MEMORY_LIMIT_GB, env)
     skipped = skipped_lines(run)
     test_fix, conflict = test_fix_lines(views.get(TESTS_BUNDLE)), conflict_lines(
         views.get(CONFLICT_BUNDLE))  # fmt: skip

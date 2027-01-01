@@ -1,5 +1,6 @@
 """app/worker/report/report.py: 결과 코멘트에는 무엇이 성공했고 무엇이 실패했는지만 있다."""
 
+from datetime import date
 from typing import Final
 
 import pytest
@@ -9,7 +10,7 @@ from app.worker.config.repo_config_pure import RepoConfig
 from app.worker.core.rule_pure import CheckMethod, Rule, RuleSource, UnreadDoc
 from app.worker.core.tools_pure import RuffConfig, RuffSetup, config_rule
 from app.worker.core.violation_pure import Violation, violation_id
-from app.worker.env.plan_pure import BaseRun
+from app.worker.env.plan_pure import BaseRun, StepSummary
 from app.worker.env.use_pure import EnvView
 from app.worker.fix.conflict_pure import ConflictFix
 from app.worker.fix.fix_decision_pure import Decided, FixDecision
@@ -158,15 +159,22 @@ def test_every_unit_that_did_not_pass_is_shown() -> None:
 
 
 def test_env_lines_only_say_what_changes_the_reading() -> None:
-    recipe = object()
-    clean = EnvView(recipe, BaseRun("passed", (), None), EnvUse(1))  # type: ignore[arg-type]
-    assert report.env_lines(None) == [] == report.env_lines(clean)
-    use = EnvUse(1, changed_inputs=("package.json",))
-    red = EnvView(recipe, BaseRun("failed", (), None), use)  # type: ignore[arg-type]
-    assert report.env_lines(red) == [
-        "⚠️ 이 PR 전의 base 커밋도 빌드·테스트에 실패함",
+    steps = (StepSummary("app: compile", 2, 1.0), StepSummary("api: build", 0, 1.0))
+    base = BaseRun("failed", steps, TestReport(failed=1, total=1, failed_tests=("api: t::old",)))
+    day, use = date(2026, 12, 31), EnvUse(1, changed_inputs=("package.json",))
+    red = EnvView(object(), base, day, EnvUse(1))  # type: ignore[arg-type]
+    assert report.env_lines(None) == [] == report.env_lines(red)
+    assert report.env_lines(EnvView(object(), base, day, use)) == [  # type: ignore[arg-type]
         "⚠️ PR이 바꾼 `package.json`는 쓰지 않음 (신뢰된 작성자가 아님)",
     ]
+    counts = TestReport(failed=2, total=2, failed_tests=("t::old", "t::new"))
+    api = TestRun(test=StepRun("t", 1), verdict="failed", unit="api", report=counts)
+    app = TestRun(build=(StepRun("compile", 2), StepRun("lint", 1)), unit="app")
+    note = " (12월 31일에 원래 코드에서도 실패함)"
+    assert report.run_lines(combine_units((api, app)), env=red) == [
+        "❌ `api` 테스트 2개 실패", f"- `t::old`{note}", "- `t::new`",
+        f"❌ `app` 빌드 실패: `compile`{note}, `lint`",
+    ]  # fmt: skip
 
 
 def test_broken_rules_show_the_rule_and_the_places() -> None:
