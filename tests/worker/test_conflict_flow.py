@@ -39,7 +39,7 @@ def test_an_unsupported_conflict_is_reported_as_a_failure(conflicted) -> None:
     seen = found("일반 파일이 아닌 것이 충돌함")
     process_update(JOB, env["deps"])
     assert seen == [(HEAD, "main")]
-    assert "1. 충돌을 풀지 못함: `a.tsx`" in bodies(env["gh"])[-1]
+    assert "1. 충돌을 풀지 못했습니다: `a.tsx`" in bodies(env["gh"])[-1]
 
 
 def test_a_fork_conflict_is_not_solved(conflicted) -> None:
@@ -47,7 +47,7 @@ def test_a_fork_conflict_is_not_solved(conflicted) -> None:
     found()
     env["gh"].head_repo = "someone/r"
     process_update(JOB, env["deps"])
-    assert "1. 충돌을 풀지 못함: `a.tsx`" in bodies(env["gh"])[-1]
+    assert "1. 충돌을 풀지 못했습니다: `a.tsx`" in bodies(env["gh"])[-1]
 
 
 def test_a_conflict_waits_for_approval_when_the_repo_asks(conflicted) -> None:
@@ -55,4 +55,4 @@ def test_a_conflict_waits_for_approval_when_the_repo_asks(conflicted) -> None:
     assert BASE.repo.fix.require_approval
     found()
     process_update(JOB, env["deps"])
-    assert "`/fix conflict`을 달면" in bodies(env["gh"])[-1]
+    assert "`/fix conflict`라고 댓글을 남기면" in bodies(env["gh"])[-1]

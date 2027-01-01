@@ -36,14 +36,14 @@ def test_passed_run_posts_progress_then_result(env) -> None:
     use_runner(env, lambda *a, **k: PASSED)
     assert main.handle(_payload(), env["deps"]) == "passed"
     posted = bodies(env["gh"])
-    assert "진행 중 (체크아웃)" in posted[0]
-    assert "진행 중 (규칙 읽기)" in posted[1]
-    assert "진행 중 (환경 준비)" in posted[2]
-    assert "진행 중 (빌드)" in posted[3]
-    assert "진행 중 (테스트 실행)" in posted[4]
-    assert "✅ 테스트 9개 통과" in posted[-1]
+    assert "지금 진행하고 있습니다: 체크아웃\n" in posted[0]
+    assert "지금 진행하고 있습니다: 규칙 읽기\n" in posted[1]
+    assert "지금 진행하고 있습니다: 환경 준비\n" in posted[2]
+    assert "지금 진행하고 있습니다: 빌드\n" in posted[3]
+    assert "지금 진행하고 있습니다: 테스트 실행\n" in posted[4]
+    assert "✅ 테스트 9개가 통과했습니다." in posted[-1]
     # 규칙 문서도 ruff 설정도 없는 base다. 파이프라인이 정한 규칙으로 검사하지 않는다 (2.2)
-    assert "규칙 문서가 없어 규칙을 확인하지 않음" in posted[-1]
+    assert "규칙 문서가 없어서 규칙은 검사하지 않았습니다." in posted[-1]
     # 첫 코멘트 뒤에는 같은 코멘트를 고친다
     assert env["gh"].kinds() == ["find", "create", *["patch"] * 5]
     assert env["deps"].store.last_comment_id("o/r", 1) == 555
@@ -121,7 +121,7 @@ def test_unexpected_error_is_recorded_and_retried(env, error: Exception) -> None
         main.handle(_payload(), env["deps"])
     assert _states(env) == ["error"]  # running으로 남으면 동기화가 죽은 워커로 보고 계속 넣는다
     body = bodies(env["gh"])[-1]
-    assert "파이프라인 오류로 대기 중" in body and "실패" not in body
+    assert "pr-proof에 오류가 났습니다. 잠시 뒤 다시 시도하겠습니다." in body and "실패" not in body
     assert env["redis"].get(state_keys_pure.job(job.dedup_key)) is not None  # 재시도 동안 키 유지
 
 
@@ -132,7 +132,7 @@ def test_last_unexpected_error_releases_key(env) -> None:
     env["redis"].set(state_keys_pure.job(job.dedup_key), "1")
     with pytest.raises(RuntimeError):
         main.handle(_payload(), env["deps"])
-    assert "파이프라인 오류로 검사하지 못함" in bodies(env["gh"])[-1]
+    assert "pr-proof에 오류가 나서 검사하지 못했습니다." in bodies(env["gh"])[-1]
     assert env["redis"].get(state_keys_pure.job(job.dedup_key)) is None
 
 
@@ -187,7 +187,7 @@ def test_pr_closed_between_two_jobs_of_a_check_says_so(env) -> None:
     assert main.handle(_payload(), env["deps"]) == "closed"
     assert _close(env) == "closed:0"
     body = bodies(env["gh"])[-1]
-    assert "PR이 닫혀 검사를 중단함" in body and "진행 중" not in body
+    assert "PR이 닫혀서 검사를 멈췄습니다." in body and "지금 진행하고" not in body
     assert f"head={HEAD}" in body.splitlines()[0]
     assert _states(env) == ["cancelled"]
 
@@ -228,7 +228,9 @@ def test_environment_error_shows_wait_and_raises_for_retry(env) -> None:
     with pytest.raises(SandboxError):
         main.handle(_payload(), env["deps"])
     body = bodies(env["gh"])[-1]
-    assert "환경 문제로 대기 중" in body and "실패" not in body
+    assert (
+        "검사 환경에 문제가 생겼습니다. 잠시 뒤 다시 시도하겠습니다." in body and "실패" not in body
+    )
     assert env["redis"].get(state_keys_pure.job(job.dedup_key)) is not None  # 재시도 동안 키 유지
 
 
@@ -239,7 +241,7 @@ def test_last_environment_retry_says_not_checked_and_releases_key(env) -> None:
     env["redis"].set(state_keys_pure.job(job.dedup_key), "1")
     with pytest.raises(SandboxError):
         main.handle(_payload(), env["deps"], checks=_checks())  # 시작 전 확인은 모두 통과로 둔다
-    assert "환경 문제로 검사하지 못함" in bodies(env["gh"])[-1]
+    assert "검사 환경에 문제가 생겨 검사하지 못했습니다." in bodies(env["gh"])[-1]
     # 동기화가 30분 뒤 같은 커밋을 다시 넣을 수 있어야 한다
     assert env["redis"].get(state_keys_pure.job(job.dedup_key)) is None
 
@@ -249,9 +251,9 @@ def _fails_until_replanned(env, kind: str) -> list[object]:
     replanned: list[object] = []
     planned = flow_nodes.plan_environment
 
-    def plan(*args, failure=None, **kwargs):
-        if failure is not None:
-            replanned.append(failure)
+    def plan(*args, pr=None, **kwargs):
+        if pr is not None:
+            replanned.append(pr.note)
         return planned(*args, **kwargs)
 
     def install(*args, **kwargs):
@@ -268,9 +270,9 @@ def _fails_until_replanned(env, kind: str) -> list[object]:
 def test_resolution_failure_rebuilds_the_environment(env) -> None:
     replanned = _fails_until_replanned(env, "resolution")
     assert main.handle(_payload(), env["deps"]) == "passed"
-    ((why, output),) = replanned
-    assert why == "x가 없음" and "No matching distribution found for x" in output
-    assert "실행하지 못함" not in bodies(env["gh"])[-1]
+    (note,) = replanned
+    assert "x가 없음" in note and "No matching distribution found for x" in note
+    assert "실행하지 못했습니다" not in bodies(env["gh"])[-1]
 
 
 def test_tests_get_repo_memory_limit(env) -> None:
@@ -304,7 +306,9 @@ def test_unknown_install_failure_uses_retry_count(env, attempt: int, replans: bo
     else:
         with pytest.raises(DependencyInstallError):
             main.handle(_payload(), env["deps"])
-        assert "환경 문제로 대기 중" in bodies(env["gh"])[-1]
+        assert (
+            "검사 환경에 문제가 생겼습니다. 잠시 뒤 다시 시도하겠습니다." in bodies(env["gh"])[-1]
+        )
     assert bool(replanned) is replans
 
 

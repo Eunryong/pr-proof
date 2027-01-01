@@ -127,8 +127,8 @@ def test_a_pr_builds_and_tests_with_the_stored_recipe(flow_env, remote) -> None:
     assert run.status == "passed", run.output
     assert (run.report.total, run.report.passed) == (2, 2)
     assert run.env.inputs == "base" and run.env.changed_inputs == ("dep.txt",)
-    assert "✅ 테스트 2개 통과\n" in body
-    assert "PR이 바꾼 `dep.txt`는 쓰지 않음 (신뢰된 작성자가 아님)" in body
+    assert "✅ 테스트 2개가 통과했습니다.\n" in body
+    assert "바뀐 파일(`dep.txt`) 대신 원래 파일로 설치했습니다." in body
     # 처방은 저장한 것을 다시 썼다: 센 호출이 없다
     assert [(c.counted, c.cache_hit) for c in _env_calls(flow_env)] == [(0, True)]
 
@@ -138,7 +138,7 @@ def test_a_pr_that_breaks_the_build_shows_the_failing_step(flow_env, remote) -> 
     run = state["test_run"]
     assert run.status == "build_failed" and run.failed_build.name == "build"
     assert "src.txt:1: error: expected ok" in run.output
-    assert "❌ 빌드 실패: `build`\n" in body
+    assert "1. 빌드가 실패했습니다: `build`\n" in body
     assert all(c.counted == 0 for c in _env_calls(flow_env))
 
 
@@ -147,4 +147,4 @@ def test_a_trusted_author_bakes_the_changed_inputs(flow_env, remote) -> None:
     run = state["test_run"]
     assert run.status == "passed", run.output
     assert run.env.inputs == "head" and run.env.changed_inputs == ("dep.txt",)
-    assert "✅ 테스트" in body and "쓰지 않음" not in body
+    assert "✅ 테스트" in body and "원래 파일로 설치" not in body

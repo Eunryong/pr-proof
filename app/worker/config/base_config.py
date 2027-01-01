@@ -64,15 +64,17 @@ def _read_settings(
         if not _wanted(name):
             continue
         if entry.mode not in REGULAR_FILE_MODES or entry.size is None:
-            problems.append(f"`{name}`이 일반 파일이 아니라 읽지 않음 (심볼릭 링크, 폴더 등)")
+            problems.append(
+                f"`{name}`이 일반 파일이 아니어서 읽지 않았습니다 (심볼릭 링크, 폴더 등)."
+            )
             continue
         if entry.size > MAX_SETTINGS_BYTES:
-            problems.append(f"`{name}`이 {MAX_SETTINGS_BYTES // 1024}KB를 넘어 읽지 않음")
+            problems.append(f"`{name}`이 {MAX_SETTINGS_BYTES // 1024}KB를 넘어서 읽지 않았습니다.")
             continue
         try:
             files[name] = repo.read_blob(worktree, entry.sha)
         except UnicodeDecodeError:
-            problems.append(f"`{name}`이 UTF-8 글이 아니라 읽지 않음")
+            problems.append(f"`{name}`이 UTF-8로 쓴 글이 아니어서 읽지 않았습니다.")
             continue
         blobs[name] = entry.sha
     return files, blobs, problems
@@ -135,7 +137,7 @@ def load(
     repo_config, problem = parse_repo_config(files.get(PIPELINE_YAML))
     repo_config = with_default_model(repo_config, default_model)
     if problem:
-        problems.append(f"`{PIPELINE_YAML}`을 읽지 못해 기본값을 씀: {problem}")
+        problems.append(f"`{PIPELINE_YAML}`을 읽지 못해 기본값을 썼습니다: {problem}")
     problems += settings_notes(files.get(PIPELINE_YAML))
     access, access_notes = parse_access(files.get(PIPELINE_YAML))
     problems += access_notes

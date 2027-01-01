@@ -45,11 +45,11 @@ def test_pipeline_literal_secret() -> None:
 
 def test_limits() -> None:
     many = [f"f{i}.py" for i in range(proposal_pure.MAX_FILES + 1)]
-    assert "상한(20개)" in proposal_pure.push_blocker(_patch(["x = 1"]), many)
+    assert "한도(20개)" in proposal_pure.push_blocker(_patch(["x = 1"]), many)
     big = _patch(["x = 1"] * proposal_pure.MAX_CHANGED_LINES, removed=1)
-    assert "상한(500줄)" in proposal_pure.push_blocker(big, ["a.py"])
+    assert "한도(500줄)" in proposal_pure.push_blocker(big, ["a.py"])
     assert proposal_pure.push_blocker(_patch(["x = 1"] * 499, removed=1), ["a.py"]) is None
-    assert proposal_pure.push_blocker("", ["a.py"]) == "바뀐 내용이 없음"
+    assert proposal_pure.push_blocker("", ["a.py"]) == "바뀐 내용이 없습니다."
 
 
 def _two_files(code_lines: int, test_lines: int) -> str:
@@ -68,12 +68,12 @@ def test_generated_tests_do_not_count_toward_the_fix_size() -> None:
     # 수정안이 여기서 버려지지 않는다
     test = "tests/test_pipeline_a.py"
     patch = _two_files(300, 300)
-    assert "상한(500줄)" in proposal_pure.push_blocker(patch, ["a.py", test])
+    assert "한도(500줄)" in proposal_pure.push_blocker(patch, ["a.py", test])
     assert proposal_pure.push_blocker(patch, ["a.py", test], test_files=[test]) is None
     assert proposal_pure.changed_line_count(patch) == 600
     assert proposal_pure.changed_line_count(patch, [test]) == 300
     # 코드 줄이 상한을 넘으면 테스트를 빼도 막는다
-    assert "상한(500줄)" in proposal_pure.push_blocker(
+    assert "한도(500줄)" in proposal_pure.push_blocker(
         _two_files(501, 10), ["a.py", test], test_files=[test]
     )
 
@@ -82,7 +82,7 @@ def test_generated_test_files_do_not_count_toward_the_file_limit() -> None:
     code = [f"f{i}.py" for i in range(proposal_pure.MAX_FILES)]
     tests = [f"tests/test_pipeline_{i}.py" for i in range(3)]
     patch = _patch(["x = 1"])
-    assert "상한(20개)" in proposal_pure.push_blocker(patch, code + tests)
+    assert "한도(20개)" in proposal_pure.push_blocker(patch, code + tests)
     assert proposal_pure.push_blocker(patch, code + tests, test_files=tests) is None
 
 

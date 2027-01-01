@@ -108,7 +108,7 @@ def _check_mechanical(expect: dict, section: str, gh, remote: dict) -> None:
     """4-7: 모델 단계가 멈춰도 도구 검사와 기계적 수정은 계속되어 기계적 수정안 PR이 열린다."""
     ((number, pull),) = gh.pulls.items()
     assert pull["head"] == expect["mechanical_branch"], pull
-    assert f"수정안 #{number}\n" in section, section
+    assert f"수정안을 #{number}에 올렸습니다." in section, section
     pushed = _git(remote["path"], "rev-parse", expect["mechanical_branch"])
     changed = _git(remote["path"], "diff", "--name-only", remote["head"], pushed).split()
     assert changed == [expect["fix_file"]]

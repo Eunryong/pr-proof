@@ -104,7 +104,7 @@ def test_tool_case(case_path: Path, eval_repo: Path, shared_venvs: Path,  # noqa
     branch = expect.get("branch")
     if branch:
         ((number, pull),) = gh.pulls.items()
-        assert pull["head"] == branch and f"수정안 #{number}\n" in section
+        assert pull["head"] == branch and f"수정안을 #{number}에 올렸습니다." in section
         for text in expect.get("pr_contains", ()):
             assert text in pull["body"], pull["body"]
         pushed = _git(remote["path"], "rev-parse", branch)

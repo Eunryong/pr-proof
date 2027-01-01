@@ -234,7 +234,7 @@ def fix_unavailable(backend: ModelBackend) -> str:
     "". 까닭이 있으면 호출하는 쪽은 모델을 부르지 않고 수정안을 만들지 않은 까닭으로 알린다."""
     caps = backend.capabilities
     if not caps.edits:
-        return f"모델 구현 {backend.name}은 코드를 고치지 못한다"
+        return f"모델 구현 {backend.name}은 코드를 고치지 못합니다."
     if not caps.pipeline_tools:
-        return f"모델 구현 {backend.name}은 고치는 동안 규칙 검사·테스트 도구를 주지 못한다"
+        return f"모델 구현 {backend.name}은 고치는 동안 규칙 검사·테스트 도구를 주지 못합니다."
     return ""

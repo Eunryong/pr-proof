@@ -58,7 +58,7 @@ def test_no_linked_issue_has_no_line(doc_env, tmp_path: Path) -> None:  # noqa: 
     assert "이슈" not in bodies(doc_env["gh"])[-1]
     assert doc_env["gh"].linked_lookups == 1
     # 연결된 이슈가 없으면 진행 글("이슈 확인")을 고치지 않는다
-    assert not any("진행 중 (이슈 확인)" in b for b in bodies(doc_env["gh"]))
+    assert not any("지금 진행하고 있습니다: 이슈 확인" in b for b in bodies(doc_env["gh"]))
 
 
 def test_call_cap_says_it_could_not_compare(doc_env, tmp_path: Path) -> None:  # noqa: F811
@@ -69,8 +69,8 @@ def test_call_cap_says_it_could_not_compare(doc_env, tmp_path: Path) -> None:  #
     d = state["linked_issues"]
     assert (d.status, d.gap, d.issues, d.files) == ("unchecked", "cap", (7,), 1)
     body = bodies(doc_env["gh"])[-1]
-    assert "- 연결된 이슈 검사 실패: 모델 호출 한도 초과" in body
-    assert any("진행 중 (이슈 확인)" in b for b in bodies(doc_env["gh"]))
+    assert "- 연결된 이슈를 확인하지 못했습니다. 모델 호출 한도를 넘었습니다." in body
+    assert any("지금 진행하고 있습니다: 이슈 확인" in b for b in bodies(doc_env["gh"]))
     assert "PR 설명" not in body  # PR 설명 확인을 꺼도 이슈 확인은 돈다
 
 

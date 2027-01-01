@@ -45,10 +45,10 @@ def test_every_repository_prepares_an_environment_whatever_its_language(
     state = check(cpp_env, tmp_path, base, pr)
     assert isinstance(state["env"], EnvSkipped)
     run = state["test_run"]
-    assert run.status == "no_env" and run.unplanned.startswith("환경 처방을 정하는 모델 호출이")
+    assert run.status == "no_env" and run.unplanned.startswith("테스트할 환경을 정하다 모델 호출")
     posted = bodies(cpp_env["gh"])
-    assert any("진행 중 (환경 준비)" in body for body in posted)
-    assert f"1. 테스트를 실행하지 못함: {run.unplanned}" in posted[-1]
+    assert any("지금 진행하고 있습니다: 환경 준비" in body for body in posted)
+    assert f"1. 테스트를 실행하지 못했습니다. {run.unplanned}" in posted[-1]
 
 
 def test_the_builtin_way_runs_the_tests(doc_env, tmp_path) -> None:  # noqa: F811

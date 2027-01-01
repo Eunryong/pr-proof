@@ -100,8 +100,8 @@ def test_settings_that_are_symlinks_are_not_read(repo_dir: Path) -> None:
     config = base_config.load(repo_dir, base, max_memory_gb=4)
     assert config.memory_gb == 1 and config.ruff.config is None
     assert sorted(config.problems) == [
-        "`.pipeline.yaml`이 일반 파일이 아니라 읽지 않음 (심볼릭 링크, 폴더 등)",
-        "`ruff.toml`이 일반 파일이 아니라 읽지 않음 (심볼릭 링크, 폴더 등)",
+        "`.pipeline.yaml`이 일반 파일이 아니어서 읽지 않았습니다 (심볼릭 링크, 폴더 등).",
+        "`ruff.toml`이 일반 파일이 아니어서 읽지 않았습니다 (심볼릭 링크, 폴더 등).",
     ]
 
 

@@ -52,6 +52,7 @@ def _env(tmp_path: Path, monkeypatch, redis):
     # 모델이 파이프라인의 Python 실행 방법을 고른 저장소로 둔다. 환경을 정하는 흐름은
     # tests/worker/env가 본다
     monkeypatch.setattr(flow_nodes, "plan_environment", builtin_planned)
+    monkeypatch.setattr(flow_nodes, "fit_to_pr", lambda worktree, env, **_: env)
     # 실제 ~/.config/pipeline의 비밀값을 읽지 않게 빈 설정 폴더를 쓴다
     monkeypatch.setenv(config.CONFIG_DIR_ENV, str(tmp_path / "config"))
     monkeypatch.setattr(base_config, "load", lambda *a, **k: BASE)

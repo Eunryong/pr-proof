@@ -138,7 +138,7 @@ def test_lint_case(case_path: Path, eval_repo: Path, shared_venvs: Path, tmp_pat
     body = [b for b in _bodies(gh) if "### pr-proof" in b][-1]
     values, _ = graph.finished_values(job, update.flow_context(deps, 0, None))
     assert sorted(v.code for v in values["doc_rules"].violations) == sorted(expect["findings"])
-    assert "규칙 위반: " in body, body
+    assert "규칙을 어겼습니다: " in body, body
 
     match expect["proposal"]:
         case "auto":  # 기본값(require_approval: false): /fix 없이 검사 뒤 바로 수정안까지 간다
@@ -147,7 +147,7 @@ def test_lint_case(case_path: Path, eval_repo: Path, shared_venvs: Path, tmp_pat
             assert "수정안" not in body, body
         case "tests":
             assert status == "failed" and "수정안" not in body, body
-            assert "테스트 실패: " in body or "개 실패\n" in body, body
+            assert "테스트가 실패했습니다: " in body or "개가 실패했습니다.\n" in body, body
     if expect["proposal"] != "auto":
         assert _git(remote["path"], "branch", "--list", BRANCH) == ""
         return
@@ -155,7 +155,7 @@ def test_lint_case(case_path: Path, eval_repo: Path, shared_venvs: Path, tmp_pat
     fixed_body = body
     assert expect["fix"] == "ready"
     ((number, pull),) = gh.pulls.items()
-    assert f"수정안 #{number}\n" in fixed_body, fixed_body
+    assert f"수정안을 #{number}에 올렸습니다." in fixed_body, fixed_body
     assert (pull["base"], pull["head"]) == ("feature", BRANCH)
 
     # 로컬 원격에 실제로 푸시된 제안 브랜치를 확인한다

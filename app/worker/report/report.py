@@ -28,7 +28,7 @@ from app.worker.fix.fix_decision_pure import Decided
 from app.worker.fix.fix_pure import MechanicalFix
 from app.worker.fix.merged_fix_pure import CarriedFrom
 from app.worker.fix.model_fix_pure import ModelFix
-from app.worker.fix.proposal_pure import ProposalResult
+from app.worker.fix.proposal_pure import SECRET_BLOCKED, ProposalResult
 from app.worker.fix.test_fix_pure import TestFix
 from app.worker.git.git_pure import CommitStatus
 from app.worker.lang.install_pure import InstallFailureKind
@@ -66,56 +66,62 @@ MAX_PATCH_CHARS: Final = 6000
 MAX_COMMENT_CHARS: Final = 65_000
 _COMMITTED: Final = (CONFLICT_BUNDLE, TESTS_BUNDLE)  # 수정안 PR 없이 커밋으로 올리는 묶음
 NO_RULES: Final = (
-    "규칙 문서가 없어 규칙을 확인하지 않음 (`CONTRIBUTING.md`나 `README.md`에 적으면 확인합니다)"
+    "규칙 문서가 없어서 규칙은 검사하지 않았습니다. `CONTRIBUTING.md`나 `README.md`에 팀의 규칙을 "
+    "적어 두면 다음부터 함께 검사합니다."
 )
-RERUN_HINT: Final = "`/fix`로 이어서 할 수 있습니다"
+RERUN_HINT: Final = "`/fix`라고 댓글을 남기면 이어서 검사합니다."
 # 검사가 끝나지 않은 실제 이유. 여러 단계의 종류(kind, gap)가 같은 낱말을 쓴다
 _GAP: Final[Mapping[str, str]] = {
-    "cap": "모델 호출 한도 초과",
-    "token_limit": "모델 토큰 한도 초과",
-    "timeout": "모델 응답 시간 초과",
-    "usage_limit": "모델 사용량 한도 초과",
-    "budget": "모델 호출 하나의 비용 한도 초과",
-    "read_limit": "모델의 파일 읽기 횟수 한도 초과",
-    "bad_answer": "모델의 답 형식 오류",
-    "model_failed": "모델 호출 오류",
-    "unreadable": "바뀐 파일 읽기 실패",
-    "tool_unavailable": "도구 준비 실패",
-    "run_failed": "검사기 실행 실패",
-    "no_checker": "검사기가 없음",
-    "plan_none": "자동으로 검사할 방법이 없음",
-    "no_facts": "PR 글 조회 실패",
-    "no_diff": "바뀐 내용이 없음",
-    "other_repo": "다른 저장소의 이슈만 연결됨",
-    "undecided": "코드만으로 판단할 수 없음",
-    "partial": "일부만 검사함",
-    "tests": "테스트 결과가 없음",
+    "cap": "모델 호출 한도를 넘었습니다.",
+    "token_limit": "모델의 토큰 한도를 넘었습니다.",
+    "timeout": "모델의 답이 제시간에 오지 않았습니다.",
+    "usage_limit": "모델 사용량 한도를 넘었습니다.",
+    "budget": "모델 호출 한 번에 쓸 수 있는 비용을 넘었습니다.",
+    "read_limit": "모델이 파일을 읽을 수 있는 횟수를 넘었습니다.",
+    "bad_answer": "모델의 답이 정해진 형식과 달랐습니다.",
+    "model_failed": "모델을 호출하다 오류가 났습니다.",
+    "unreadable": "바뀐 파일을 읽지 못했습니다.",
+    "tool_unavailable": "검사 도구를 준비하지 못했습니다.",
+    "run_failed": "검사기를 실행하다 오류가 났습니다.",
+    "no_checker": "이 규칙을 검사할 검사기가 없습니다.",
+    "plan_none": "자동으로 검사할 방법이 없습니다.",
+    "no_facts": "PR의 글을 불러오지 못했습니다.",
+    "no_diff": "바뀐 내용이 없습니다.",
+    "other_repo": "다른 저장소의 이슈만 연결되어 있습니다.",
+    "undecided": "코드만으로는 판단할 수 없습니다.",
+    "partial": "일부만 검사했습니다.",
+    "tests": "테스트 결과가 없습니다.",
 }
 _FIX_FAILED: Final[Mapping[str, str]] = {
-    "failed": "검증을 통과하지 못함",
-    "dropped": "수정안을 버림",
-    "refused": "모델을 실행하지 않음",
-    "nothing_fixed": "적용할 수 있는 수정이 없음",
-    "new_violations": "고친 뒤 원래 없던 위반이 생김",
-    "out_of_scope": "허용 범위 밖의 파일이 바뀜",
-    "secret": "비밀값으로 보이는 내용이 있음",
-    "tests_changed": "고친 뒤 테스트 결과가 달라짐",
-    "unchecked": "고친 뒤 규칙 재검사를 하지 못함",
-    "too_big": "크기 상한을 넘음",
-    "budget": f"모델 호출 한도 초과. {RERUN_HINT}",
+    "failed": "고친 코드가 검증을 통과하지 못했습니다.",
+    "dropped": "만든 수정안이 맞지 않아 버렸습니다.",
+    "refused": "모델을 실행하지 않았습니다.",
+    "nothing_fixed": "적용할 수 있는 수정이 없었습니다.",
+    "new_violations": "고치고 나니 원래 없던 위반이 생겼습니다.",
+    "out_of_scope": "고치면 안 되는 파일까지 바뀌었습니다.",
+    "secret": "비밀값으로 보이는 내용이 들어 있습니다.",
+    "tests_changed": "고치고 나니 테스트 결과가 달라졌습니다.",
+    "unchecked": "고친 코드를 규칙으로 다시 검사하지 못했습니다.",
+    "too_big": "수정안이 너무 커졌습니다.",
+    "budget": f"모델 호출 한도를 넘었습니다. {RERUN_HINT}",
 }
 _MISMATCH: Final[Mapping[str, str]] = {
-    "unrelated": "PR과 관련 없는 수정",
-    "missing": "PR 설명에는 있는데 코드에 없음",
-    "different": "PR 설명과 다름",
+    "unrelated": "PR과 관련 없는 수정이 들어 있습니다",
+    "missing": "PR 설명에는 있지만 코드에는 없습니다",
+    "different": "코드가 PR 설명과 다릅니다",
 }
 # 커밋에 다는 상태 (PR의 머지 화면). 결과의 상태는 `_status`가 정한다
 CHECKING: Final = CommitStatus("pending", "검사 중")
 QUEUED: Final = CommitStatus("pending", "검사 대기 중")
 FIXING: Final = CommitStatus("pending", "고치는 중")
-RETRYING: Final = CommitStatus("pending", "오류가 나서 잠시 뒤 다시 검사")
-NOT_CHECKED: Final = CommitStatus("error", "오류로 검사를 끝내지 못함")
-_BLOCKING: Final = ("테스트", "규칙", "대상 브랜치")  # 실패하면 커밋 상태도 실패인 확인
+RETRYING: Final = CommitStatus("pending", "오류가 나서 잠시 뒤 다시 검사합니다")
+NOT_CHECKED: Final = CommitStatus("error", "오류가 나서 검사를 끝내지 못했습니다")
+_BLOCKING: Final = (
+    "테스트",
+    "규칙",
+    "대상 브랜치",
+    "테스트 환경",
+)  # 실패하면 커밋 상태도 실패인 확인
 FixState = Literal["running", "approval", "merged", "open", "rejected", "done"]
 
 
@@ -179,43 +185,59 @@ def _unit_lines(run: TestRun, memory_gb: float, env: EnvView | None) -> list[str
 
     def failure(what: str, limit: int) -> str:
         known = env is not None and (f"{run.unit}: {what}" if run.unit else what) in before
-        day = f" ({env.base_day:%-m월 %-d일}에 원래 코드에서도 실패함)" if known else ""
+        day = (
+            f" ({env.base_day:%-m월 %-d일}에는 이 PR이 없는 코드에서도 실패했습니다)"
+            if known
+            else ""
+        )
         return inline_code(what, limit) + day
 
     match run.status:
         case "passed":
             count = f" {run.passed_count}개" if report is not None else ""
-            lines = [f"{OK} {name}테스트{count} 통과"] if report is None or run.passed_count else []
+            lines = (
+                [f"{OK} {name}테스트{count}가 통과했습니다."]
+                if report is None or run.passed_count
+                else []
+            )
             if run.flaky:
-                lines.append(f"{UNKNOWN} 다시 돌려야 통과한 테스트 {len(run.flaky)}개")
+                lines.append(
+                    f"{UNKNOWN} 테스트 {len(run.flaky)}개는 처음에 실패했다가 다시 돌렸을 때 "
+                    "통과했습니다."
+                )
                 lines += _listed([inline_code(t, MAX_TEXT_CHARS) for t in run.flaky])
             return lines
         case "failed":
             failed = [t for t in (report.failed_tests if report else ()) if t not in run.flaky]
             bad = report.failed + report.errors - len(run.flaky) if report else 0
             if bad == 1 and len(failed) == 1:
-                return [f"{FAILED} {name}테스트 실패: {failure(failed[0], MAX_TEXT_CHARS)}"]
+                return [
+                    f"{FAILED} {name}테스트가 실패했습니다: {failure(failed[0], MAX_TEXT_CHARS)}"
+                ]
             count = f" {bad}개" if bad > 0 else ""
-            return [f"{FAILED} {name}테스트{count} 실패",
+            return [f"{FAILED} {name}테스트{count}가 실패했습니다.",
                     *_listed([failure(t, MAX_TEXT_CHARS) for t in failed])]  # fmt: skip
         case "build_failed":
             steps = ", ".join(failure(s.name, 100) for s in run.failed_builds)
-            return [f"{FAILED} {name}빌드 실패{f': {steps}' if steps else ''}"]
+            return [f"{FAILED} {name}빌드가 실패했습니다{f': {steps}' if steps else '.'}"]
         case "no_tests" if run.units and all(u.scope for u in run.units):
-            return [f"{OK} 바뀐 파일에 닿는 테스트 없음"]
+            return [f"{OK} 이 PR이 바꾼 코드와 관련 있는 테스트가 없습니다."]
         case "no_tests":
-            return [f"{UNKNOWN} 실행된 테스트가 없음"]
+            return [
+                f"{UNKNOWN} 실행된 테스트가 없습니다. "
+                "바뀐 기능이 잘 동작하는지 한번 실행해 봐 주세요."
+            ]
         case "timeout":
-            return [f"{FAILED} {name}테스트를 끝내지 못함: 시간 초과"]
+            return [f"{FAILED} {name}테스트가 제한 시간 안에 끝나지 않았습니다."]
         case "cancelled":
-            return ["새 커밋이 올라와 중단함"]
+            return ["새 커밋이 올라와서 검사를 멈췄습니다."]
         case "unrunnable":
-            why = f"메모리 한도 {memory_gb:g}GB 초과" if run.memory_exceeded else (
+            why = f"메모리 한도 {memory_gb:g}GB를 넘었습니다." if run.memory_exceeded else (
                 run.unrunnable_reason or "")  # fmt: skip
-            return [f"{FAILED} {name}테스트를 실행하지 못함: {why}"]
+            return [f"{FAILED} {name}테스트를 실행하지 못했습니다. {why}"]
         case "no_env":
             mark = UNKNOWN if run.nothing_to_run else FAILED
-            return [f"{mark} 테스트를 실행하지 못함: {run.unplanned}"]
+            return [f"{mark} 테스트를 실행하지 못했습니다. {run.unplanned}"]
 
 
 def _files(run: TestRun) -> list[TestFile]:
@@ -250,7 +272,7 @@ def skipped_lines(run: TestRun) -> list[str]:
     ])  # fmt: skip
     title = f"건너뛴 테스트 {count}개"
     if run.status == "passed" and not run.passed_count:
-        return [f"{UNKNOWN} 돌린 테스트가 없음: {title}", *items]
+        return [f"{UNKNOWN} 테스트 {count}개를 모두 건너뛰어 실행된 테스트가 없습니다.", *items]
     if not items:
         return [title]
     return [f"<details><summary>{title}</summary>", "", *items, "", "</details>"]
@@ -261,7 +283,7 @@ def scope_lines(run: TestRun) -> list[str]:
     lines = []
     if run.build and run.status in ("passed", "failed", "no_tests") and not run.failed_builds:
         steps = ", ".join(inline_code(s.name, 100) for s in run.build)
-        lines.append(f"{OK} 빌드 통과: {steps}")
+        lines.append(f"{OK} 빌드가 통과했습니다: {steps}")
     units = run.units or (run,)
     scopes = [u.scope for u in units if u.scope is not None]
     files = sum(s.files for s in scopes)
@@ -271,9 +293,9 @@ def scope_lines(run: TestRun) -> list[str]:
         lines.append(f"테스트 파일 {files}개를 모두 돌렸습니다.")
     else:
         lines.append(f"이 PR이 바꾼 코드와 관련 있는 테스트 파일 {files}개를 돌렸습니다. "
-                     "관련 없는 테스트는 돌리지 않았습니다.")  # fmt: skip
+                     "관련 없는 테스트는 건너뛰었습니다.")  # fmt: skip
     if any(s.reused for s in scopes):
-        lines[-1] += " 테스트가 읽는 파일이 그대로인 것은 앞서 통과한 결과를 썼습니다."
+        lines[-1] += " 앞서 통과했고 그 뒤로 바뀐 것이 없는 테스트는 그때의 결과를 썼습니다."
     named = [n for u in units if u.scope and not (u.report and u.report.files)
              for n in u.scope.names]  # fmt: skip
     return lines + _listed([inline_code(n, 200) for n in named])
@@ -332,7 +354,7 @@ def _folded(title: str, blocks: Sequence[Sequence[str]], room: int) -> list[str]
     if not kept:
         return []
     if kept < len(blocks):
-        lines += ["", f"파일 {len(blocks) - kept}개는 코멘트의 글자 수 상한을 넘어 싣지 않음"]
+        lines += ["", f"코멘트에 더 적을 수 없어 파일 {len(blocks) - kept}개는 뺐습니다."]
     return [*lines, "", "</details>"]
 
 
@@ -395,12 +417,12 @@ def rule_lines(
     match result:
         case NotRun(reason=reason):
             return [
-                f"{UNKNOWN} 규칙 검사 실패: {inline_code(reason, MAX_TEXT_CHARS)}",
+                f"{UNKNOWN} 규칙을 검사하다 오류가 났습니다: {inline_code(reason, MAX_TEXT_CHARS)}",
                 *lines,
             ]
         case NoRuleDocs(unread=unread) if unread:
             docs = [inline_code(d.path, 200) for d in unread]
-            return [f"{UNKNOWN} 규칙 문서 읽기 실패", *_listed(docs), *lines]
+            return [f"{UNKNOWN} 규칙 문서를 읽지 못했습니다.", *_listed(docs), *lines]
         case NoRuleDocs() | NoRulesFound():
             return [NO_RULES, *lines]
         case Found():
@@ -423,33 +445,35 @@ def _found_lines(found: Found, pr: PrChecks | None) -> list[str]:
             passed.append(rule)
         else:
             said = _gap_detail(outcome, found, pr)
-            why = _GAP.get(gap, "이전 검사의 결과")
+            why = _GAP.get(gap, "이전 검사의 결과입니다.")
             if gap == "partial" and isinstance(outcome, RuleJudged):
                 gap = outcome.left_kind or "cap"
-                why += f": {_GAP.get(gap, gap)}"
+                why += f" {_GAP.get(gap, gap)}"
             if said:
-                why += f": {inline_code(said, MAX_TEXT_CHARS)}"
+                why += f" {inline_code(said, MAX_TEXT_CHARS)}"
             missed += [
-                f"{UNKNOWN} 규칙: {rule}",
-                f"- {why}{f'. {RERUN_HINT}' if gap == 'cap' else ''}",
+                f"{UNKNOWN} 이 규칙은 끝까지 검사하지 못했습니다: {rule}",
+                f"- {why}{f' {RERUN_HINT}' if gap == 'cap' else ''}",
             ]
     lines: list[str] = []
     for rule_id, (text, where) in places.items():
         rule = rules.get(rule_id)
         said = _rule_line(rule) if rule else inline_code(text, MAX_TEXT_CHARS)
-        lines += [f"{FAILED} 규칙 위반: {said}", *_listed(where)]
+        lines += [f"{FAILED} 규칙을 어겼습니다: {said}", *_listed(where)]
     lines += missed
     if passed:
-        lines += [f"{OK} 규칙 {len(passed)}개 통과", *_listed(passed, MAX_RULES)]
+        lines += [f"{OK} 규칙 {len(passed)}개를 지켰습니다.", *_listed(passed, MAX_RULES)]
     if len(unrelated) == len(found.outcomes):
-        lines.append(f"{OK} 이 PR과 관련 있는 규칙 없음")
+        lines.append(f"{OK} 이 PR과 관련 있는 규칙이 없습니다.")
     if unrelated:
         lines += [f"<details><summary>이 PR과 관련 없는 규칙 {len(unrelated)}개</summary>",
                   "", *_listed(unrelated, MAX_RULES), "", "</details>"]  # fmt: skip
     if found.sections:
-        lines.append(f"{UNKNOWN} 규칙 문서가 커서 관련 절 {len(found.sections)}개만 읽음")
+        lines.append(
+            f"{UNKNOWN} 규칙 문서가 커서 관련 있는 부분 {len(found.sections)}곳만 읽었습니다."
+        )
     if found.note:
-        lines.append(f"{UNKNOWN} 규칙 문서 읽기 실패: 도구 설정의 규칙만 검사함")
+        lines.append(f"{UNKNOWN} 규칙 문서를 읽지 못해 도구 설정에 적힌 규칙만 검사했습니다.")
     return lines
 
 
@@ -513,9 +537,11 @@ def _source_lines(source: DocsSource | None) -> list[str]:
     """PR이 규칙 문서를 고쳤다는 한 줄. 어느 쪽 문서의 규칙으로 확인했는지가 결과를 바꾼다 (4.3)."""
     if source is None:
         return []
-    whose = "바꾸기 전" if source.read_from == "base" else "바꾼 뒤"
-    gone = f", 없어지는 규칙 {len(source.removed)}개" if source.removed else ""
-    return [f"{UNKNOWN} 이 PR이 규칙 문서를 바꿈 ({whose}의 규칙으로 확인함{gone})",
+    whose = "바뀌기 전" if source.read_from == "base" else "바뀐"
+    gone = f" 머지하면 규칙 {len(source.removed)}개가 없어집니다." if source.removed else ""
+    return [f"{UNKNOWN} 이 PR에서 규칙 문서가 바뀌었습니다. "
+            f"{whose} 문서를 기준으로 검사했습니다. "
+            f"바뀐 규칙이 맞는지 봐 주세요.{gone}",
             *_listed([inline_code(c.text, MAX_TEXT_CHARS) for c in source.removed])]  # fmt: skip
 
 
@@ -523,14 +549,15 @@ def _source_lines(source: DocsSource | None) -> list[str]:
 
 
 def _why(*gaps: str) -> str:
-    return ", ".join(_GAP.get(g, "알 수 없는 오류") for g in gaps)
+    return " ".join(_GAP.get(g, "알 수 없는 오류가 났습니다.") for g in gaps)
 
 
 def _unread(d: PrDescription | LinkedIssues) -> list[str]:
     """모델이 읽지 않은 바뀐 파일의 이름과 실제 이유."""
     if not d.left:
         return []
-    return [f"{UNKNOWN} 바뀐 파일 {d.files}개 중 {len(d.left)}개를 읽지 않음: {_why(*d.left_gaps)}",
+    return [f"{UNKNOWN} 바뀐 파일 {d.files}개 가운데 {len(d.left)}개는 읽지 못했습니다. "
+            f"{_why(*d.left_gaps)}",
             *_listed([inline_code(p, 200) for p in d.left])]  # fmt: skip
 
 
@@ -539,25 +566,33 @@ def description_lines(d: PrDescription | None, *, since: bool = False) -> list[s
     if d is None:
         return []
     if d.status == "empty":
-        return [f"{UNKNOWN} PR 설명이 비어 있음"]
+        return [f"{UNKNOWN} PR 설명이 비어 있습니다. 무엇을 왜 바꿨는지 적어 주세요."]
     if d.status == "unchecked":
-        return [f"{UNKNOWN} PR 설명 검사 실패: {_why(d.gap)}"]
+        return [f"{UNKNOWN} PR 설명을 코드와 비교하지 못했습니다. {_why(d.gap)}"]
     unseen = _unread(d)
     if d.missing_gap:
         unseen.append(
-            f"{UNKNOWN} 설명에는 있는데 코드에 없는 것을 찾는 검사 실패: {_why(d.missing_gap)}"
+            f"{UNKNOWN} PR 설명에 적힌 내용이 코드에 빠져 있는지는 검사하지 못했습니다. "
+            f"{_why(d.missing_gap)}"
         )
     if d.unanswered:
-        why = _why(d.missing_gap) if d.missing_gap else "모델의 답이 없거나 코드와 맞지 않음"
-        unseen += [f"{UNKNOWN} 코드와 비교가 끝나지 않은 문장 {len(d.unanswered)}개: {why}",
+        why = (
+            _why(d.missing_gap)
+            if d.missing_gap
+            else "모델이 답하지 않았거나 답이 코드와 맞지 않았습니다."
+        )
+        unseen += [f"{UNKNOWN} PR 설명의 문장 {len(d.unanswered)}개는 코드와 비교하지 못했습니다. "
+                   f"{why}",
                    *_listed([inline_code(s, MAX_TEXT_CHARS) for s in d.unanswered])]  # fmt: skip
     skip = d.carried if since else ()
     checked = _matched_lines(d, skip)
     if since and d.carried:
-        unseen.append(f"앞 커밋에서 확인한 PR 설명의 문장 {len(d.carried)}개는 그대로임")
+        unseen.append(f"앞 커밋에서 확인한 PR 설명의 문장 {len(d.carried)}개는 그대로입니다.")
     if not d.items:
         if not checked:
-            return unseen or [f"{UNKNOWN} PR 설명에 코드와 비교할 변경이 없음"]
+            return unseen or [
+                f"{UNKNOWN} PR 설명에 무엇을 바꿨는지가 적혀 있지 않아 코드와 비교하지 못했습니다."
+            ]
         return [*_matched_block(checked, d, skip), *unseen]
     items = []
     for m in d.items:
@@ -570,7 +605,7 @@ def description_lines(d: PrDescription | None, *, since: bool = False) -> list[s
 
 def _matched_block(checked: Sequence[str], d: PrDescription, skip: Sequence[int]) -> list[str]:
     count = len({m.sentence for m in d.matched} - set(skip))
-    return [f"{OK} PR 설명의 문장 {count}개가 코드와 같음", *checked] if checked else []
+    return [f"{OK} PR 설명의 문장 {count}개가 코드와 일치합니다.", *checked] if checked else []
 
 
 def _matched_lines(d: PrDescription, skip: Sequence[int]) -> list[str]:
@@ -601,12 +636,13 @@ def issue_lines(d: LinkedIssues | None) -> list[str]:
     if d is None or d.status == "none":
         return []
     if d.status == "unchecked":
-        why = "이슈 조회 실패" if d.gap == "unreadable" else _why(d.gap)
-        return [f"{UNKNOWN} 연결된 이슈 검사 실패: {why}"]
+        why = "이슈를 불러오지 못했습니다." if d.gap == "unreadable" else _why(d.gap)
+        return [f"{UNKNOWN} 연결된 이슈를 확인하지 못했습니다. {why}"]
     names, unseen = ", ".join(f"#{n}" for n in d.issues), _unread(d)
     if not d.missing:
-        return [f"{OK} 이슈 {names} 해결", *unseen]
-    items = [f"{FAILED} 이슈 #{g.issue}에서 빠진 것: {inline_code(g.summary, MAX_TEXT_CHARS)}"
+        return [f"{OK} 이슈 {names}에서 요구한 내용이 모두 들어 있습니다.", *unseen]
+    items = [f"{FAILED} 이슈 #{g.issue}에서 요구한 내용이 빠져 있습니다: "
+             f"{inline_code(g.summary, MAX_TEXT_CHARS)}"
              for g in d.missing]  # fmt: skip
     return [*items, *unseen]
 
@@ -620,23 +656,26 @@ def conflict_lines(view: FixView | None) -> list[str]:
         return []
     fix, proposal = view.fix, view.proposal
     if view.state == "approval":
-        return [f"{FAILED} 충돌 {view.targets}곳: `/fix {CONFLICT_BUNDLE}`을 달면 풉니다"]
+        return [
+            f"{FAILED} 대상 브랜치와 {view.targets}곳이 충돌합니다. "
+            f"`/fix {CONFLICT_BUNDLE}`라고 댓글을 남기면 풀어 드립니다."
+        ]
     if not isinstance(fix, ConflictFix):
         return [f"{FAILED} 충돌 {view.targets}곳: 푸는 중"]
     if not fix.ready:
         files = ", ".join(inline_code(f, MAX_TEXT_CHARS) for f in fix.files[:MAX_LISTED])
-        hint = f" ({_FIX_FAILED['budget']})" if fix.status == "budget" else ""
+        hint = f". {_FIX_FAILED['budget']}" if fix.status == "budget" else ""
         if fix.cause:
             return [
-                f"{FAILED} 충돌은 풀었지만 빌드·테스트를 통과하지 못해 올리지 않음",
+                f"{FAILED} 충돌을 풀었지만 빌드나 테스트를 통과하지 못해 올리지 않았습니다.",
                 f"- 원인: {inline_code(fix.cause, MAX_TEXT_CHARS)}",
             ]
-        return [f"{FAILED} 충돌을 풀지 못함: {files}{hint}"]
+        return [f"{FAILED} 충돌을 풀지 못했습니다: {files}{hint}"]
     if proposal is None:
         return [f"{FAILED} 충돌 {view.targets}곳: 푸는 중"]
     if proposal.commit:
-        return [f"{OK} 충돌 {view.targets}곳 해결: 커밋 {proposal.commit}"]
-    return [f"{FAILED} 충돌 해결 커밋을 올리지 못함: {proposal.reason}"]
+        return [f"{OK} 충돌 {view.targets}곳을 풀어 커밋으로 올렸습니다: {proposal.commit}"]
+    return [f"{FAILED} 충돌은 풀었지만 커밋을 올리지 못했습니다. {_undelivered(proposal)}"]
 
 
 def landed_lines(landed: tuple[int, str] | None) -> list[str]:
@@ -645,8 +684,8 @@ def landed_lines(landed: tuple[int, str] | None) -> list[str]:
         return []
     number, into = landed
     name = inline_code(into, MAX_TEXT_CHARS)
-    return [f"{FAILED} 대상 브랜치를 바꿔야 함 (바꿀 곳: {name}). 지금 대상은 이미 머지된 "
-            f"#{number}의 브랜치라, 머지해도 {name}에 들어가지 않음"]  # fmt: skip
+    return [f"{FAILED} 이 PR의 대상 브랜치를 바꿔 주세요: {name}. 지금 대상은 이미 머지된 "
+            f"#{number}의 브랜치여서, 이대로 머지하면 {name}에 반영되지 않습니다."]  # fmt: skip
 
 
 def test_fix_lines(view: FixView | None) -> list[str]:
@@ -655,28 +694,32 @@ def test_fix_lines(view: FixView | None) -> list[str]:
         return []
     fix, proposal = view.fix, view.proposal
     if view.state == "approval":
-        return [f"`/fix {TESTS_BUNDLE}`을 달면 실패한 테스트를 고칩니다"]
+        return [f"`/fix {TESTS_BUNDLE}`라고 댓글을 남기면 고쳐 드립니다."]
     if not isinstance(fix, TestFix):
-        return ["실패의 원인을 찾아 고치는 중"]
+        return ["원인을 찾아 고치고 있습니다."]
     cause = f"원인: {inline_code(fix.cause, MAX_TEXT_CHARS)}" if fix.cause else ""
     if fix.ready:
         if proposal is None:
-            return ["고친 커밋을 올리는 중"]
+            return ["고친 커밋을 올리고 있습니다."]
         if proposal.commit:
-            return [f"{OK} 실패한 테스트를 고침: 커밋 {proposal.commit}", cause]
-        return [f"{FAILED} 고친 커밋을 올리지 못함: {proposal.reason}", cause]
+            return [f"{OK} 실패한 테스트를 고쳐 커밋으로 올렸습니다: {proposal.commit}", cause]
+        return [f"{FAILED} 고쳤지만 커밋을 올리지 못했습니다. {_undelivered(proposal)}", cause]
     if fix.status == "stacked":
-        return [f"{FAILED} 이 PR 위에 쌓인 #{fix.above}까지 합치면 통과함. #{fix.above}까지 함께 "
-                "머지해야 하고, 빠진 코드는 여기에 만들지 않음"]  # fmt: skip
+        return [f"{FAILED} 이 PR만으로는 통과하지 못하지만, 뒤에 이어지는 #{fix.above}까지 합치면 "
+                f"통과합니다. #{fix.above}까지 함께 머지해 주세요."]  # fmt: skip
     if not fix.tries:
-        why = _FIX_FAILED["budget"] if fix.status == "budget" else fix.detail
-        return [f"{FAILED} 고치지 못함: {inline_code(why, MAX_TEXT_CHARS)}"]
-    lines = [f"{FAILED} {fix.attempts}번 고쳐 봤지만 통과하지 못함"]
+        why = (
+            _FIX_FAILED["budget"]
+            if fix.status == "budget"
+            else inline_code(fix.detail, MAX_TEXT_CHARS)
+        )
+        return [f"{FAILED} 고치지 못했습니다. {why}"]
+    lines = [f"{FAILED} {fix.attempts}번 고쳐 봤지만 통과하지 못했습니다."]
     if cause:
         lines.append(cause)
     if fix.left and fix.left != fix.failed:
         lines += [
-            "마지막에 남은 실패",
+            "마지막까지 실패한 항목은 다음과 같습니다.",
             *_listed([inline_code(t, MAX_TEXT_CHARS) for t in fix.left]),
         ]
     return lines
@@ -687,22 +730,24 @@ def fix_lines(fixes: Mapping[str, FixView]) -> list[str]:
     for bundle, view in fixes.items():
         lines += _fix_line(bundle, view)
         if view.size_capped:
-            lines.append(f"{UNKNOWN} 크기 상한으로 수정안에 넣지 못한 위반 {view.size_capped}건")
+            lines.append(
+                f"{UNKNOWN} 수정안이 너무 커져서 위반 {view.size_capped}건은 고치지 못했습니다."
+            )
     return lines
 
 
 def _fix_line(bundle: str, view: FixView) -> list[str]:
     match view.state:
         case "running":
-            return ["수정안을 만드는 중"]
+            return ["수정안을 만들고 있습니다."]
         case "approval":
-            return [f"`/fix {bundle}`을 달면 수정안을 만듭니다"]
+            return [f"`/fix {bundle}`이라고 댓글을 남기면 수정안을 만들어 드립니다."]
         case "open":
-            return [f"수정안 #{view.number}"]
+            return [f"수정안을 #{view.number}에 올렸습니다. 확인하고 머지해 주세요."]
         case "merged":
-            return [f"수정안 #{view.number} 머지됨"]
+            return [f"수정안(#{view.number})이 머지되었습니다."]
         case "rejected":
-            return [f"수정안 #{view.number}이 닫혀 다시 만들지 않음"]
+            return [f"수정안(#{view.number})이 닫혀서 다시 만들지 않습니다."]
         case "done":
             return _done_line(view)
 
@@ -712,12 +757,23 @@ def _done_line(view: FixView) -> list[str]:
     if fix is None:
         return []
     if not fix.ready:
-        return [f"{UNKNOWN} 수정안을 만들지 못함: {_FIX_FAILED.get(fix.status, fix.status)}"]
+        return [f"{UNKNOWN} 수정안을 만들지 못했습니다. {_FIX_FAILED.get(fix.status, fix.status)}"]
     if proposal is None:
         return []
     if proposal.number is not None:
-        return [f"수정안 #{proposal.number}"]
-    return [f"{UNKNOWN} 수정안 PR을 열지 못함: {proposal.reason}", *_patch(view, proposal)]
+        return [f"수정안을 #{proposal.number}에 올렸습니다. 확인하고 머지해 주세요."]
+    return [
+        f"{UNKNOWN} 수정안을 PR로 올리지 못했습니다. {_undelivered(proposal)}",
+        *_patch(view, proposal),
+    ]
+
+
+def _undelivered(proposal: ProposalResult) -> str:
+    """고친 것을 올리지 못한 이유."""
+    if proposal.secret_blocked:
+        where = proposal.reason.removeprefix(SECRET_BLOCKED)
+        return f"비밀값으로 보이는 내용이 들어 있습니다{where}."
+    return proposal.reason
 
 
 def _patch(view: FixView, proposal: ProposalResult) -> list[str]:
@@ -797,10 +853,10 @@ def _with_test_fix(ran: list[_Block], test_fix: Sequence[str]) -> list[_Block]:
 
 
 def _items(title: str, blocks: Sequence[_Block], *, numbered: bool = False) -> list[str]:
-    """고칠 것이나 직접 확인할 것의 목록. 제목에 수를 적는다."""
+    """고칠 것이나 직접 확인할 것의 목록."""
     if not blocks:
         return []
-    lines = [f"### {title} {len(blocks)}개"]
+    lines = [f"### {title}"]
     for n, block in enumerate(blocks[:MAX_RULES], 1):
         bullet = f"{n}. " if numbered else "- "
         lines += [bullet + block.title, *(" " * len(bullet) + d for d in block.details)]
@@ -809,7 +865,9 @@ def _items(title: str, blocks: Sequence[_Block], *, numbered: bool = False) -> l
     return lines
 
 
-_COUNTED: Final = re.compile(r"(.+?) (\d+)개(?: 통과|가 코드와 같음)")
+_COUNTED: Final = re.compile(
+    r"(.+?) (\d+)개(?:가 통과했습니다|를 지켰습니다|가 코드와 일치합니다)\."
+)
 
 
 def _since_line(since: Shown) -> list[str]:
@@ -822,23 +880,37 @@ def _against(since: Shown, bad: Sequence[_Block], found: Sequence[Problem]) -> l
     """고칠 것을 지난 검사와 견주어 새로 나온 것, 아직 남은 것, 고쳐진 것으로 나눈다."""
     seen = compare(since.problems, found)
     lists = [
-        _items(f"{FAILED} 새로 나온 고칠 것", [bad[i] for i in seen.new], numbered=True),
-        _items(f"{FAILED} 아직 남은 고칠 것", [bad[i] for i in seen.left], numbered=True),
-        _items(f"{OK} 고쳐진 것", [_Block(OK, p.title) for p in seen.fixed]),
+        _items(
+            f"{FAILED} 새로 고쳐야 할 점이 {len(seen.new)}개 있습니다",
+            [bad[i] for i in seen.new],
+            numbered=True,
+        ),
+        _items(
+            f"{FAILED} 아직 고치지 않은 점이 {len(seen.left)}개 있습니다",
+            [bad[i] for i in seen.left],
+            numbered=True,
+        ),
+        _items(
+            f"{OK} 지난 커밋의 문제 {len(seen.fixed)}개가 해결되었습니다",
+            [_Block(OK, p.title) for p in seen.fixed],
+        ),
     ]
     return [line for found in lists if found for line in ("", *found)][1:]
 
 
-def _passed_line(run: TestRun, blocks: Sequence[_Block]) -> str:
-    """접은 것의 제목: 통과한 확인과 그 수."""
+def _passed_line(run: TestRun, checks: Mapping[str, Sequence[_Block]]) -> str:
+    """접은 것의 제목: 통과한 확인과 그 수. 수가 없는 것은 확인의 이름이고, 볼 것이 없던 확인은
+    뺀다."""
     names = []
     if run.status != "passed" and run.passed_count:
         names.append(f"테스트 {run.passed_count:,}개")
-    for block in blocks:
-        if block.mark == OK:
+    for name, blocks in checks.items():
+        for block in blocks:
+            if block.mark != OK or block.title.endswith("없습니다."):
+                continue
             found = _COUNTED.fullmatch(block.title)
-            names.append(f"{found[1]} {int(found[2]):,}개" if found else block.title)
-    return f"{OK} 통과: {', '.join(names)}" if names else "검사한 것 자세히 보기"
+            names.append(f"{found[1]} {int(found[2]):,}개" if found else name)
+    return f"{OK} 통과한 항목: {', '.join(names)}" if names else "검사한 내용 자세히 보기"
 
 
 def _passed(title: str, sections: Mapping[str, Sequence[str]]) -> list[str]:
@@ -856,15 +928,18 @@ def _having(checks: Mapping[str, Sequence[str]], mark: str) -> list[str]:
 def _status(checks: Mapping[str, Sequence[str]]) -> CommitStatus:
     """테스트나 규칙이 실패했으면 실패, 아니면 통과다. 통과여도 사람이 볼 것의 이름을 적는다."""
     bad, unsure = _having(checks, FAILED), _having(checks, UNKNOWN)
-    said = [f"고칠 것: {', '.join(bad)}"] if bad else []
-    said += [f"직접 확인할 것: {', '.join(unsure)}"] if unsure else []
+    said = [f"고쳐야 할 항목: {', '.join(bad)}"] if bad else []
+    said += [f"직접 확인할 항목: {', '.join(unsure)}"] if unsure else []
     failed = any(name in _BLOCKING for name in bad)
-    return CommitStatus("failure" if failed else "success", ". ".join(said) or "모두 통과")
+    return CommitStatus("failure" if failed else "success", ". ".join(said) or "모두 통과했습니다")
 
 
 def _config_lines(base: BaseConfig | None) -> list[str]:
     return (
-        [f"{UNKNOWN} 설정 문제", *(f"- {p}" for p in base.problems)]
+        [
+            f"{UNKNOWN} `.pipeline.yaml`이나 도구 설정에 고칠 곳이 있습니다.",
+            *(f"- {p}" for p in base.problems),
+        ]
         if base and base.problems
         else []
     )
@@ -874,9 +949,13 @@ def carried_lines(carried: CarriedFrom | None) -> list[str]:
     """수정안을 머지한 커밋이라 다시 검사하지 않고 결과를 옮겨 적었다는 안내 (4.9)."""
     if carried is None:
         return []
-    lines = [f"수정안 #{carried.number}을 머지한 커밋이라 그 검사의 결과를 옮겨 적음"]
+    lines = [
+        f"수정안(#{carried.number})을 머지한 커밋이라, 수정안을 검사한 결과를 그대로 옮겼습니다."
+    ]
     if carried.unverified:
-        lines.append(f"{UNKNOWN} 고친 위반 {carried.unverified}건은 도구로 재검사하지 못함")
+        lines.append(
+            f"{UNKNOWN} 고친 위반 {carried.unverified}건은 도구로 다시 검사하지 못했습니다."
+        )
     return lines
 
 
@@ -895,9 +974,11 @@ def render_result(
     env: EnvView | None = None,
     since: Shown | None = None,
     landed: tuple[int, str] | None = None,
+    env_gap: str = "",
 ) -> Result:
     """결과 코멘트와 커밋 상태. fixes는 묶음마다 수정했으면 그 결과, 아니면 대기나 진행 중이다.
-    since가 있으면 그 커밋의 검사와 견주어 달라진 것을 적는다."""
+    since가 있으면 그 커밋의 검사와 견주어 달라진 것을 적는다. env_gap은 환경을
+    PR에 맞추지 못한 이유다."""
     views = fixes or {}
     ran = run_lines(run, base.memory_gb if base else MEMORY_LIMIT_GB, env)
     skipped = skipped_lines(run)
@@ -912,6 +993,7 @@ def render_result(
         "테스트": test_fix if fixed else [*ran, *skipped, *environment, *test_fix],
         "규칙": rules, "PR 설명": said, "이슈": issue, "충돌": conflict,
         "대상 브랜치": landed_lines(landed),
+        "테스트 환경": [f"{FAILED} {env_gap}"] if env_gap else [],
         "설정": _config_lines(base),
     }  # fmt: skip
     blocks = {name: _blocks(lines) for name, lines in checks.items()}
@@ -939,13 +1021,13 @@ def render_result(
             head_sha,
             _since_line(since) if since is not None else [],
             [f"**{OK} 모두 통과했습니다**"] if all_passed else [],
-            _items(f"{FAILED} 고칠 것", bad, numbered=True)
+            _items(f"{FAILED} 고쳐야 할 점이 {len(bad)}개 있습니다", bad, numbered=True)
             if since is None
             else _against(since, bad, problems),
             [*notes, *(test_fix if fixed else ()), *proposals],
-            _items(f"{UNKNOWN} 직접 확인할 것", unsure),
+            _items(f"{UNKNOWN} 직접 확인해 주세요", unsure),
             carried_lines(carried),
-            _passed(_passed_line(run, every), checked),
+            _passed(_passed_line(run, blocks), checked),
         )
 
     # 새 커밋의 코멘트에는 돌린 테스트의 이름을 모두 싣지 않는다
@@ -962,26 +1044,37 @@ def _is_aside(block: _Block) -> bool:
 def install_failure_reason(kind: InstallFailureKind, packages: Sequence[str] = ()) -> str:
     if kind == "source_only" and packages:
         names = ", ".join(inline_code(p, 100) for p in packages[:MAX_LISTED])
-        return f"의존성 설치 실패 (wheel이 없는 패키지 {names})"
+        return f"패키지를 설치하지 못했습니다. 바로 설치할 수 있는 파일(wheel)이 없습니다: {names}"
     if kind == "disallowed":
-        return "의존성 설치 실패 (wheel로 설치할 수 없는 줄이 의존성 파일에 있음)"
-    return "의존성 설치 실패"
+        return (
+            "패키지를 설치하지 못했습니다. "
+            "의존성 파일에 바로 설치할 수 있는 파일(wheel)이 없는 줄이 "
+            "있습니다."
+        )
+    return "패키지를 설치하지 못했습니다."
+
+
+def _working(step: str) -> str:
+    return f"지금 진행하고 있습니다: {step}"
 
 
 def render_progress(head_sha: str, step: str) -> str:
-    return _comment(head_sha, [f"진행 중 ({step})"])
+    return _comment(head_sha, [_working(step)])
 
 
 def with_progress(result: str, step: str) -> str:
     """결과 코멘트의 끝(커밋 줄 앞)에 지금 하는 일을 붙인다."""
     body, mark, commit = result.rpartition("<sub>커밋 ")
-    return f"{body}진행 중 ({step})\n\n{mark}{commit}"
+    return f"{body}{_working(step)}\n\n{mark}{commit}"
 
 
 # 끝나지 않은 검사가 코멘트에 남기는 줄 (`render_progress`, `with_progress`, `render_waiting`,
 # 다시 할 시도가 남은 `render_environment_wait`·`render_pipeline_error`)
 _UNFINISHED: Final = re.compile(
-    r"진행 중 \(.+\)|대기 중: .+|(환경 문제|파이프라인 오류)로 대기 중 .+"
+    r"지금 진행하고 있습니다: .+|.+의 검사가 끝나면 이어서 검사하겠습니다\."
+    r"|.+ 잠시 뒤 다시 시도하겠습니다\."
+    # 이 글로 바뀌기 전에 단 코멘트
+    r"|진행 중 \(.+\)|대기 중: .+|(환경 문제|파이프라인 오류)로 대기 중 .+"
 )
 
 
@@ -997,37 +1090,41 @@ def stopped_by_close(body: str, *, merged: bool) -> str | None:
             continue
         if not _UNFINISHED.fullmatch(lines[at]):
             return None
-        lines[at] = f"PR이 {'머지되어' if merged else '닫혀'} 검사를 중단함"
+        lines[at] = f"PR이 {'머지되어' if merged else '닫혀서'} 검사를 멈췄습니다."
         return "\n".join(lines) + "\n"
     return None
 
 
 def closed_status(*, merged: bool) -> CommitStatus:
-    return CommitStatus("error", f"PR이 {'머지되어' if merged else '닫혀'} 검사를 중단함")
+    return CommitStatus("error", f"PR이 {'머지되어' if merged else '닫혀서'} 검사를 멈췄습니다")
 
 
 def waiting_status(first: int) -> CommitStatus:
-    return CommitStatus("pending", f"겹치는 #{first}의 검사가 끝나기를 기다리는 중")
+    return CommitStatus("pending", f"같은 파일을 바꾸는 #{first}의 검사를 기다리고 있습니다")
 
 
 def render_waiting(head_sha: str, first: int) -> str:
     """같은 갈래의 앞 PR을 기다린다 (4.15)."""
     return _comment(
-        head_sha, [f"대기 중: 서로 겹치는 #{first}의 검사가 끝나면 그 위에서 이어 검사합니다"]
+        head_sha, [f"같은 파일을 바꾸는 #{first}의 검사가 끝나면 이어서 검사하겠습니다."]
     )
 
 
 def render_environment_wait(head_sha: str, *, final: bool) -> str:
     """환경 오류. 실패처럼 보이는 표시를 남기지 않는다 (DESIGN.md F9)."""
     if final:
-        return _comment(head_sha, ["환경 문제로 검사하지 못함 (다음 커밋에서 다시 검사합니다)"])
-    return _comment(head_sha, ["환경 문제로 대기 중 (잠시 뒤 다시 시도합니다)"])
+        return _comment(
+            head_sha,
+            ["검사 환경에 문제가 생겨 검사하지 못했습니다. 다음 커밋에서 다시 검사하겠습니다."],
+        )
+    return _comment(head_sha, ["검사 환경에 문제가 생겼습니다. 잠시 뒤 다시 시도하겠습니다."])
 
 
 def render_pipeline_error(head_sha: str, *, final: bool) -> str:
     """환경 오류가 아닌 예외(파이프라인 버그, 작업 시간 초과). PR 코드 탓으로 보이지 않게 쓴다."""
     if final:
         return _comment(
-            head_sha, ["파이프라인 오류로 검사하지 못함 (다음 커밋에서 다시 검사합니다)"]
+            head_sha,
+            ["pr-proof에 오류가 나서 검사하지 못했습니다. 다음 커밋에서 다시 검사하겠습니다."],
         )
-    return _comment(head_sha, ["파이프라인 오류로 대기 중 (잠시 뒤 다시 시도합니다)"])
+    return _comment(head_sha, ["pr-proof에 오류가 났습니다. 잠시 뒤 다시 시도하겠습니다."])

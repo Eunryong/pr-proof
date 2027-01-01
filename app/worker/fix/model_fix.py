@@ -308,17 +308,17 @@ def reapply(store: Store, attempt_id: int | None, worktree: Path) -> FixAttempt 
     본다. 모델을 부르지 않는다. 같으면 그 시도, 다르거나 적용하지 못하면 올리지 않는 이유."""
     attempt = store.fix_attempt(attempt_id) if attempt_id is not None else None
     if attempt is None or attempt.patch is None or attempt.file_hashes_json is None:
-        return "검증을 통과한 수정안을 저장한 기록이 없음"
+        return "검증을 통과한 수정안의 기록이 없습니다."
     try:
         if attempt.patch:
             repo.apply_patch(worktree, attempt.patch.encode())
     except repo.GitError as e:
         log.warning("저장한 수정안을 다시 적용하지 못함 (시도 %s): %s", attempt_id, e)
-        return "저장한 수정안을 새 worktree에 다시 적용하지 못함"
+        return "저장해 둔 수정안을 지금 코드에 적용하지 못했습니다."
     expected = json.loads(attempt.file_hashes_json)
     if file_hashes(worktree, sorted(expected)) != expected:
         log.warning("다시 적용한 수정안의 파일 해시가 다름 (시도 %s)", attempt_id)
-        return "다시 적용한 수정안이 검증한 파일과 다름"
+        return "적용한 결과가 검증한 수정안과 다릅니다."
     return attempt
 
 

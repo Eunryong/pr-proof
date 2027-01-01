@@ -11,6 +11,6 @@ pr:
     find: "from orders.models.order import Order\n"
     replace: "import os\n\nfrom orders.models.order import Order\n"
 expect:
-  rule_line: "규칙 문서가 없어 규칙을 확인하지 않음"
+  rule_line: "규칙 문서가 없어서 규칙은 검사하지 않았습니다."
   fetched: [python/3.11.18]
   not_fetched: [ruff, ast-grep]
