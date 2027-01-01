@@ -385,6 +385,8 @@ def _retry_latest(
                   and latest.recipe.deps is not None else ())  # fmt: skip
         reasons = review_reasons(latest.stored, model=model, prompt_version=PROMPT_VERSION,
                                  found=found, install_inputs=inputs)  # fmt: skip
+        # PR에 맞춘 처방이면 이미 머지됐다. 더하고 지운 파일을 보던 것은 더 필요 없다
+        found = {p: sha for p, sha in found.items() if latest.stored.reads[p] != "*"}
         if verdict == "proven" and reasons:
             note = review_note(latest.plan_id, reasons, result)
             log.info("%s. 모델이 다시 본다: %s", summary, "; ".join(reasons))
@@ -668,11 +670,13 @@ class _Planner:
 
     def _reads_of_pr(self, reads: Mapping[str, str]) -> Mapping[str, str]:
         """PR이 바꾼 파일이 하나라도 든 기댄 경로. 그래야 머지되기 전의 base에서 쓰이지 않는다.
-        모델이 하나도 적지 않았으면 PR이 바꾼 파일을 모두 더한다. 지운 파일은 빈 값이다."""
+        모델이 하나도 적지 않았으면 PR이 더하고 지운 파일이 그대로 더하고 지워져 있는지를 더한다.
+        더하거나 지운 것이 없으면 고친 파일의 해시를 더한다."""
         assert self.span is not None
-        changed = [p for _, p in repo.name_status(self.side, *self.span)]
+        changed = repo.name_status(self.side, *self.span)
         before = _blobs(self.side, self.span[0], tuple(reads))
         if any(before.get(path) != sha for path, sha in reads.items()):
             return reads
-        now = _blobs(self.side, self.base_sha, changed)
-        return {**reads, **{path: now.get(path, "") for path in changed}}
+        moved = {p: "*" if kind == "A" else "" for kind, p in changed if kind in "AD"}
+        now = _blobs(self.side, self.base_sha, [p for _, p in changed])
+        return {**reads, **(moved or now)}

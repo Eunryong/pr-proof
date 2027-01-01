@@ -9,7 +9,14 @@ import pytest
 from app.worker.config.repo_config_pure import CallSettings
 from app.worker.env import changes, changes_pure, history
 from app.worker.env.history_pure import HISTORY_DIR
-from app.worker.env.plan import EnvReady, EnvUnplanned, PrTarget, saved_for_pr
+from app.worker.env.plan import (
+    EnvReady,
+    EnvUnplanned,
+    PrTarget,
+    _Planner,
+    _Verified,
+    saved_for_pr,
+)
 from app.worker.env.plan_pure import BaseRun
 from app.worker.env.recipe_pure import Builtin
 from app.worker.env.use_pure import EnvPlanned, EnvSkipped
@@ -141,6 +148,49 @@ def test_every_attempt_is_kept_and_laid_out_for_the_model(
         listed = repo.list_files(side)
         assert {f"{HISTORY_DIR}/{n}" for n in ("INDEX.md", "pr.diff", "commits.txt")} <= set(listed)
     assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("files", "removed", "kept"),
+    [
+        ({"test_b.py": "x\n"}, None, {"test_b.py": "*"}),
+        ({"README.md": "더 고침\n"}, None, {"README.md": "해시"}),
+        ({}, "README.md", {"README.md": ""}),
+    ],
+)
+def test_a_fitted_plan_survives_edits_but_waits_for_the_merge(
+    clone: Path, store: Store,  # noqa: F811
+    files: dict[str, str], removed: str | None, kept: dict[str, str]
+) -> None:  # fmt: skip
+    """모델이 PR의 파일을 하나도 적지 않았다. 더한 테스트를 또 고쳐도 환경은 그대로 쓰고, 머지되지
+    않은 base에서는 쓰지 않는다."""
+    base = _git(clone, "rev-parse", "HEAD")
+    if removed:
+        _git(clone, "rm", "-q", removed)
+    head = _commit(clone, files)
+    pr = PrTarget(5, head, None, "x")
+    with repo.side_worktree(clone, head) as side:
+        planner = _Planner(
+            side, head, _never, (), None, store=store, budget=CallBudget(store, "o/r", 5, head,
+            CallSettings()), model="sonnet", run_recipe=_Runs(PASSED), start=None, pr=pr,
+            span=(base, head),
+        )  # fmt: skip
+        makefile = _git(clone, "rev-parse", "HEAD:Makefile")
+        saved = planner._save(_Verified(Builtin(), PASSED, {"Makefile": makefile}), "")
+    added = {p: v if v in ("*", "") else "해시" for p, v in saved.reads.items() if p != "Makefile"}
+    assert added == kept
+
+    def use(sha: str) -> int | None:
+        found = saved_for_pr(clone, sha, store=store, repo_name="o/r", model="sonnet")
+        return found.plan_id if found else None
+
+    assert use(head) == saved.plan_id and use(base) is None
+    if "test_b.py" in files:
+        later = _commit(clone, {"test_b.py": "y\n"})
+        assert use(later) == saved.plan_id
+        changed = repo.name_status(clone, base, head)
+        keys = {changes._key(store, clone, saved.plan_id, s, changed, "m") for s in (head, later)}
+        assert len(keys) == 1  # 같은 물음이라 모델에게 다시 묻지 않는다
 
 
 @pytest.mark.parametrize("data", [{}, {"change_needed": "예", "reason": "x"},

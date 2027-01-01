@@ -76,7 +76,8 @@ def _key(
     changed: tuple[tuple[str, str], ...], model: str,
 ) -> str:  # fmt: skip
     entry = store.env_plan(plan_id) if plan_id is not None else None
-    paths = tuple(json.loads(entry.reads_json)) if entry is not None else ()
+    kept = json.loads(entry.reads_json) if entry is not None else {}
+    paths = [path for path, sha in kept.items() if sha not in ("*", "")]
     reads = {p: e.sha for p, e in repo.list_base_entries(worktree, head_sha, paths).items()}
     return changes_pure.key(_shown(store, plan_id), changed, reads, model)
 

@@ -143,7 +143,7 @@ class StoredPlan:
     model: str
     prompt_version: str
     recipe: Mapping[str, object]
-    reads: Mapping[str, str]  # 경로 → base의 git 객체 해시
+    reads: Mapping[str, str]  # 경로 → base의 git 객체 해시, 있기만 하면 '*', 없어야 하면 ""
     base_run: BaseRun
 
 
@@ -511,7 +511,7 @@ def review_reasons(
     if plan.model != model:
         reasons.append(f"처방을 정하는 모델이 바뀌었다 ({plan.model} → {model})")
     changed = [p for p, sha in sorted(plan.reads.items())
-               if found.get(p, "") != sha and p not in install_inputs]  # fmt: skip
+               if not unchanged(found.get(p), sha) and p not in install_inputs]  # fmt: skip
     if changed:
         shown = ", ".join(p if p in found else f"{p} (없어짐)" for p in changed)
         reasons.append(f"처방이 기댄 파일이 바뀌었다: {shown}")
@@ -528,12 +528,23 @@ def review_note(plan_id: int, reasons: Sequence[str], run: TestRun) -> str:
     ])  # fmt: skip
 
 
+def unchanged(now: str | None, kept: str) -> bool:
+    """기댄 경로 하나가 그대로인지. now는 지금의 해시(없으면 None), kept는 저장한 값이다."""
+    match kept:
+        case "":  # PR이 지운 파일이라 없어야 맞다
+            return now is None
+        case "*":  # PR이 더한 파일이라 있으면 된다
+            return now is not None
+        case _:
+            return now == kept
+
+
 def is_fresh(
     plan: StoredPlan, *, model: str, prompt_version: str, blobs: Mapping[str, str]
 ) -> bool:
     """저장한 처방을 지금 base에 다시 써도 되는지. blobs는 plan.reads의 경로 중 지금 base에 있는
     것 → git 객체 해시다. 모델과 프롬프트 판이 같고 모든 경로가 같은 객체여야 한다. 없어진 경로는
-    바뀐 것이다. 해시가 빈 경로는 PR이 지운 파일이라 없어야 같다."""
+    바뀐 것이다."""
     if plan.model != model or plan.prompt_version != prompt_version or not plan.reads:
         return False
-    return all(blobs.get(path, "") == sha for path, sha in plan.reads.items())
+    return all(unchanged(blobs.get(path), sha) for path, sha in plan.reads.items())
